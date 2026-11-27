@@ -47,6 +47,17 @@ def _checked_context(node_id: str, context: Any) -> Any:
     )
 
 
+def _checked_patterns(node_id: str, artifacts: Sequence[str]) -> list[str]:
+    if not isinstance(artifacts, (list, tuple)):
+        raise XlBuildError(f"node '{node_id}' artifacts must be a list of glob patterns")
+    patterns: list[str] = []
+    for pattern in artifacts:
+        if not isinstance(pattern, str) or len(pattern) == 0:
+            raise XlBuildError(f"node '{node_id}' artifacts entries must be non-empty strings")
+        patterns.append(pattern)
+    return patterns
+
+
 def defined_workflows() -> list["Workflow"]:
     """Every Workflow registered by the script executed in this process."""
     return list(_DEFINED)
@@ -150,6 +161,7 @@ class Workflow:
         context: Any = "none",
         self_: bool = False,
         output_schema: Optional[dict[str, Any]] = None,
+        artifacts: Optional[Sequence[str]] = None,
         timeout_ms: Optional[int] = None,
         max_attempts: Optional[int] = None,
     ) -> "Workflow":
@@ -166,6 +178,8 @@ class Workflow:
             if not isinstance(output_schema, dict):
                 raise XlBuildError(f"agent node '{id}' output_schema must be a dict")
             node["outputSchema"] = output_schema
+        if artifacts is not None:
+            node["artifacts"] = _checked_patterns(id, artifacts)
         return self._add(node)
 
     def script(
@@ -176,6 +190,7 @@ class Workflow:
         runtime: str = "shell",
         args: Optional[Sequence[str]] = None,
         stdin: str = "none",
+        artifacts: Optional[Sequence[str]] = None,
         timeout_ms: Optional[int] = None,
         max_attempts: Optional[int] = None,
     ) -> "Workflow":
@@ -193,6 +208,8 @@ class Workflow:
             node["args"] = list(args)
         if stdin != "none":
             node["stdin"] = stdin
+        if artifacts is not None:
+            node["artifacts"] = _checked_patterns(id, artifacts)
         return self._add(node)
 
     def tool(

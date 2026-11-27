@@ -77,6 +77,13 @@ export const AgentNodeSchema = z.strictObject({
   /** Run this node as a child activation of the current agent. */
   self: z.boolean().default(false),
   outputSchema: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * Files this node is expected to leave behind, as glob patterns relative to
+   * the run's working directory. Each entry is a template so a pattern can
+   * cite input params or earlier node results; the engine resolves matching
+   * files into clickable artifacts when the node completes.
+   */
+  artifacts: z.array(TemplateSchema).default([]),
 })
 
 export const ScriptNodeSchema = z.strictObject({
@@ -89,6 +96,8 @@ export const ScriptNodeSchema = z.strictObject({
   script: z.string().min(1).optional(),
   args: z.array(z.string()).default([]),
   stdin: z.enum(['edges', 'none']).default('none'),
+  /** Files this script leaves behind, as glob patterns relative to the run's working directory. */
+  artifacts: z.array(TemplateSchema).default([]),
 }).refine(
   (node) => (node.command === undefined) !== (node.script === undefined),
   { message: 'exactly one of command or script is required' },

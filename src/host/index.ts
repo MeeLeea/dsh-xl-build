@@ -186,7 +186,9 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           runId,
           persistRuns: config.persistRuns,
           sessionId: runRoot.id,
-          cwd: process.cwd(),
+          // Agents and scripts write into the run root's cwd; declared
+          // artifact patterns resolve against the same directory.
+          cwd: runRootCwd,
         }),
         loadSubworkflow: (id) => {
           const { entries } = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflowsDir)
@@ -196,7 +198,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           if (found?.status !== 'valid') throw new Error(`workflow "${id}" is not saved in ${workflowsDir}`)
           return found.document
         },
-        runScript: createShellScriptExecutor(ctx.shell, process.cwd()),
+        runScript: createShellScriptExecutor(ctx.shell, runRootCwd),
         readMemory: (workflowId) => readMemory(workflowId, {
           memoryDir,
           memoryEnabled: config.memoryEnabled,

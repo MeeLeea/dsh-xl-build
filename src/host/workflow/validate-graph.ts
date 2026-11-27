@@ -54,6 +54,9 @@ function templateStrings(document: WorkflowDocument): { text: string, nodeId?: s
   const found: { text: string, nodeId?: string, edgeId?: string }[] = []
   for (const node of document.nodes) {
     if (node.kind === 'agent') found.push({ text: node.task, nodeId: node.id })
+    if (node.kind === 'agent' || node.kind === 'script') {
+      for (const pattern of node.artifacts) found.push({ text: pattern, nodeId: node.id })
+    }
     if (node.kind === 'output') found.push({ text: node.value, nodeId: node.id })
     if (node.kind === 'tool') {
       for (const value of Object.values(node.args)) found.push({ text: value, nodeId: node.id })

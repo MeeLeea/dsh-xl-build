@@ -13,7 +13,12 @@ workflow = Workflow(
     description="Compiled from the py/xl_build example",
 )
 workflow.input("start", params=[{"name": "topic", "required": True}])
-workflow.agent("research", agent="researcher", task="Research the topic: {{input.topic}}")
+workflow.agent(
+    "research",
+    agent="researcher",
+    task="Research the topic: {{input.topic}}",
+    artifacts=["doc/research.md"],
+)
 workflow.output("done", value="{{nodes.research}}")
 workflow.edge("start", "research")
 workflow.edge("research", "done", format="md")

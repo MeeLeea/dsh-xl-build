@@ -23,6 +23,7 @@ nodes:
       xl_agent_run 派发子任务。
       项目需求：{{input.requirement}}
     context: { from: memory }
+    artifacts: [doc/arch_spec.md]
 
   - id: reviewer
     kind: agent
@@ -54,6 +55,9 @@ nodes:
       架构规格见 doc/arch_spec.md。若上下文附有「上一轮仿真结论 / 验证报告」，说明这是修正轮：先读取
       reports/*_simulate.log 与 logs/ 下的日志定位失败原因，只修正失败部分后重新交付，并在正文说明本轮改动。
     context: { lastMessages: 1 }
+    artifacts:
+      - scripts/syn_filelist.f
+      - src/**
 
   - id: rtl-verification
     kind: agent
@@ -66,6 +70,10 @@ nodes:
       架构规格见 doc/arch_spec.md。
       本轮 RTL 设计与交付：
       {{nodes.rtl-designer}}
+    artifacts:
+      - scripts/sim_filelist.f
+      - scripts/start.tcl
+      - scripts/run_one.tcl
 
   - id: sim-run
     kind: script
@@ -117,6 +125,9 @@ nodes:
         }
       }
       exit 0
+    artifacts:
+      - 'reports/*_simulate.log'
+      - logs/vivado_batch.log
 
   - id: sim-router
     kind: router

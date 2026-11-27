@@ -118,6 +118,7 @@ testPython("loads the .py fixture through the python loader", () => {
     agent: "researcher",
     context: "none",
     self: false,
+    artifacts: ["doc/research.md"],
   })
   expect(document.nodes[0]).toMatchObject({ kind: "input", params: [{ name: "topic", required: true }] })
   expect(document.outputs).toEqual({})

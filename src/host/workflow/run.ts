@@ -16,8 +16,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { appendFile, mkdir, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
@@ -32,6 +32,7 @@ import type {
 import { XL_EVENTS } from '../events.ts'
 import type { AgentRunner } from '../agents/run.ts'
 import type { AgentSpec } from '../agents/spec.ts'
+import { matchArtifactFiles, renderedArtifactPatterns } from './artifacts.ts'
 import type { WorkflowDocument, WorkflowEdge, WorkflowNode } from './domain.ts'
 import { decideLoopRound, settleRun } from './engine-policy.ts'
 import type { RunOutcome } from './engine-policy.ts'
@@ -414,6 +415,12 @@ interface GraphScope {
   readonly document: WorkflowDocument
   /** Scope-local frame identity written into every node-start record. */
   readonly frame: { readonly id: string, readonly loopId?: string, readonly iteration?: number }
+  /**
+   * The scope this one runs inside. A loop round reads through it (its body
+   * templates see the nodes that settled before the loop) and folds its
+   * settled values back into it when the loop ends; the top scope has none.
+   */
+  readonly parent?: GraphScope
   readonly statuses: Map<string, NodeStatus>
   readonly outputs: Map<string, unknown>
   readonly edgePayloads: Map<string, unknown>
@@ -426,19 +433,36 @@ interface GraphScope {
   firstFailure?: { readonly errorClass: NodeErrorClass, readonly message: string }
 }
 
+/** Whether an artifact reference points inside this run's persisted directory. */
+function isRunLocalArtifact(artifact: ArtifactRef): boolean {
+  return artifact.kind === 'file' && (artifact.id.startsWith(`artifacts${sep}`) || artifact.id.startsWith('artifacts/'))
+}
+
+/** The display path of a scanned file: run-relative when inside the cwd, absolute otherwise. */
+function scanDisplayPath(cwd: string, absPath: string): string {
+  const rel = relative(cwd, absPath)
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return absPath.replaceAll(sep, '/')
+  return rel.replaceAll(sep, '/')
+}
+
 /**
  * The completion notice text the host delivers to the initiating session:
- * the outcome line, the first file artifact for a completed run, and one
- * line per node failure.
+ * the outcome line, the first run-local output artifact, the declared files
+ * the nodes left behind, and one line per node failure.
  * @param summary - the settled run summary.
  * @param runsDir - absolute runs directory the artifact id resolves against.
  * @returns the notice body.
  */
 export function runNoticeText(summary: RunSummary, runsDir: string): string {
   const lines = [`xl-build run ${summary.runId} ${summary.outcome} — workflow ${summary.workflowId}.`]
-  const artifact = summary.artifacts.find((candidate) => candidate.kind === 'file')
-  if (summary.outcome === 'completed' && artifact !== undefined) {
-    lines.push(`Output: ${join(runsDir, summary.runId, artifact.id)}`)
+  if (summary.outcome === 'completed') {
+    const artifact = summary.artifacts.find((candidate) => isRunLocalArtifact(candidate))
+    if (artifact !== undefined) lines.push(`Output: ${join(runsDir, summary.runId, artifact.id)}`)
+    const declared = summary.artifacts.filter((candidate) => !isRunLocalArtifact(candidate)).map((candidate) => candidate.id)
+    if (declared.length > 0) {
+      const shown = declared.slice(0, 5).join(', ')
+      lines.push(`Files: ${shown}${declared.length > 5 ? ` (+${declared.length - 5} more)` : ''}`)
+    }
   }
   for (const failure of summary.failures) lines.push(`- ${failure.nodeId}: ${failure.message}`)
   return lines.join('\n')
@@ -476,9 +500,11 @@ function recordFormat(format: WorkflowEdge['format']): EdgeFormat {
 /**
  * Persisted artifacts and journal for one run.
  *
- * When `persistRuns` is false nothing touches the disk: the journal stays
- * unwritten and artifacts are not produced, so the run view degrades to
- * digests exactly as `plan.md` §6.5 requires.
+ * When `persistRuns` is false nothing writes to the run directory: the journal
+ * stays unwritten and node outputs are not produced, so the run view degrades
+ * to digests exactly as `plan.md` §6.5 requires. Declared-artifact scanning is
+ * read-only against the run cwd and works in both modes: the files it links
+ * were written by the nodes themselves, not by this store.
  */
 export interface RunArtifactStore {
   /** Create the run directory and write the executed workflow document. */
@@ -487,6 +513,8 @@ export interface RunArtifactStore {
   appendJournal(name: XlEventType, payload: XlRecordPayload): Promise<void>
   /** Write one node artifact; returns its reference, or undefined when runs are not persisted. */
   writeArtifact(nodeId: string, filename: string, content: string): ArtifactRef | undefined
+  /** Resolve a node's declared artifact patterns against the run cwd into file references. */
+  scanArtifacts(nodeId: string, patterns: readonly string[]): Promise<readonly ArtifactRef[]>
 }
 
 /** Inputs the artifact store needs: its directory, its addressing session, and persistence. */
@@ -536,6 +564,28 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
         bytes: Buffer.byteLength(content, 'utf8'),
       })
     },
+    async scanArtifacts(nodeId, patterns) {
+      const cwd = options.cwd
+      if (cwd === undefined || patterns.length === 0) return []
+      const refs: ArtifactRef[] = []
+      for (const absPath of await matchArtifactFiles(cwd, patterns)) {
+        let bytes: number | undefined
+        try {
+          bytes = (await stat(absPath)).size
+        } catch {
+          // A file vanishing mid-scan keeps its link but loses its size.
+        }
+        refs.push(artifactRef({
+          nodeId,
+          sessionId: options.sessionId,
+          cwd,
+          absPath,
+          displayPath: scanDisplayPath(cwd, absPath),
+          ...(bytes !== undefined ? { bytes } : {}),
+        }))
+      }
+      return refs
+    },
   }
 }
 
@@ -577,12 +627,28 @@ class WorkflowRun<P> {
     }
   }
 
-  /** The engine's view of one scope as a template frame. */
+  /**
+   * The engine's view of one scope as a template frame.
+   *
+   * A loop round reads through its enclosing scope: the outer values are the
+   * base layer the round's own results override, so a body template can cite
+   * nodes that settled before the loop ({{nodes.designer.facts.*}}), and
+   * nested rounds compose the same way up the parent chain.
+   */
   private frameOf(scope: GraphScope): TemplateFrame {
+    if (scope.parent === undefined) {
+      return {
+        input: this.inputs,
+        nodes: Object.fromEntries(scope.outputs),
+        edges: Object.fromEntries(scope.edgePayloads),
+        memory: this.memory,
+      }
+    }
+    const inherited = this.frameOf(scope.parent)
     return {
       input: this.inputs,
-      nodes: Object.fromEntries(scope.outputs),
-      edges: Object.fromEntries(scope.edgePayloads),
+      nodes: { ...inherited.nodes, ...Object.fromEntries(scope.outputs) },
+      edges: { ...inherited.edges, ...Object.fromEntries(scope.edgePayloads) },
       memory: this.memory,
     }
   }
@@ -828,7 +894,11 @@ class WorkflowRun<P> {
         const outcome = await this.runKind(scope, node, frame, composed.text, inbound)
         scope.outputs.set(node.id, outcome.output)
         scope.statuses.set(node.id, 'completed')
-        this.artifacts.push(...outcome.artifacts)
+        for (const artifact of outcome.artifacts) {
+          // Loop rounds re-scan the same declarations; keep one reference per node and file.
+          if (this.artifacts.some((existing) => existing.nodeId === artifact.nodeId && existing.id === artifact.id)) continue
+          this.artifacts.push(artifact)
+        }
         await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
           runId: this.runId,
           nodeId: node.id,
@@ -927,9 +997,9 @@ class WorkflowRun<P> {
         return { output: composedText, artifacts: [], nextNode: outcome.nextNode }
       }
       case 'agent':
-        return { output: await this.runAgentNode(node, frame, inbound), artifacts: [] }
+        return { output: await this.runAgentNode(node, frame, inbound), artifacts: await this.declaredArtifacts(node, frame) }
       case 'script':
-        return { output: await this.runScriptNode(node, inbound), artifacts: [] }
+        return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame) }
       case 'tool':
         return { output: await this.runToolNode(node, frame), artifacts: [] }
       case 'join':
@@ -938,6 +1008,21 @@ class WorkflowRun<P> {
         return { output: await this.runLoopNode(scope, node, composedText), artifacts: [] }
       case 'subworkflow':
         return { output: await this.runSubworkflowNode(node, frame), artifacts: [] }
+    }
+  }
+
+  /**
+   * Resolve one node's declared artifacts against the run cwd. A failed scan
+   * is a missing link, never a failed node: the declarations describe files
+   * the node was asked to leave behind, and their absence is information.
+   */
+  private async declaredArtifacts(node: WorkflowNode, frame: TemplateFrame): Promise<readonly ArtifactRef[]> {
+    const patterns = renderedArtifactPatterns(node, frame)
+    if (patterns.length === 0) return []
+    try {
+      return await this.options.services.artifacts.scanArtifacts(node.id, patterns)
+    } catch {
+      return []
     }
   }
 
@@ -1203,7 +1288,14 @@ class WorkflowRun<P> {
     return await executor({ node, args, signal: this.controller.signal })
   }
 
-  /** Drive one loop node's body rounds inside their own frames. */
+  /**
+   * Drive one loop node's body rounds inside their own frames.
+   *
+   * Each round's scope chains to the enclosing one, so the body reads the
+   * nodes that settled before the loop; when the loop ends, the final round's
+   * values fold back (see `mergeRoundValues`), so the nodes after the loop
+   * read the body's results as plain `nodes.<id>` values.
+   */
   private async runLoopNode(scope: GraphScope, node: WorkflowNode & { kind: 'loop' }, loopIn: string): Promise<unknown> {
     const document = scope.document
     const bodyIds = this.bodyClosure(document, node.body)
@@ -1218,6 +1310,7 @@ class WorkflowRun<P> {
       const roundScope: GraphScope = {
         document: { ...document, nodes: bodyNodes, edges: bodyEdges },
         frame: { id: randomUUID(), loopId: node.id, iteration },
+        parent: scope,
         statuses: new Map(),
         outputs: new Map(),
         edgePayloads: new Map(),
@@ -1235,6 +1328,9 @@ class WorkflowRun<P> {
       }])
       await this.runGraph(roundScope)
       if (roundScope.firstFailure !== undefined) {
+        // The partial values the round did settle belong in the enclosing
+        // scope before the failure propagates; error handlers read them.
+        this.mergeRoundValues(scope, roundScope)
         throw new NodeExecutionError(
           roundScope.firstFailure.errorClass,
           `loop "${node.id}" body failed: ${roundScope.firstFailure.message}`,
@@ -1244,17 +1340,15 @@ class WorkflowRun<P> {
         roundScope.edgePayloads.get(edgeId) ?? null,
         this.edgeIn(document, edgeId).format,
       ))
-      const decision = decideLoopRound(node, iteration, {
-        input: this.inputs,
-        nodes: Object.fromEntries(roundScope.outputs),
-        edges: Object.fromEntries(roundScope.edgePayloads),
-      })
+      const decision = decideLoopRound(node, iteration, this.frameOf(roundScope))
       if (decision.kind === 'fail') {
+        this.mergeRoundValues(scope, roundScope)
         throw new NodeExecutionError('deterministic', decision.reason)
       }
       // `onMaxIters: 'continue'` keeps the run going once the cap is reached;
       // the loop itself stops iterating and converges on its carry payload.
       if (decision.kind === 'stop' || (decision.kind === 'continue' && iteration >= node.maxIters)) {
+        this.mergeRoundValues(scope, roundScope)
         return node.emit !== undefined && node.emit.length > 0
           ? node.emit
             .map((edgeId) => {
@@ -1266,6 +1360,22 @@ class WorkflowRun<P> {
           : carryTexts.join('\n\n')
       }
     }
+  }
+
+  /**
+   * Fold one settled round's values into the scope that owns the loop.
+   *
+   * The body's final outputs and edge payloads become part of the enclosing
+   * scope, so nodes after the loop read `nodes.<bodyNode>` like any other
+   * result — `nodes.builder.status` resolves at the router level. Only the
+   * last round folds back: earlier rounds' values were superseded, and
+   * mid-loop folds would expose half-settled state to siblings running in
+   * parallel. Statuses stay untouched — the enclosing scope already booked
+   * the body as loop-local, and each round is recorded under its own frame.
+   */
+  private mergeRoundValues(scope: GraphScope, roundScope: GraphScope): void {
+    for (const [id, value] of roundScope.outputs) scope.outputs.set(id, value)
+    for (const [id, value] of roundScope.edgePayloads) scope.edgePayloads.set(id, value)
   }
 
   /** Run one child workflow and surface its outputs. */

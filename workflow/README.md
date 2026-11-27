@@ -56,6 +56,7 @@
 - **`context`**（默认 `'none'`）—— 上游内容如何进入任务：`none`（默认，**只发 task，不带任何入边载荷**）、`{ "lastMessages": n }`（带上最近 n 条入边载荷）、`{ "from": "run-input" }`（任务末尾追加 `Run inputs: <JSON>`）、`{ "from": "memory" }`（任务前加 `[workflow memory]` 段）。
 - **`self`**（boolean，默认 `false`）—— 为 `true` 时子激活挂在发起会话而不是 Run 根会话，用户可继续对话；此时 `context` 不能是 `none`（V16）。运行时也可用 `--self <nodeId>` 指定某节点按此处理。
 - **`outputSchema`**（object，可选）—— 仅用于让下游 `json` 边通过 V12；运行期是否返回结构化结果取决于 **agent 定义文件**里的 `outputSchema`。
+- **`artifacts`**（字符串数组，默认 `[]`）—— 节点预期留下的产出文件，glob pattern 相对 Run 工作目录（发起会话的 cwd）解析；每条都是模板，可引用 `{{input.*}}` / `{{nodes.*}}` / `{{edges.*}}`。pattern 支持 `*`（单段内通配，不跨 `/`）与 `**`（跨任意目录层级；末段 `**` 匹配该目录下全部文件）；`.` 开头的隐藏文件默认跳过，除非 pattern 段本身以 `.` 开头。节点完成后引擎扫描命中文件（去重排序，单节点上限 100 个）作为节点产物上报：侧栏节点详情出现可点开的文件链接，完成通知以 `Files: ` 摘要（最多 5 条，超出显示 `(+N more)`）。目录缺失、文件没写出来或扫描出错都只是少报，不会让节点失败。
 - 输出：有结构化结果时是对象，否则是文本。子激活非 `completed` 结束即节点失败（Run 被中止时归为 `timeout`）。
 - **主动询问**：宿主有问答服务且 agent 定义无 `outputSchema` 时，任务文本自动附加 xl-ask 文本协议——模型在信息不足时自己输出围栏块提问、带逐题答复重跑（见「LLM 主动询问」）；有 `outputSchema` 的 agent 走其结构化 ask 字段，两条通道共用同一回路。
 
@@ -65,6 +66,7 @@
 - **`command`** / **`script`**（二选一，必填）—— 字面命令行，或脚本正文；同时给或都不给都会被 schema 拒绝。
 - **`args`**（字符串数组，默认 `[]`）—— 当前执行器未使用。
 - **`stdin`**（`edges` | `none`，默认 `none`）—— `edges` 时把入边载荷拼成 stdin 传进去。
+- **`artifacts`**（字符串数组，默认 `[]`）—— 同 `agent` 节点的 `artifacts`：声明脚本落盘的产出文件，完成后按同样的 glob 规则扫描为节点产物。
 - 节点输出是该命令的 stdout（上限 1 MB）。非零退出、超时（`scriptTimeoutMs`，默认 120000）都会让节点失败，stderr 尾部进错误信息。
 
 ### `tool` —— 调一个宿主工具
@@ -249,6 +251,7 @@ JSON 与 YAML 等价，同一文档两种写法都会被接受。
 - 每次 Run 一个目录：`<runsDir>/<runId>/` 下 `workflow.json`（启动时快照）、`journal.jsonl`（全部事件）、`artifacts/<nodeId>/`（节点产物）。`persistRuns: false` 时只留内存态 journal。
 - 侧栏看板展示活跃 Run 与最近 `recentRuns`（默认 5）个已结束 Run：节点状态、耗时、输出预览（`wirePreviewBytes`，默认 2048）、错误详情、入边载荷；工具栏可复制/下载 mermaid。
 - Run 级预算：`runTimeoutMs`（默认 1800000 ms）与 `maxSteps`（默认 200，跨帧累计）。
+- `agent` / `script` 节点可声明 `artifacts` glob（见「节点字段」）：节点完成后在 Run 工作目录扫描命中文件，作为节点产物进入 journal 与 Run summary；侧栏节点详情给出可点开的 `dsh-resource://` 文件链接，完成通知的 `Files: ` 行做摘要。
 - 重试：仅 `transient`/`timeout` 类失败可重试，上限 `defaults.maxAttempts`；`deterministic` 与 `auth` 永不重试；工具错误码还需在 `retryableToolErrors` 白名单里（默认空 = 不重试）。
 - 长期记忆：Run 启动时读入 `<memoryDir>/<workflowId>.md`（默认 `.dsh/xl-build/memory/`），只经 `{{memory}}` 与 `context: { "from": "memory" }` 进入模型；Run 结算后由 `memoryCurator`（默认内置 `memory-curator`）策展一次并写回。`memoryEnabled: false` 时整条链路跳过。
 
@@ -267,7 +270,7 @@ from xl_build import Workflow
 
 workflow = Workflow(id="py-chain", name="Python chain")
 workflow.input("start", params=[{"name": "topic", "required": True}])
-workflow.agent("research", agent="researcher", task="Research: {{input.topic}}")
+workflow.agent("research", agent="researcher", task="Research: {{input.topic}}", artifacts=["doc/research.md"])
 workflow.output("done", value="{{nodes.research}}")
 workflow.edge("start", "research")
 ```

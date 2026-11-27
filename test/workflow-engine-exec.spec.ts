@@ -959,6 +959,147 @@ describe('workflow engine execution', () => {
     expect(countOf('tail')).toBe(2)
   })
 
+  it('exposes pre-loop values to loop rounds and body results after the loop', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'loop-visibility',
+      name: 'Loop visibility',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'designer', agent: 'designer', task: 'design' },
+        {
+          kind: 'loop',
+          id: 'fix-loop',
+          body: 'implementer',
+          until: { expr: '{"==":[{"var":"nodes.builder.status"},"done"]}' },
+          maxIters: 3,
+          onMaxIters: 'stop',
+          carry: ['builder-feedback'],
+        },
+        // The task cites a node that settled before the loop: the round must
+        // read it through the enclosing scope, not render it empty.
+        { kind: 'agent', id: 'implementer', agent: 'implementer', task: '实现 {{nodes.designer.facts.chiplet}} CModel' },
+        { kind: 'agent', id: 'builder', agent: 'builder', task: '构建 {{nodes.designer.facts.chiplet}}' },
+        {
+          kind: 'router',
+          id: 'build-router',
+          // Reads the body's result as a plain nodes.<id> path after the loop.
+          branches: [{ when: '{"==":[{"var":"nodes.builder.status"},"done"]}', to: 'done' }],
+          else: 'report-fail',
+        },
+        { kind: 'output', id: 'done', value: '{{nodes.builder.result}}' },
+        { kind: 'output', id: 'report-fail', value: '构建未收敛' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'designer', kind: 'flow' },
+        { id: 'e2', from: 'designer', to: 'fix-loop', kind: 'flow' },
+        { id: 'e3', from: 'fix-loop', to: 'implementer', kind: 'flow' },
+        { id: 'e4', from: 'implementer', to: 'builder', kind: 'flow' },
+        { id: 'builder-feedback', from: 'builder', to: 'fix-loop', kind: 'loop-back' },
+        { id: 'e6', from: 'fix-loop', to: 'build-router', kind: 'flow' },
+        { id: 'e7', from: 'build-router', to: 'done', kind: 'branch' },
+        { id: 'e8', from: 'build-router', to: 'report-fail', kind: 'branch' },
+      ],
+      outputs: { report: '{{nodes.done}}', failure: '{{nodes.report-fail}}' },
+    })
+    const calls: StubCall[] = []
+    const runner = recordingRunner(calls, (nodeId) => {
+      if (nodeId === 'designer') {
+        return { output: [], stopReason: 'completed', structured: { status: 'done', facts: { chiplet: 'ADC8CH10bit' }, result: 'design doc' } }
+      }
+      if (nodeId === 'builder') {
+        return { output: [], stopReason: 'completed', structured: { status: 'done', result: 'build ok' } }
+      }
+      return completedResult(`result-${nodeId}`)
+    })
+    const { services, records } = harness(runner, undefined, undefined, undefined, ['designer', 'implementer', 'builder'])
+    const summary = await startWorkflowRun<Agent>({
+      document,
+      inputs: {},
+      runId: 'loop-visibility',
+      limits: LIMITS,
+      services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    // Converged in one round: each body node ran exactly once.
+    expect(calls.filter((call) => call.nodeId === 'implementer')).toHaveLength(1)
+    expect(calls.filter((call) => call.nodeId === 'builder')).toHaveLength(1)
+    // The round read the designer's facts through the loop boundary.
+    expect(calls.find((call) => call.nodeId === 'implementer')?.prompt).toContain('ADC8CH10bit')
+    // The router after the loop read the body's structured result and picked
+    // the done branch; the failure branch never started.
+    const started = startedNodes(records)
+    expect(started).toContain('done')
+    expect(started).not.toContain('report-fail')
+    // The run output renders the body node's value at the top level.
+    expect(summary.outputs.report).toBe('build ok')
+  })
+
+  it('folds the last failing round values into the enclosing scope', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'loop-failure-visibility',
+      name: 'Loop failure visibility',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        {
+          kind: 'loop',
+          id: 'fix-loop',
+          body: 'implementer',
+          until: { expr: '{"==":[{"var":"nodes.builder.status"},"done"]}' },
+          maxIters: 2,
+          onMaxIters: 'fail',
+          carry: ['builder-feedback'],
+        },
+        { kind: 'agent', id: 'implementer', agent: 'implementer', task: '实现' },
+        { kind: 'agent', id: 'builder', agent: 'builder', task: '构建' },
+        // An error handler after the loop: its task reads the last round's
+        // partial value, which the engine folds before the failure lands.
+        { kind: 'agent', id: 'handler', agent: 'handler', task: '错误处理 builder={{nodes.builder.status}}' },
+        { kind: 'output', id: 'done', value: '{{nodes.handler}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'fix-loop', kind: 'flow' },
+        { id: 'e2', from: 'fix-loop', to: 'implementer', kind: 'flow' },
+        { id: 'e3', from: 'implementer', to: 'builder', kind: 'flow' },
+        { id: 'builder-feedback', from: 'builder', to: 'fix-loop', kind: 'loop-back' },
+        { id: 'e5', from: 'fix-loop', to: 'handler', kind: 'error' },
+        { id: 'e6', from: 'handler', to: 'done', kind: 'flow' },
+      ],
+      outputs: { report: '{{nodes.done}}' },
+    })
+    const calls: StubCall[] = []
+    let builderActivations = 0
+    const runner = recordingRunner(calls, (nodeId) => {
+      if (nodeId === 'builder') {
+        builderActivations += 1
+        // Each round leaves a different partial value; the handler must see
+        // the last one, not the first.
+        return { output: [], stopReason: 'completed', structured: { status: `ask${builderActivations}`, result: 'not done' } }
+      }
+      return completedResult(`result-${nodeId}`)
+    })
+    const { services, records } = harness(runner, undefined, undefined, undefined, ['implementer', 'builder'])
+    const summary = await startWorkflowRun<Agent>({
+      document,
+      inputs: {},
+      runId: 'loop-failure-visibility',
+      limits: LIMITS,
+      services,
+    }).outcome
+
+    // The loop failed on maxIters, and the error handler ran after it.
+    expect(summary.outcome).toBe('failed')
+    const started = startedNodes(records)
+    expect(started).toContain('handler')
+    expect(calls.filter((call) => call.nodeId === 'builder')).toHaveLength(2)
+    // The handler's task rendered the LAST round's folded value.
+    expect(calls.find((call) => call.nodeId === 'handler')?.prompt).toContain('builder=ask2')
+  })
+
   it('executes only the router-selected branch and skips its sibling', async () => {
     const document = parseWorkflowDocument({
       schemaVersion: 1,

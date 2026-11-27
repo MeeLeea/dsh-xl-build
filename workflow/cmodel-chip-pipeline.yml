@@ -75,6 +75,12 @@ nodes:
       目标芯粒：{{nodes.designer.facts.chiplet}}（替换模板占位符用；为空时按模板与配置自行命名）；目标芯粒与需求：{{input.requirement}}。
       need_driver 采用「{{nodes.designer.facts.need_driver}}」，不要输出 ask；功耗公式无法推断时在 result 中列为待确认项并采用合理默认，不要输出 ask；不引入新依赖。
     context: { lastMessages: 1 }
+    artifacts:
+      - doc/*.design.md
+      - '*/inc/**'
+      - '*/src/**'
+      - '*/json_config/**'
+      - '*/csv/**'
 
   - id: builder
     kind: agent
@@ -85,6 +91,8 @@ nodes:
       把构建/运行报告与完整仿真 stdout 写入 <工作目录>/doc/<工程目录名>.build.md；result 放结论并完整附上仿真 stdout。
       实现产物清单见入边载荷；确认文件就位后再构建，缺文件时 status: "blocked" 附缺失清单。
     context: { lastMessages: 1 }
+    artifacts:
+      - doc/*.build.md
 
   - id: build-router
     kind: router
@@ -102,6 +110,8 @@ nodes:
       评审结论同时写入 <工作目录>/doc/<工程目录名>.review.md。
       目标芯粒与需求：{{input.requirement}}
       resourcesRoot：{{nodes.designer.facts.resourcesRoot}}
+    artifacts:
+      - doc/*.review.md
 
   - id: verdict-router
     kind: router
@@ -127,6 +137,9 @@ nodes:
       芯粒名：{{nodes.designer.facts.chiplet}}（为空时从工程目录的 json_config/ 与 inc/ 现有文件名推断）。
       need_driver：{{nodes.designer.facts.need_driver}}（为 "FALSE" 时不拷贝 CSV）。
       打包清单写入 <工作目录>/doc/<工程目录名>.pack.md。
+    artifacts:
+      - doc/*.pack.md
+      - pack/**
 
   - id: done
     kind: output

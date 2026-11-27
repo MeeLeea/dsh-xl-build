@@ -3,7 +3,7 @@
  * chain, the run journals durable records, writes artifacts, and settles the
  * summary the command runtime forwards to the initiating session.
  */
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -69,7 +69,7 @@ interface JournalRecord {
  * Services over a temp runs directory: agents resolve through the schema,
  * records land in the array, and the fake parents are minimal agents.
  */
-function testHarness(runner: AgentRunner<Agent>, runId: string, runsDir: string): {
+function testHarness(runner: AgentRunner<Agent>, runId: string, runsDir: string, cwd: string = process.cwd()): {
   readonly services: WorkflowRunServices<Agent>
   readonly records: JournalRecord[]
 } {
@@ -85,7 +85,7 @@ function testHarness(runner: AgentRunner<Agent>, runId: string, runsDir: string)
       prompt: 'You are a stub.',
     }),
     record: async (name, payload) => { records.push({ name, payload }) },
-    artifacts: createRunArtifactStore({ runsDir, runId, persistRuns: true, sessionId: 'run-root-session', cwd: process.cwd() }),
+    artifacts: createRunArtifactStore({ runsDir, runId, persistRuns: true, sessionId: 'run-root-session', cwd }),
     loadSubworkflow: (id) => { throw new Error(`workflow "${id}" is not saved`) },
     readMemory: () => '',
   }
@@ -139,6 +139,57 @@ describe('startWorkflowRun', () => {
     const notice = runNoticeText(summary, runsDir)
     expect(notice).toContain(runId)
     expect(notice).toContain('Output: ' + join(runsDir, runId, 'artifacts', 'done', 'output.md'))
+  })
+
+  it('links the files a node declares as artifacts from the run working directory', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const workDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-work-'))
+    mkdirSync(join(workDir, 'doc'))
+    writeFileSync(join(workDir, 'doc', 'design.md'), '# design')
+    writeFileSync(join(workDir, 'notes.md'), 'notes')
+    const declared = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'declared-chain',
+      name: 'Declared Chain',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [{ name: 'topic', required: true }] },
+        { kind: 'agent', id: 'worker', agent: 'researcher', task: 'Work {{input.topic}}', artifacts: ['doc/*.md', '{{input.topic}}.md'] },
+        { kind: 'output', id: 'done', value: '{{nodes.worker}}' },
+      ],
+      outputs: { result: '{{nodes.done}}' },
+      edges: [
+        { id: 'e1', from: 'start', to: 'worker', kind: 'flow' },
+        { id: 'e2', from: 'worker', to: 'done', kind: 'flow' },
+      ],
+    })
+    const { services, records } = testHarness(stubRunner(completedResult('worked')), 'run-scan', runsDir, workDir)
+    const summary = await startWorkflowRun<Agent>({
+      document: declared,
+      inputs: { topic: 'notes' },
+      runId: 'run-scan',
+      limits: LIMITS,
+      services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    const scanned = summary.artifacts.filter((artifact) => artifact.nodeId === 'worker')
+    expect(scanned.map((artifact) => artifact.id)).toEqual(['doc/design.md', 'notes.md'])
+    expect(scanned[0]).toMatchObject({
+      nodeId: 'worker',
+      kind: 'file',
+      title: 'design.md',
+      bytes: 8,
+    })
+    expect(scanned[0]?.path).toBe('dsh-resource://file/session/run-root-session/doc/design.md')
+    const workerEnd = records.filter((record) => record.name === XL_EVENTS.nodeEnd)
+      .map((record) => record.payload as { nodeId: string, artifacts: { nodeId: string, path: string }[] })
+      .find((payload) => payload.nodeId === 'worker')
+    expect(workerEnd?.artifacts.map((artifact) => artifact.path)).toContain('dsh-resource://file/session/run-root-session/doc/design.md')
+
+    const notice = runNoticeText(summary, runsDir)
+    expect(notice).toContain('Files: doc/design.md, notes.md')
+    expect(notice).toContain('Output: ' + join(runsDir, 'run-scan', 'artifacts', 'done', 'output.md'))
   })
 
   it('fails the run when the agent ends with an error and reports the failure', async () => {
