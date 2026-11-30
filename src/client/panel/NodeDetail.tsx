@@ -1,16 +1,15 @@
 /**
- * The node detail block: identity and progress grid, input/output previews,
- * error class with message, and the node artifact rows. Pure presentation
- * over the wire view; the panel owns selection state.
+ * The node detail block: identity and progress grid, input/output preview
+ * windows, error class with message, and the node artifact rows. Pure
+ * presentation over the wire view; the panel owns selection state and the
+ * preview windows own their own collapsed/height state.
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { NODE_STATUS_KEYS } from '../status.ts'
 import type { XlBuildArtifactView, XlBuildNodeView } from '../wire.ts'
+import { PreviewBlock } from './PreviewBlock.tsx'
 import css from './panel.module.css'
-
-/** Placeholder for an empty preview cell. */
-const EMPTY_PREVIEW = '—'
 
 /** Props the panel passes down: the node view, the panel locale, and the artifact opener. */
 export type NodeDetailProps = PropsLocale<'xl-build'> & {
@@ -83,17 +82,25 @@ export function NodeDetail(props: NodeDetailProps): ReactNode {
           </>
         )}
       </div>
-      <div className={css.preview}>
-        <div className={css.previewLabel}>{t('detailInput')}{node.inputTruncated ? ' ' + t('truncatedMark') : ''}</div>
-        <div className={css.previewText}>{node.inputPreview === '' ? EMPTY_PREVIEW : node.inputPreview}</div>
-      </div>
-      <div className={css.preview}>
-        <div className={css.previewLabel}>{t('detailOutput')}{node.outputTruncated ? ' ' + t('truncatedMark') : ''}</div>
-        <div className={css.previewText}>{node.outputPreview === '' ? EMPTY_PREVIEW : node.outputPreview}</div>
-      </div>
+      <PreviewBlock
+        label={t('detailInput')}
+        text={node.inputPreview}
+        truncated={node.inputTruncated}
+        truncatedMark={t('truncatedMark')}
+        toggleLabel={t('previewToggle', { name: t('detailInput') })}
+        resizeLabel={t('previewResize', { name: t('detailInput') })}
+      />
+      <PreviewBlock
+        label={t('detailOutput')}
+        text={node.outputPreview}
+        truncated={node.outputTruncated}
+        truncatedMark={t('truncatedMark')}
+        toggleLabel={t('previewToggle', { name: t('detailOutput') })}
+        resizeLabel={t('previewResize', { name: t('detailOutput') })}
+      />
       {node.artifacts.length > 0 && (
         <div className={css.preview}>
-          <div className={css.previewLabel}>{t('detailArtifacts')}</div>
+          <div className={css.artifactSectionLabel}>{t('detailArtifacts')}</div>
           <ArtifactRows artifacts={node.artifacts} t={t} onOpen={props.onOpen} />
         </div>
       )}

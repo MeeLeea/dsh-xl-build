@@ -1,8 +1,9 @@
 /**
- * The xl-build main panel: run selector, live topology, minimal node detail,
- * and the run's artifact list. The panel is root-scoped and carries no Session
- * binding; it renders whatever the injected wire face currently exposes and
- * computes no run state of its own.
+ * The xl-build main panel: run selector, live topology in a drag-resizable
+ * window, node detail with collapsible input/output previews, and the run's
+ * artifact list. The panel is root-scoped and carries no Session binding; it
+ * renders whatever the injected wire face currently exposes and computes no
+ * run state of its own.
  */
 import { useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
@@ -14,8 +15,15 @@ import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
 import type { WireSource, XlBuildRunView, XlBuildView } from '../wire.ts'
 import { ExportMermaid } from './ExportMermaid.tsx'
 import { NodeDetail } from './NodeDetail.tsx'
+import { ResizeHandle } from './ResizeHandle.tsx'
 import { RunBoard } from './RunBoard.tsx'
 import css from './panel.module.css'
+
+/** Default topology window height, in px. */
+const GRAPH_WINDOW_DEFAULT_HEIGHT = 240
+/** Inclusive topology window height bounds, in px. */
+const GRAPH_WINDOW_MIN_HEIGHT = 140
+const GRAPH_WINDOW_MAX_HEIGHT = 640
 
 /** Face the mount injects into the panel. */
 export interface XlBuildInjected {
@@ -104,6 +112,9 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const wire = useSyncExternalStore(props.wire.subscribe, props.wire.getSnapshot)
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined)
+  // The topology window height is a layout preference, not run state, so it
+  // survives run and node switches.
+  const [graphHeight, setGraphHeight] = useState(GRAPH_WINDOW_DEFAULT_HEIGHT)
 
   const view: XlBuildView | undefined = wire.view
   if (view === undefined || (view.runs.length === 0 && view.catalog.workflows.length === 0)) {
@@ -145,20 +156,29 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
       </div>
 
       <div className={css.heading}>{t('topologyHeading')}</div>
-      <div className={css.graphWrap}>
-        <WorkflowGraph
-          layout={layout}
-          ariaLabel={t('topologyAriaLabel')}
-          truncatedMark={t('truncatedMark')}
-          nodeAriaLabel={(node, status) => t('graphNodeAria', {
-            id: node.id,
-            kind: node.kind,
-            status: status === undefined ? t('runStatus.idle') : t(NODE_STATUS_KEYS[status]),
-          })}
-          nodeStatuses={nodeStatusesOf(run)}
-          edgeStates={edgeStatesOf(run)}
-          selectedNodeId={selected?.nodeId}
-          onSelectNode={setSelectedNodeId}
+      <div className={css.graphWindow} style={{ height: graphHeight }}>
+        <div className={css.graphScroll}>
+          <WorkflowGraph
+            layout={layout}
+            ariaLabel={t('topologyAriaLabel')}
+            truncatedMark={t('truncatedMark')}
+            nodeAriaLabel={(node, status) => t('graphNodeAria', {
+              id: node.id,
+              kind: node.kind,
+              status: status === undefined ? t('runStatus.idle') : t(NODE_STATUS_KEYS[status]),
+            })}
+            nodeStatuses={nodeStatusesOf(run)}
+            edgeStates={edgeStatesOf(run)}
+            selectedNodeId={selected?.nodeId}
+            onSelectNode={setSelectedNodeId}
+          />
+        </div>
+        <ResizeHandle
+          ariaLabel={t('resizeGraph')}
+          value={graphHeight}
+          min={GRAPH_WINDOW_MIN_HEIGHT}
+          max={GRAPH_WINDOW_MAX_HEIGHT}
+          onChange={setGraphHeight}
         />
       </div>
 

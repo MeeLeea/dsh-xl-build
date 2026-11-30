@@ -56,9 +56,58 @@
   cursor: pointer;
 }
 
-/* The topology keeps its native size; wide graphs scroll instead of shrinking to unreadable. */
-.graphWrap {
-  overflow-x: auto;
+/* The topology lives in a drag-resizable window: the graph keeps its native
+   size and scrolls inside instead of shrinking to unreadable, and the bottom
+   strip resizes the window. */
+.graphWindow {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.graphScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* Inline SVGs sit on the text baseline; block removes the phantom gap. */
+.graphScroll svg {
+  display: block;
+}
+
+/* Bottom resize strip shared by every resizable window region. */
+.resizeHandle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 12px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.resizeHandle::after {
+  content: '';
+  width: 44px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--dsw-alias-border-l3);
+}
+
+.resizeHandle:hover::after,
+.resizeHandle:focus-visible::after,
+.resizeHandleActive::after {
+  background: var(--dsw-alias-brand-primary);
+}
+
+.resizeHandle:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
 .heading {
@@ -140,26 +189,79 @@
   gap: 8px;
 }
 
+/* Input/output previews are collapsible windows: a header toggle with a
+   one-line peek over a drag-resizable scroll box. */
 .preview {
   padding: 6px 8px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 6px;
 }
 
+.previewHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.previewHead:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
 .previewLabel {
-  margin-bottom: 4px;
+  flex-shrink: 0;
   font-size: 10px;
   color: var(--dsw-alias-label-dimmed);
+  white-space: nowrap;
+}
+
+.previewPeek {
+  flex: 1 1 auto;
+  overflow: hidden;
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.previewChevron {
+  flex-shrink: 0;
+  color: var(--dsw-alias-label-dimmed);
+  transition: transform 0.15s ease;
+}
+
+.previewChevronOpen {
+  transform: rotate(180deg);
+}
+
+.previewBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
 }
 
 .previewText {
-  max-height: 160px;
-  overflow-y: auto;
+  overflow: auto;
   font-family: var(--ds-font-family-code);
   font-size: 11px;
   color: var(--dsw-alias-label-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Standalone label of the node-artifacts section (no toggle row). */
+.artifactSectionLabel {
+  margin-bottom: 4px;
+  font-size: 10px;
+  color: var(--dsw-alias-label-dimmed);
 }
 
 .errorClass {
