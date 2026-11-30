@@ -148,6 +148,7 @@ workflow.edge("start", "research")
 - 节点产物以 `dsh-resource://file/session/<会话>/<runsDir>/<runId>/...` 地址出现在看板节点详情里，点击经侧栏打开；地址由宿主生成，客户端原样打开。
 - `agent` / `script` 节点可用 `artifacts` 字段声明产出文件（glob pattern 相对 Run 工作目录，可用 `*` / `**` 与 `{{...}}` 模板；详见 [workflow/README.md](../workflow/README.md) 的「节点字段」）：节点完成后引擎扫描命中文件，按同样的地址形式上报——看板节点详情出现可点开的链接，完成 follow-up 以 `Files: ` 行摘要。没写出来的文件只是不出现在列表里，不影响节点成败。
 - 运行完成向发起会话发 follow-up：文本含 runId、各节点一行摘要、产物路径与链接。
+- Run 进行中，全部事件记录同时镜像进发起会话：聊天时间线把它们折叠成一张实时 Run 卡片（各节点状态、memory 摘要、最终 outcome），在发起它的会话里即可追踪，不必打开看板。镜像是尽力而为——发起会话中途关闭只停止镜像，不影响 Run 本体与落盘 journal。
 - mermaid 文本由宿主按 [plan.md](plan.md) §6.6 的固定投影生成（`/workflow export` 与看板工具栏的复制/下载 `.mmd` 同一来源），形状不随版本漂移。
 - 看板输出预览按 `wirePreviewBytes` 截断；完整输出在产物文件与 journal 里。
 

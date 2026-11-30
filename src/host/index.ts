@@ -11,6 +11,7 @@ import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord, SessionId } from '@deepseek-ai/dsh-session'
+import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { ShellExecRequest } from '@deepseek-ai/dsh-shell'
 import { createActivationGate } from './agents/gate.ts'
@@ -23,7 +24,7 @@ import type { AgentSpec } from './agents/spec.ts'
 import { createCatalogPublisher, type CatalogPublisher } from './catalog.ts'
 import { createWorkflowCommand } from './commands/workflow.ts'
 import { Config } from './config.ts'
-import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload } from './events.ts'
+import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload, type XlEventType } from './events.ts'
 import { createXlBuildProjection } from './projection.ts'
 import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
@@ -174,6 +175,24 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       } catch (error) {
         ctx.logger.warn(`xl-build run ${runId}: workspace attachment failed: ${describe(error)}`)
       }
+      // Every run record is mirrored into the initiating session after the
+      // run-root journal: the chat timeline folds `plugin:xl-build/*` records
+      // into one keyed run card, so the conversation that started the run
+      // watches it settle without opening the panel, and the panel's
+      // runId-deduplicated wire gains a full-fidelity second copy. The mirror
+      // is best-effort by design: a closed or evicted initiator never fails
+      // the run's own journal, so both the append and the flush are contained.
+      const mirrorToInitiator = async <P extends XlEventType>(
+        recordName: P,
+        payload: PluginRecordMap[P],
+      ): Promise<void> => {
+        try {
+          appendPluginRecord(initiator.session, recordName, payload)
+          await ctx.sessions.flush(initiator.session)
+        } catch (error) {
+          ctx.logger.warn(`xl-build run ${runId}: initiator mirror failed: ${describe(error)}`)
+        }
+      }
       const services: WorkflowRunServices<Agent> = {
         runner,
         parent: runRoot,
@@ -193,6 +212,9 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           }
           appendPluginRecord(runRoot.session, recordName, payload)
           await ctx.sessions.flush(runRoot.session)
+          // The mirror follows the run-root write so the run's own durable
+          // record never depends on the initiating session's health.
+          await mirrorToInitiator(recordName, payload)
         },
         artifacts: createRunArtifactStore({
           runsDir,
@@ -291,6 +313,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
             record: async (payload) => {
               appendPluginRecord(runRoot.session, XL_EVENTS.memoryUpdated, payload)
               await ctx.sessions.flush(runRoot.session)
+              await mirrorToInitiator(XL_EVENTS.memoryUpdated, payload)
             },
             resolveCurator: () => registry.resolveAgent(config.memoryCurator),
           })
