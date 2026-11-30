@@ -300,9 +300,6 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
     if (context !== 'none' && 'from' in context && context.from === 'run-input' && !hasInputNode) {
       issues.push({ rule: 'V16', message: `node "${node.id}" reads the run input but the document has no input node`, nodeId: node.id })
     }
-    if (context !== 'none' && 'lastMessages' in context && (!Number.isInteger(context.lastMessages) || context.lastMessages < 1)) {
-      issues.push({ rule: 'V16', message: `node "${node.id}" needs a positive lastMessages count`, nodeId: node.id })
-    }
     if (node.self && context === 'none') {
       issues.push({ rule: 'V16', message: `self node "${node.id}" must choose a non-none context`, nodeId: node.id })
     }

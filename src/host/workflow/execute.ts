@@ -8,9 +8,7 @@
  * `script`, `tool`, `join`, `loop`, `subworkflow`) are owned by the host-bound
  * executor and return `undefined` here rather than faking a result.
  */
-import type { ArtifactRef, NodeErrorClass } from '../events.ts'
 import type { WorkflowNode } from './domain.ts'
-import type { ExprFrame } from './expr.ts'
 import { selectBranchTarget } from './ready.ts'
 import { renderTemplate } from './template.ts'
 import type { TemplateFrame } from './template.ts'
@@ -25,19 +23,6 @@ export interface NodeOutcome {
   readonly output: unknown
   /** Router only: the node id the taken branch leads to. */
   readonly nextNode?: string
-  /** Present when the node failed. */
-  readonly error?: { readonly class: NodeErrorClass, readonly message: string }
-  readonly artifacts?: readonly ArtifactRef[]
-}
-
-/** Record one node's output in the frame. */
-export function withNodeOutput(frame: ExprFrame, nodeId: string, output: unknown): ExprFrame {
-  return { ...frame, nodes: { ...frame.nodes, [nodeId]: output } }
-}
-
-/** Record one edge's payload in the frame. */
-export function withEdgePayload(frame: ExprFrame, edgeId: string, payload: unknown): ExprFrame {
-  return { ...frame, edges: { ...frame.edges, [edgeId]: payload } }
 }
 
 /** One input node's declared parameters. */

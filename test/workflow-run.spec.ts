@@ -141,6 +141,50 @@ describe('startWorkflowRun', () => {
     expect(notice).toContain('Output: ' + join(runsDir, runId, 'artifacts', 'done', 'output.md'))
   })
 
+  it('records the task an agent actually starts with, dropping inbound its context ignores', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-context-none'
+    const pair = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'pair',
+      name: 'Pair',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'first', agent: 'first', task: 'First task' },
+        { kind: 'agent', id: 'second', agent: 'second', task: 'Second task', context: 'none' },
+        { kind: 'output', id: 'done', value: '{{nodes.second}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'first', kind: 'flow' },
+        { id: 'e2', from: 'first', to: 'second', kind: 'flow' },
+        { id: 'e3', from: 'second', to: 'done', kind: 'flow' },
+      ],
+    })
+    const started: AgentRunInput<Agent>[] = []
+    const { services, records } = testHarness(
+      stubRunner(completedResult('UPSTREAM_PAYLOAD'), started),
+      runId,
+      runsDir,
+    )
+    await startWorkflowRun<Agent>({
+      document: pair,
+      inputs: {},
+      runId,
+      limits: LIMITS,
+      services,
+    }).outcome
+
+    const secondStart = started.find((input) => input.task.startsWith('Second task'))
+    const secondInput = records
+      .filter((record) => record.name === XL_EVENTS.nodeInput)
+      .map((record) => record.payload as { nodeId: string, text: string })
+      .find((payload) => payload.nodeId === 'second')
+    expect(secondInput?.text).toBe('Second task')
+    expect(secondInput?.text).toBe(secondStart?.task)
+    expect(secondInput?.text).not.toContain('UPSTREAM_PAYLOAD')
+  })
+
   it('links the files a node declares as artifacts from the run working directory', async () => {
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
     const workDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-work-'))

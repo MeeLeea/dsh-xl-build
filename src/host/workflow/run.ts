@@ -38,6 +38,7 @@ import { decideLoopRound, settleRun } from './engine-policy.ts'
 import type { RunOutcome } from './engine-policy.ts'
 import { executeDeterministicNode, resolveRunInputs } from './execute.ts'
 import { mergeJoinInputs } from './join.ts'
+import { gatingEdges } from './ready.ts'
 import {
   digestOf,
   edgeTransferRecord,
@@ -868,12 +869,25 @@ class WorkflowRun<P> {
     })))
   }
 
+  /**
+   * The inbound payloads a node's task consumes. A non-agent node receives every
+   * arrival; an agent with `context: 'none'` drops them and `lastMessages` keeps
+   * the newest few. The `node-input` record is composed from this same list, so
+   * it never carries payloads the node's context drops.
+   */
+  private taskInbound(node: WorkflowNode, inbound: readonly NodeInbound[]): readonly NodeInbound[] {
+    if (node.kind !== 'agent') return inbound
+    if (node.context === 'none') return []
+    if ('lastMessages' in node.context) return inbound.slice(-node.context.lastMessages)
+    return inbound
+  }
+
   /** Execute one node to settlement; every failure is folded into the scope's statuses. */
   private async executeNode(scope: GraphScope, node: WorkflowNode): Promise<void> {
     const startedAt = Date.now()
     const frame = this.frameOf(scope)
     const inbound = this.takeInbound(scope, node.id)
-    const composed = composeNodeInput(this.ownTextOf(node, frame), inbound)
+    const composed = composeNodeInput(this.ownTextOf(node, frame), this.taskInbound(node, inbound))
     await this.record(XL_EVENTS.nodeStart, nodeStartRecord({
       runId: this.runId,
       nodeId: node.id,
@@ -997,7 +1011,7 @@ class WorkflowRun<P> {
         return { output: composedText, artifacts: [], nextNode: outcome.nextNode }
       }
       case 'agent':
-        return { output: await this.runAgentNode(node, frame, inbound), artifacts: await this.declaredArtifacts(node, frame) }
+        return { output: await this.runAgentNode(node, composedText), artifacts: await this.declaredArtifacts(node, frame) }
       case 'script':
         return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame) }
       case 'tool':
@@ -1037,21 +1051,13 @@ class WorkflowRun<P> {
    */
   private async runAgentNode(
     node: WorkflowNode & { kind: 'agent' },
-    frame: TemplateFrame,
-    inbound: readonly NodeInbound[],
+    startTask: string,
   ): Promise<unknown> {
     const spec = this.options.services.resolveAgent(node.agent)
     const selfNode = node.self === true || this.options.selfNodeId === node.id
-    // `context: 'none'` sends the task alone; the other modes add inbound envelopes.
-    const taskInbound = node.context === 'none'
-      ? []
-      : node.context !== undefined && typeof node.context === 'object' && 'lastMessages' in node.context
-        ? inbound.slice(-node.context.lastMessages)
-        : inbound
-    const taskComposed = composeNodeInput(this.agentOwnText(node, frame), taskInbound)
     const askUser = this.options.services.askUser
     const maxAskRounds = this.options.limits.maxAskRounds ?? DEFAULT_MAX_ASK_ROUNDS
-    let task = taskComposed.text
+    let task = startTask
     // Schema-less agents get the text ask protocol: the model itself decides
     // when information is missing and asks through an xl-ask block (see
     // {@link textAskQuestions}). Agents with an output schema keep their
@@ -1487,9 +1493,7 @@ class WorkflowRun<P> {
 
   /** Gating upstream node ids of one node, in document order. */
   private upstreamIds(document: WorkflowDocument, nodeId: string): string[] {
-    return document.edges
-      .filter((edge) => edge.to === nodeId && edge.kind !== 'loop-back' && edge.kind !== 'error')
-      .map((edge) => edge.from)
+    return gatingEdges(document, nodeId).map((edge) => edge.from)
   }
 
   private edgeIn(document: WorkflowDocument, edgeId: string): WorkflowEdge {

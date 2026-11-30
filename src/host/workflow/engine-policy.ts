@@ -10,10 +10,7 @@ import type { NodeStatus } from '../events.ts'
 import type { WorkflowDocument, WorkflowNode } from './domain.ts'
 import { evalCondition } from './expr.ts'
 import type { ExprFrame } from './expr.ts'
-import { parseCondition } from './ready.ts'
-
-/** Edge kinds that never gate a target's readiness. */
-const NON_GATING_KINDS: ReadonlySet<string> = new Set(['loop-back', 'error'])
+import { gatingEdges, parseCondition } from './ready.ts'
 
 /** Settlements that turn a dependent node into a skip. */
 const BLOCKING_STATUSES: ReadonlySet<NodeStatus> = new Set(['failed', 'skipped', 'cancelled'])
@@ -41,7 +38,7 @@ export function cascadeSkips(
     changed = false
     for (const node of document.nodes) {
       if (next.has(node.id)) continue
-      const gating = document.edges.filter((edge) => edge.to === node.id && !NON_GATING_KINDS.has(edge.kind))
+      const gating = gatingEdges(document, node.id)
       if (node.kind === 'join' && node.strategy !== 'all') {
         // A non-`all` join survives upstreams that can no longer arrive: it is
         // skipped only when too few can still complete for its strategy.

@@ -28,13 +28,24 @@ export interface ScheduleInput {
 /** Edge kinds that never gate readiness of their target. */
 const NON_GATING_KINDS: ReadonlySet<WorkflowEdge['kind']> = new Set(['loop-back', 'error'])
 
+/**
+ * The edges that gate one node's readiness: every in-edge except loop-back and
+ * error edges, in document order.
+ * @param document - the document whose edges are scanned.
+ * @param nodeId - the target node.
+ * @returns the gating in-edges.
+ */
+export function gatingEdges(document: WorkflowDocument, nodeId: string): WorkflowEdge[] {
+  return document.edges.filter((edge) => edge.to === nodeId && !NON_GATING_KINDS.has(edge.kind))
+}
+
 /** Whether every gating upstream of one node has completed. */
 function dependenciesMet(
   document: WorkflowDocument,
   node: WorkflowNode,
   statuses: ReadonlyMap<string, NodeStatus>,
 ): boolean {
-  const incoming = document.edges.filter((edge) => edge.to === node.id && !NON_GATING_KINDS.has(edge.kind))
+  const incoming = gatingEdges(document, node.id)
   const gatingMet = incoming.length === 0
     ? true
     : node.kind === 'join' && node.strategy !== 'all'

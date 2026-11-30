@@ -4,8 +4,6 @@ import type { WorkflowNode } from '../src/host/workflow/domain.ts'
 import {
   executeDeterministicNode,
   resolveRunInputs,
-  withEdgePayload,
-  withNodeOutput,
 } from '../src/host/workflow/execute.ts'
 import type { TemplateFrame } from '../src/host/workflow/template.ts'
 
@@ -88,21 +86,5 @@ describe('executeDeterministicNode', () => {
       { kind: 'note', id: 'note', text: 'x' },
     ], [], 'pick').values()
     expect(() => executeDeterministicNode(router as WorkflowNode, FRAME)).toThrow('not a valid expression')
-  })
-})
-
-describe('frame bookkeeping', () => {
-  it('adds node outputs and edge payloads without mutating the input frame', () => {
-    const frame: TemplateFrame = { ...FRAME }
-    const withNode = withNodeOutput(frame, 'extra', { ok: true })
-    const withEdge = withEdgePayload(frame, 'e2', 'payload')
-
-    expect(withNode.nodes.extra).toEqual({ ok: true })
-    expect(withNode.nodes.work).toEqual({ output: 'finished' })
-    expect(frame.nodes.extra).toBeUndefined()
-
-    expect(withEdge.edges.e2).toBe('payload')
-    expect(withEdge.edges.e1).toBe('edge text')
-    expect(frame.edges.e2).toBeUndefined()
   })
 })

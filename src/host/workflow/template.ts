@@ -9,7 +9,7 @@
  * run starts, so an empty render at runtime means an absent value, not a
  * silent typo.
  */
-import type { ExprFrame } from './expr.ts'
+import { readVar, type ExprFrame } from './expr.ts'
 
 /** Values a template may read; the expression frame plus workflow memory. */
 export interface TemplateFrame extends ExprFrame {
@@ -29,17 +29,6 @@ export function templateRefs(text: string): string[] {
   return [...text.matchAll(TEMPLATE_PATTERN)].flatMap((match) => (match[1] === undefined ? [] : [match[1]]))
 }
 
-/** Read a dotted path from the frame; `undefined` when a segment is missing. */
-function readPath(frame: TemplateFrame, path: string): unknown {
-  const [root, ...rest] = path.split('.')
-  let current: unknown = root === 'input' || root === 'nodes' || root === 'edges' ? frame[root] : undefined
-  for (const segment of rest) {
-    if (typeof current !== 'object' || current === null) return undefined
-    current = (current as Record<string, unknown>)[segment]
-  }
-  return current
-}
-
 /** Render one resolved value as template text. */
 function stringify(value: unknown): string {
   if (value === undefined || value === null) return ''
@@ -57,6 +46,6 @@ function stringify(value: unknown): string {
 export function renderTemplate(text: string, frame: TemplateFrame): string {
   return text.replace(TEMPLATE_PATTERN, (_match, reference: string) => {
     if (reference === 'memory') return frame.memory
-    return stringify(readPath(frame, reference))
+    return stringify(readVar(frame, reference))
   })
 }

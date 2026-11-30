@@ -1,7 +1,7 @@
 /**
  * Composition of one node's input text.
  *
- * The text this returns is used twice: as the node's model input and as the
+ * The text this returns is used twice: as the node's composed input and as the
  * `node-input` record's `text`. Composing it in one place is what makes
  * "what the model read is what the log holds" true by construction rather than
  * by review.

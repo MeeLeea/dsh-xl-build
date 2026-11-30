@@ -41,8 +41,13 @@ const OPERATORS: ReadonlyMap<string, number> = new Map([
 /** An expression is a variable reference, an operator call, or a literal. */
 export type Expr = null | boolean | number | string | Expr[] | { [operator: string]: Expr | Expr[] }
 
-/** Read a dotted path from the frame; `undefined` when any segment is missing. */
-function readVar(frame: ExprFrame, path: string): unknown {
+/**
+ * Read a dotted path from the frame; `undefined` when any segment is missing.
+ * @param frame - the inputs, node results, and edge payloads in scope.
+ * @param path - a dotted reference such as `nodes.review.output`.
+ * @returns the value at the path, or `undefined` when any segment is absent.
+ */
+export function readVar(frame: ExprFrame, path: string): unknown {
   const [root, ...rest] = path.split('.')
   const rootValue: unknown = root === 'input' || root === 'nodes' || root === 'edges' ? frame[root] : undefined
   let current: unknown = rootValue
@@ -104,14 +109,6 @@ function truthy(value: unknown): boolean {
   return value !== false && value !== null && value !== undefined && value !== '' && value !== 0
 }
 
-/** Compare two values for `==`/`!=` without coercing unrelated types. */
-function equals(left: unknown, right: unknown): boolean {
-  if (typeof left === 'number' && typeof right === 'number') return left === right
-  if (typeof left === 'string' && typeof right === 'string') return left === right
-  if (typeof left === 'boolean' && typeof right === 'boolean') return left === right
-  return left === right
-}
-
 /**
  * Evaluate one expression against a frame.
  * @param expr - a validated expression.
@@ -141,9 +138,9 @@ export function evalExpr(expr: Expr, frame: ExprFrame): unknown {
     case '!':
       return !truthy(evalExpr(first as Expr, frame))
     case '==':
-      return equals(evalExpr(first as Expr, frame), evalExpr(second as Expr, frame))
+      return evalExpr(first as Expr, frame) === evalExpr(second as Expr, frame)
     case '!=':
-      return !equals(evalExpr(first as Expr, frame), evalExpr(second as Expr, frame))
+      return evalExpr(first as Expr, frame) !== evalExpr(second as Expr, frame)
     case '>':
     case '<': {
       const left = evalExpr(first as Expr, frame)
@@ -155,7 +152,7 @@ export function evalExpr(expr: Expr, frame: ExprFrame): unknown {
       const needle = evalExpr(first as Expr, frame)
       const haystack = evalExpr(second as Expr, frame)
       if (typeof haystack === 'string') return typeof needle === 'string' && haystack.includes(needle)
-      if (Array.isArray(haystack)) return haystack.some((item) => equals(item, needle))
+      if (Array.isArray(haystack)) return haystack.some((item) => item === needle)
       return false
     }
     case 'and':

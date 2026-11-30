@@ -7,7 +7,6 @@
  * rules V5-V17 live in `validate-graph.ts` and run from this entry point, so
  * callers have exactly one validator to call.
  */
-import { WORKFLOW_ID_PATTERN } from './domain.ts'
 import type { WorkflowDocument, WorkflowNode } from './domain.ts'
 import { validateWorkflowGraph } from './validate-graph.ts'
 import type { ValidateOptions } from './validate-graph.ts'
@@ -37,20 +36,14 @@ export function validateWorkflow(document: WorkflowDocument, options: ValidateOp
   const nodeIds = new Set<string>()
   const edgeIds = new Set<string>()
 
-  // V1: ids are globally unique and match the naming pattern.
+  // V1: ids are globally unique; the naming pattern is already enforced by the schema.
   for (const node of document.nodes) {
     if (nodeIds.has(node.id)) issues.push({ rule: 'V1', message: `duplicate node id "${node.id}"`, nodeId: node.id })
     nodeIds.add(node.id)
-    if (!WORKFLOW_ID_PATTERN.test(node.id)) {
-      issues.push({ rule: 'V1', message: `node id "${node.id}" does not match the naming pattern`, nodeId: node.id })
-    }
   }
   for (const edge of document.edges) {
     if (edgeIds.has(edge.id)) issues.push({ rule: 'V1', message: `duplicate edge id "${edge.id}"`, edgeId: edge.id })
     edgeIds.add(edge.id)
-    if (!WORKFLOW_ID_PATTERN.test(edge.id)) {
-      issues.push({ rule: 'V1', message: `edge id "${edge.id}" does not match the naming pattern`, edgeId: edge.id })
-    }
   }
 
   // V2: the entry exists and nothing but a loop-back edge enters it.

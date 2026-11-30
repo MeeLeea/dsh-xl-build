@@ -22,6 +22,13 @@ export const BUILT_IN_WORKFLOW_MARKER = 'xl-build-pipeline.yml'
 const MAX_BUILT_IN_WALK_LEVELS = 5
 
 /**
+ * Loaded shipped catalogs keyed by directory. The shipped directory is static
+ * packaging content, so one scan per process serves every catalog build; the
+ * entries are immutable after load.
+ */
+const BUILT_IN_CATALOGS = new Map<string, WorkflowLoadResult[]>()
+
+/**
  * Locate the shipped built-in workflows directory by walking up from this
  * module (works from the source tree and from the bundled `lib/index.js`).
  * @returns the directory holding `workflow/` with the shipped example, or
@@ -48,7 +55,8 @@ export function resolveBuiltInWorkflowsDir(): string | undefined {
  * @throws {Error} when any shipped file fails to parse or validate.
  */
 export function readBuiltInWorkflowCatalog(dir: string): WorkflowLoadResult[] {
-  const entries = loadWorkflowDirectory(dir)
+  const entries = BUILT_IN_CATALOGS.get(dir) ?? loadWorkflowDirectory(dir)
+  BUILT_IN_CATALOGS.set(dir, entries)
   const broken = entries.filter((entry) => entry.status === 'invalid')
   if (broken.length > 0) {
     throw new Error(`broken built-in workflow definitions in ${dir}: ${broken.map((entry) => entry.error).join('; ')}`)
@@ -74,7 +82,9 @@ export interface MergedWorkflowCatalog {
  */
 export function loadMergedWorkflowCatalog(userDir: string, builtInDir?: string): MergedWorkflowCatalog {
   const user = loadWorkflowDirectory(userDir)
-  const builtIn = builtInDir !== undefined ? loadWorkflowDirectory(builtInDir) : []
+  // Same failure policy as the load-time check: a broken shipped file is a
+  // packaging error, never silently dropped from the merged catalog.
+  const builtIn = builtInDir !== undefined ? readBuiltInWorkflowCatalog(builtInDir) : []
   const userIds = new Set(user.flatMap((entry) => entry.status === 'valid' ? [entry.document.id] : []))
   const builtInIds = new Set<string>()
   const shipped: WorkflowLoadResult[] = []
