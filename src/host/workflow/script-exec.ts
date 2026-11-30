@@ -3,7 +3,7 @@
  * seam. Script escape goes through the same approval and sandbox path as every
  * other shell consumer — this module adds no side channel.
  */
-import type { ShellExecutor, ShellRunResult } from '@deepseek-ai/dsh-shell'
+import type { ShellExecRequest, ShellExecutor, ShellRunResult } from '@deepseek-ai/dsh-shell'
 import { NodeExecutionError } from './run.ts'
 import type { ScriptExecutor, WorkflowRunServices } from './run.ts'
 import type { WorkflowNode } from './domain.ts'
@@ -18,9 +18,17 @@ const STDERR_TAIL_CHARS = 2000
  * Build the script executor from the host shell service.
  * @param shell - the `ctx.shell` service.
  * @param workdir - the working directory script commands run in.
+ * @param sandboxPolicy - the file-effect policy every script command runs
+ * under, resolved once per run from the initiating session. Without it the
+ * shell seam stamps a sessionless policy — deployment-default mode under the
+ * host process cwd — which denies writes to the workspace the run targets.
  * @returns the executor wired into {@link WorkflowRunServices.runScript}.
  */
-export function createShellScriptExecutor(shell: ShellExecutor, workdir: string): ScriptExecutor {
+export function createShellScriptExecutor(
+  shell: ShellExecutor,
+  workdir: string,
+  sandboxPolicy?: ShellExecRequest['sandboxPolicy'],
+): ScriptExecutor {
   return async ({ node, stdin, timeoutMs, signal }) => {
     if (node.runtime === 'ptc') {
       // The PTC runtime seam arrives with a later milestone; refuse loudly instead of faking it.
@@ -33,6 +41,7 @@ export function createShellScriptExecutor(shell: ShellExecutor, workdir: string)
       stdoutMaxBytes: SCRIPT_STDOUT_MAX_BYTES,
       signal,
       ...stdin !== '' ? { stdin } : {},
+      ...sandboxPolicy !== undefined ? { sandboxPolicy } : {},
     })
     const execution = await shell.execute(spec)
     const result = await execution.result()

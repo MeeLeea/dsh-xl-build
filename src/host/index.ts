@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-projection'
+import type { ShellExecRequest } from '@deepseek-ai/dsh-shell'
 import { createActivationGate } from './agents/gate.ts'
 import { createMentionStepHandler } from './agents/mention-step.ts'
 import { createPresetReconciler } from './agents/presets.ts'
@@ -141,6 +142,18 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           readonly signal?: AbortSignal
         }): Promise<{ readonly answers: readonly { readonly id: string, readonly selected: readonly string[], readonly custom?: string }[] }>
       } | undefined
+      // Script nodes run through `ctx.shell`, whose policy otherwise resolves
+      // without a session: deployment-default mode under the host process
+      // cwd, which denies writes to the workspace the run targets. Resolve
+      // the initiating session's policy once per run — the same precedent
+      // the workflow-ptc host follows — so script commands are confined
+      // exactly like the session that launched them. Discovery is structural
+      // for the same reason as the ask relay: this plugin carries no
+      // dependency on the sandbox-policy package.
+      const sandboxPolicyService = ctx.get('sandboxPolicy') as {
+        resolve(request: { readonly session: unknown }): ShellExecRequest['sandboxPolicy']
+      } | undefined
+      const scriptSandboxPolicy = sandboxPolicyService?.resolve({ session: initiator.session })
       // A dormant run-root never runs a step, so the pre-step catalog
       // handler never fires for it. Seed the catalog here so the `xlBuild`
       // projection carries a non-empty value from the first record onward
@@ -198,7 +211,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           if (found?.status !== 'valid') throw new Error(`workflow "${id}" is not saved in ${workflowsDir}`)
           return found.document
         },
-        runScript: createShellScriptExecutor(ctx.shell, runRootCwd),
+        runScript: createShellScriptExecutor(ctx.shell, runRootCwd, scriptSandboxPolicy),
         readMemory: (workflowId) => readMemory(workflowId, {
           memoryDir,
           memoryEnabled: config.memoryEnabled,
