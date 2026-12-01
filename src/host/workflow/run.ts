@@ -305,6 +305,12 @@ export interface WorkflowRunServices<P> {
   readonly initiatorParent: P
   /** Resolve an agent id to its definition; throws a readable error when unknown. */
   readonly resolveAgent: (id: string) => AgentSpec
+  /**
+   * Session id of the run-root session that owns this run's journal. Recorded
+   * on the run-start payload so clients can attribute the run to the session
+   * deletion must target; absent when the host has no run-root session.
+   */
+  readonly runRootSessionId?: string
   /** Durable-record writer bound to the run's session. */
   readonly record: WorkflowRecordSink
   /** Artifact store for this run. */
@@ -687,6 +693,7 @@ class WorkflowRun<P> {
         workflowId: this.options.document.id,
         workflowHash: digestOf(JSON.stringify(this.options.document)),
         ...this.options.selfNodeId !== undefined ? { selfNodeId: this.options.selfNodeId } : {},
+        ...this.options.services.runRootSessionId !== undefined ? { sessionId: this.options.services.runRootSessionId } : {},
         ...this.memory !== '' ? { memoryBytes: Buffer.byteLength(this.memory, 'utf8') } : {},
         inputs: this.xlInputs(),
       }))

@@ -1,0 +1,94 @@
+/**
+ * Artifacts page: one selectable row per run session — workflow, status,
+ * short id, duration, artifact count, and the two-step delete — above the
+ * selected run's artifact board, which groups the artifacts by the node
+ * that produced them. The rows share the shell's run selection with the
+ * runs page, so both pages browse the same run.
+ */
+import type { ReactNode } from 'react'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { RUN_STATUS_KEYS } from '../status.ts'
+import type { XlBuildRunView, XlBuildView } from '../wire.ts'
+import { RunBoard } from './RunBoard.tsx'
+import { RunDeleteControl } from './RunDeleteControl.tsx'
+import css from './panel.module.css'
+
+/** Distinct artifact count across the run and its nodes, by id. */
+function artifactCountOf(run: XlBuildRunView): number {
+  const seen = new Set<string>()
+  for (const artifact of run.artifacts) seen.add(artifact.id)
+  for (const node of run.nodes) {
+    for (const artifact of node.artifacts) seen.add(artifact.id)
+  }
+  return seen.size
+}
+
+/** Props the panel shell passes to the artifacts page. */
+export type ArtifactsPageProps =
+  PropsLocale<'xl-build'> & {
+    /** Wire view carrying the runs whose artifacts are browsed. */
+    readonly view: XlBuildView
+    /** The currently selected run. */
+    readonly run: XlBuildRunView
+    /** Selects a run by id (shared with the runs page). */
+    readonly onSelectRun: (runId: string) => void
+    /** Run id to run-root session id, when the wire resolved owners. */
+    readonly runOwners: ReadonlyMap<string, SessionId> | undefined
+    /** Archives one run's owner session; rejects on host refusal. */
+    readonly onDeleteRun: (runId: string) => Promise<void>
+    /** Opens a `dsh-resource://file` artifact address in the right Sidebar. */
+    readonly onOpen: (address: string) => void
+  }
+
+/**
+ * Render the artifacts page.
+ * @param props - shell props plus the selected run, owner map, and actions.
+ * @returns the run-session rows and the selected run's artifact board.
+ */
+export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
+  const { t, view, run } = props
+  if (view.runs.length === 0) return <div className={css.empty}>{t('emptyNoRuns')}</div>
+  return (
+    <>
+      <div className={css.sessionHead}>
+        <div className={css.sessionHeadLabels}>
+          <span>{t('catalogWorkflowsHeading')}</span>
+          <span>{t('detailKeyStatus')}</span>
+          <span>{t('detailKeyId')}</span>
+          <span>{t('detailKeyDuration')}</span>
+          <span>{t('artifactsHeading')}</span>
+        </div>
+        <span aria-hidden="true" />
+      </div>
+      <ul className={css.runList} aria-label={t('sessionListAria')}>
+        {view.runs.map((candidate) => (
+          <li key={candidate.runId} className={css.sessionRow}>
+            <button
+              type="button"
+              className={candidate.runId === run.runId ? `${css.sessionRowButton} ${css.runRowActive}` : css.sessionRowButton}
+              aria-current={candidate.runId === run.runId ? 'true' : undefined}
+              aria-label={t('sessionRowAria', { id: candidate.runId.slice(0, 8) })}
+              onClick={() => { props.onSelectRun(candidate.runId) }}
+            >
+              <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
+              <span className={css.runCell}>{t(RUN_STATUS_KEYS[candidate.status])}</span>
+              <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
+              <span className={css.runCell}>
+                {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
+              </span>
+              <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
+            </button>
+            <RunDeleteControl
+              runId={candidate.runId}
+              ownerSessionId={props.runOwners?.get(candidate.runId)}
+              onArchive={props.onDeleteRun}
+              t={t}
+            />
+          </li>
+        ))}
+      </ul>
+      <RunBoard run={run} t={t} onOpen={props.onOpen} />
+    </>
+  )
+}

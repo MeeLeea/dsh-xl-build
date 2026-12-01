@@ -4,6 +4,7 @@
  * src/host/projection.ts; a value that fails validation degrades to an absent
  * view instead of reaching the panel.
  */
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { z } from 'zod'
 
 /** One artifact produced by a run, as the panel receives it. */
@@ -62,6 +63,8 @@ const RunViewSchema = z.object({
   workflowId: z.string(),
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
+  /** Run-root session id recorded at run start; absent on pre-upgrade records. */
+  sessionId: z.string().optional(),
   status: z.enum(['running', 'completed', 'failed', 'cancelled']),
   nodes: z.array(NodeViewSchema),
   edges: z.array(EdgeViewSchema),
@@ -144,6 +147,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export interface XlBuildWire {
   /** Parsed view of the most recently active session, or undefined while none publishes a valid view. */
   readonly view: XlBuildView | undefined
+  /**
+   * Run id to the run-root session that owns the run's journal. Runs whose
+   * run-start record carries a session id map to it directly (mirror copies
+   * keep the same tag); untagged legacy runs map to their unique carrier
+   * session. Runs whose owner is archived are already filtered out of
+   * `view`, so deleting (archiving) the owner hides every copy at once.
+   */
+  readonly runOwners?: ReadonlyMap<string, SessionId>
 }
 
 /** Observable face of one wire; structurally the client store's snapshot contract. */

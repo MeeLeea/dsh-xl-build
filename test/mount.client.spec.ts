@@ -53,7 +53,7 @@ class FakeLocale extends Service {
 /** Baseline session-list snapshot the wire source reads. */
 const LIST_STATE = {
   ids: ['session-1'],
-  byId: { 'session-1': { updatedAt: 1 } },
+  byId: { 'session-1': { updatedAt: 1, blank: false } },
   phase: 'ready',
   projectionsBySession: {},
 }
@@ -75,10 +75,35 @@ const CACHED_RUN = {
 }
 const LIST_WITH_CACHED_RUN = {
   ids: ['session-1', 'session-run'],
-  byId: { 'session-1': { updatedAt: 1 }, 'session-run': { updatedAt: 2 } },
+  byId: { 'session-1': { updatedAt: 1, blank: false }, 'session-run': { updatedAt: 2, blank: true } },
   phase: 'ready',
   projectionsBySession: {
     'session-run': { values: { xlBuild: CACHED_RUN }, state: 'idle', error: null },
+  },
+}
+
+// A tagged run (run-start recorded its run-root session id) mirrored into the
+// initiating session: two non-blank carriers, owner known only by the tag.
+const TAGGED_RUN = {
+  catalog: { agents: [], workflows: [] },
+  runs: [{
+    runId: 'run-done',
+    workflowId: 'wf',
+    workflowHash: '00000000',
+    sessionId: 'session-run-root',
+    status: 'completed',
+    nodes: [],
+    edges: [],
+    artifacts: [],
+  }],
+}
+const LIST_WITH_TAGGED_MIRROR = {
+  ids: ['session-mirror', 'session-cold'],
+  byId: { 'session-mirror': { updatedAt: 3, blank: false }, 'session-cold': { updatedAt: 2, blank: false } },
+  phase: 'ready',
+  projectionsBySession: {
+    'session-mirror': { values: { xlBuild: TAGGED_RUN }, state: 'idle', error: null },
+    'session-cold': { values: { xlBuild: TAGGED_RUN }, state: 'idle', error: null },
   },
 }
 
@@ -134,6 +159,46 @@ class FakeSessions extends Service {
   /** Swap the list snapshot and notify, like a refreshList landing. */
   publishList(state: typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN): void {
     this.listState = state
+    for (const listener of [...this.listeners]) listener()
+  }
+}
+
+/** Minimal workspaces face: snapshot store over the archived set, plus the archive command. */
+class FakeWorkspaces extends Service {
+  /** Current snapshot; specs swap archivedSessionIds and notify to simulate a frame. */
+  snapshot = { archivedSessionIds: [] as string[] }
+
+  private readonly listeners: (() => void)[] = []
+
+  constructor(ctx: Context) {
+    super(ctx, 'workspaces')
+  }
+
+  get list(): { getSnapshot(): typeof this.snapshot, subscribe(listener: () => void): () => void } {
+    const that = this
+    return {
+      getSnapshot: () => that.snapshot,
+      subscribe: (listener: () => void) => {
+        that.listeners.push(listener)
+        return () => {
+          const index = that.listeners.indexOf(listener)
+          if (index >= 0) that.listeners.splice(index, 1)
+        }
+      },
+    }
+  }
+
+  /** Archive command recorded for assertions. */
+  readonly archiveCalls: { sessionId: string, options: { stopActivity: boolean } }[] = []
+
+  archiveSession(sessionId: string, options: { stopActivity?: boolean }): Promise<void> {
+    this.archiveCalls.push({ sessionId, options: { stopActivity: options?.stopActivity === true } })
+    return Promise.resolve()
+  }
+
+  /** Swap the archived set and notify, like a workspace frame landing. */
+  publishArchived(ids: string[]): void {
+    this.snapshot = { archivedSessionIds: ids }
     for (const listener of [...this.listeners]) listener()
   }
 }
@@ -244,6 +309,7 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
   const ctx = new Context()
   const locale = new FakeLocale(ctx)
   new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
   new FakeSlots(ctx)
   const triggers = new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
@@ -280,6 +346,7 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   const ctx = new Context()
   new FakeLocale(ctx)
   const sessions = new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
@@ -325,6 +392,7 @@ it('retains a completed run whose cached projection values arrive with the list,
   const ctx = new Context()
   new FakeLocale(ctx)
   const sessions = new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
@@ -348,6 +416,79 @@ it('retains a completed run whose cached projection values arrive with the list,
     // The merged catalog is the newest contributing view (the run session,
     // updatedAt 2 over 1) — pre-existing merge semantics, unchanged by this fix.
     expect(merged.view?.catalog).toEqual(CACHED_RUN.catalog)
+    // The run session is the run's only carrier, so it owns the run in the
+    // wire (legacy attribution for records without a session tag).
+    expect([...(merged.runOwners ?? [])]).toEqual([['run-done', 'session-run']])
+  } finally {
+    await fiber.dispose()
+  }
+  await ctx.fiber.dispose()
+})
+
+it('attributes legacy runs to their unique carrier session and drops them once archived', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  const slots = new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeSidebarRight(ctx)
+  const workspaces = new FakeWorkspaces(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const panel = slots.entries('main').find((entry) => entry.component === WorkflowPanel)
+    const face = panel?.inject?.() as XlBuildInjected
+
+    // Before the list lands the cached block, no run (and no owner) is known.
+    expect(face.wire.getSnapshot().view).toEqual(CATALOG)
+    expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([])
+
+    // The run session contributes the completed legacy run; as its only
+    // carrier it owns it.
+    sessions.publishList(LIST_WITH_CACHED_RUN)
+    expect(face.wire.getSnapshot().view?.runs.map((run) => run.runId)).toEqual(['run-done'])
+    expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([['run-done', 'session-run']])
+
+    // Archiving the owner session drops the run from the merged view everywhere.
+    workspaces.publishArchived(['session-run'])
+    expect(face.wire.getSnapshot().view?.runs).toEqual([])
+    expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([['run-done', 'session-run']])
+
+    // The panel face forwards the archive command with stopActivity.
+    await face.archiveRunSession('session-run')
+    expect(workspaces.archiveCalls).toEqual([{ sessionId: 'session-run', options: { stopActivity: true } }])
+  } finally {
+    await fiber.dispose()
+  }
+  await ctx.fiber.dispose()
+})
+
+it('maps tagged runs by their recorded session id and drops them once that session is archived', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  const slots = new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeSidebarRight(ctx)
+  const workspaces = new FakeWorkspaces(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const panel = slots.entries('main').find((entry) => entry.component === WorkflowPanel)
+    const face = panel?.inject?.() as XlBuildInjected
+
+    // The run-start record tagged the run with its run-root session id, and
+    // the initiating session mirrors the record stream: two carriers, neither
+    // blank, so only the tag can name the owner.
+    sessions.publishList(LIST_WITH_TAGGED_MIRROR)
+    expect(face.wire.getSnapshot().view?.runs.map((run) => run.runId)).toEqual(['run-done'])
+    expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([['run-done', 'session-run-root']])
+
+    // Archiving the tagged owner hides the run even though both carriers stay live.
+    workspaces.publishArchived(['session-run-root'])
+    expect(face.wire.getSnapshot().view?.runs).toEqual([])
   } finally {
     await fiber.dispose()
   }

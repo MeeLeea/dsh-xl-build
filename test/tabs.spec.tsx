@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+/** The in-panel tab strip: default page per data, page switching, roving-tabindex keys, shared run selection, and the timeline axis. */
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { zh, type XlBuildKey } from '../src/client/locales.ts'
+import { WorkflowPanel } from '../src/client/panel/WorkflowPanel.tsx'
+import type { WireSource, XlBuildView } from '../src/client/wire.ts'
+
+const t = (key: XlBuildKey, params?: Record<string, string | number>): string => {
+  const template = zh[key]
+  if (params === undefined) return template
+  return template.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name]))
+}
+
+const MERMAID = 'flowchart TD\n  start(["input"])\n'
+
+/** Catalog fixture: one agent, one two-node workflow with a flow edge. */
+function catalogFixture(): XlBuildView['catalog'] {
+  return {
+    agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.' }],
+    workflows: [{
+      id: 'release',
+      name: 'Release',
+      mermaid: MERMAID,
+      nodes: [
+        { id: 'start', kind: 'input' },
+        { id: 'done', kind: 'output' },
+      ],
+      edges: [{ id: 'e1', from: 'start', to: 'done', kind: 'flow' }],
+    }],
+  }
+}
+
+/** One completed run over the fixture workflow, with two timed nodes and one artifact. */
+function runFixture(runId: string, workflowId: string): XlBuildView['runs'][number] {
+  return {
+    runId,
+    workflowId,
+    workflowHash: 'hash-' + runId,
+    status: 'completed',
+    nodes: [
+      {
+        nodeId: 'start',
+        kind: 'input',
+        attempt: 1,
+        status: 'completed',
+        startedAt: 1000,
+        durationMs: 500,
+        inputPreview: '',
+        inputTruncated: false,
+        outputPreview: 'hello',
+        outputTruncated: false,
+        artifacts: [],
+      },
+      {
+        nodeId: 'done',
+        kind: 'output',
+        attempt: 1,
+        status: 'completed',
+        startedAt: 1500,
+        durationMs: 250,
+        inputPreview: '',
+        inputTruncated: false,
+        outputPreview: '',
+        outputTruncated: false,
+        artifacts: [{ id: 'a1', nodeId: 'done', kind: 'file', path: 'output.md', bytes: 12, title: 'output.md' }],
+      },
+    ],
+    edges: [{ edgeId: 'e1', from: 'start', to: 'done', kind: 'flow', format: 'text', bytes: 13 }],
+    artifacts: [],
+    totalDurationMs: 800,
+    memoryBytes: 88,
+  }
+}
+
+/** A bare second run over an uncataloged workflow. */
+function otherRunFixture(): XlBuildView['runs'][number] {
+  return {
+    runId: 'run-2-aaaaaaaa',
+    workflowId: 'other',
+    workflowHash: 'hash-2',
+    status: 'failed',
+    nodes: [],
+    edges: [],
+    artifacts: [],
+  }
+}
+
+/** Snapshot object is stable so useSyncExternalStore never sees a fresh identity. */
+function wireOf(view: XlBuildView | undefined): WireSource {
+  const snapshot = { view }
+  return { getSnapshot: () => snapshot, subscribe: () => () => undefined }
+}
+
+afterEach(() => { cleanup() })
+
+describe('WorkflowPanel tab strip', () => {
+  it('opens on the runs page when runs exist', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    expect(screen.getByRole('tab', { name: zh.tabRuns }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
+    // The runs page carries the run table and the export wiring.
+    expect(screen.getByText('release')).toBeTruthy()
+    expect(screen.getByText('800 ms')).toBeTruthy()
+    expect(screen.getByText('1 个产出')).toBeTruthy()
+    expect(screen.getByRole('button', { name: zh.downloadMermaid })).toBeTruthy()
+    // Catalog-only content stays off the runs page.
+    expect(screen.queryByText(zh.mentionSection)).toBeNull()
+    expect(screen.queryByText(zh.tlStart)).toBeNull()
+  })
+
+  it('opens on the catalog page when no runs exist, and the runs page shows its empty state', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    expect(screen.getByRole('tab', { name: zh.tabCatalog }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByText('Reviewer')).toBeTruthy()
+    expect(screen.getByText(zh.catalogStructureHeading)).toBeTruthy()
+    expect(document.querySelector('svg')).toBeTruthy()
+    expect(screen.queryByText(zh.emptyNoRuns)).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabRuns }))
+    expect(screen.getByText(zh.emptyNoRuns)).toBeTruthy()
+  })
+
+  it('switches pages through the tab buttons', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    const { container } = render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabCatalog }))
+    expect(document.querySelector('svg')).toBeTruthy()
+    expect((screen.getByRole('button', { name: t('catalogWorkflowAria', { name: 'Release' }) }) as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    expect(container.querySelector('svg')).toBeNull()
+    expect(screen.getByRole('button', { name: 'output.md' })).toBeTruthy()
+    expect(screen.getByText('done')).toBeTruthy()
+  })
+
+  it('moves activation and focus with the arrow keys', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    const tablist = screen.getByRole('tablist')
+    // runs (index 1) -> ArrowRight -> artifacts (index 2).
+    fireEvent.keyDown(tablist, { key: 'ArrowRight' })
+    const artifacts = screen.getByRole('tab', { name: zh.tabArtifacts })
+    expect(artifacts.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(artifacts)
+    expect(document.activeElement?.id).toBe('xl-build-tab-artifacts')
+    // ArrowLeft walks back to runs.
+    fireEvent.keyDown(tablist, { key: 'ArrowLeft' })
+    expect(screen.getByRole('tab', { name: zh.tabRuns }).getAttribute('aria-selected')).toBe('true')
+    // Home jumps to the catalog tab, which then owns the tab stop.
+    fireEvent.keyDown(tablist, { key: 'Home' })
+    const catalog = screen.getByRole('tab', { name: zh.tabCatalog })
+    expect(catalog.getAttribute('aria-selected')).toBe('true')
+    expect(catalog.tabIndex).toBe(0)
+    expect(screen.getByRole('tab', { name: zh.tabRuns }).tabIndex).toBe(-1)
+    expect(document.getElementById('xl-build-panel-catalog')).toBeTruthy()
+  })
+
+  it('selecting a run row updates the shared run selection and the export wiring', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release'), otherRunFixture()] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    const firstRow = screen.getByRole('button', { name: t('runRowAria', { id: 'run-1' }) })
+    expect(firstRow.getAttribute('aria-current')).toBe('true')
+    expect(screen.getByRole('button', { name: zh.downloadMermaid })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: t('runRowAria', { id: 'run-2-aa' }) }))
+    const secondRow = screen.getByRole('button', { name: t('runRowAria', { id: 'run-2-aa' }) })
+    expect(secondRow.getAttribute('aria-current')).toBe('true')
+    expect(firstRow.getAttribute('aria-current')).toBeNull()
+    // The uncataloged workflow drops the export actions.
+    expect(screen.queryByRole('button', { name: zh.downloadMermaid })).toBeNull()
+  })
+
+  it('plots node offsets and duration bars on the timeline page', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabTimeline }))
+    expect(screen.getByText('+0.0s')).toBeTruthy()
+    expect(screen.getByText('+0.5s')).toBeTruthy()
+    const doneRow = screen.getByRole('listitem', { name: t('tlBarAria', { id: 'done', start: '+0.5s', ms: 250 }) })
+    const bar = doneRow.querySelector('span[style]') as HTMLElement | null
+    expect(bar).toBeTruthy()
+    // 500ms into a 750ms span: left 66.6%; 250ms duration: width 33.3%.
+    expect(bar?.style.left).toContain('66.66')
+    expect(bar?.style.width).toContain('33.33')
+    expect(screen.getByText('done · ' + zh['runStatus.completed'] + ' · 250 ms')).toBeTruthy()
+  })
+
+  it('shows one selectable session row per run and the selected run\'s board on the artifacts page', () => {
+    const emptyRun: XlBuildView['runs'][number] = {
+      runId: 'run-3-aaaaaaaa',
+      workflowId: 'other',
+      workflowHash: 'hash-3',
+      status: 'cancelled',
+      nodes: [],
+      edges: [],
+      artifacts: [],
+    }
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release'), emptyRun] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    // One row per run; the first is selected and its board is the one shown.
+    expect(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-1' }) }).getAttribute('aria-current')).toBe('true')
+    expect(screen.getByRole('button', { name: 'output.md' })).toBeTruthy()
+    expect(screen.queryByText(zh.noArtifacts)).toBeNull()
+    // Selecting the empty run swaps the board and the row selection.
+    fireEvent.click(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-3-aa' }) }))
+    expect(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-3-aa' }) }).getAttribute('aria-current')).toBe('true')
+    expect(screen.queryByRole('button', { name: 'output.md' })).toBeNull()
+    expect(screen.getByText(zh.noArtifacts)).toBeTruthy()
+  })
+})

@@ -27,6 +27,13 @@ describe('parseXlBuildView', () => {
     expect(view?.runs.map((run) => run.runId)).toEqual(['run-1', 'run-2'])
   })
 
+  it('keeps a tagged run session id and omits it for legacy runs', () => {
+    const tagged = parseXlBuildView({ catalog, runs: [{ ...validRun, sessionId: 'session-run-root' }] })
+    expect(tagged?.runs[0]?.sessionId).toBe('session-run-root')
+    const legacy = parseXlBuildView({ catalog, runs: [validRun] })
+    expect(legacy?.runs[0]?.sessionId).toBeUndefined()
+  })
+
   it('falls back to an empty catalog while keeping valid runs', () => {
     const view = parseXlBuildView({ catalog: { agents: 'nope' }, runs: [validRun] })
     expect(view?.catalog).toEqual({ agents: [], workflows: [] })

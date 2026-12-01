@@ -75,6 +75,8 @@ const RunStateSchema = z.object({
   workflowId: z.string(),
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
+  /** Run-root session id recorded at run start; absent on pre-upgrade records. */
+  sessionId: z.string().optional(),
   status: RunStatusSchema,
   nodes: z.record(z.string(), NodeStateSchema),
   edges: z.record(z.string(), EdgeStateSchema),
@@ -140,6 +142,8 @@ const RunViewSchema = z.object({
   workflowId: z.string(),
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
+  /** Run-root session id recorded at run start; absent on pre-upgrade records. */
+  sessionId: z.string().optional(),
   status: RunStatusSchema,
   nodes: z.array(NodeViewSchema),
   edges: z.array(EdgeViewSchema),
@@ -243,6 +247,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         edges: {},
         artifacts: [],
         ...parsed.data.selfNodeId !== undefined ? { selfNodeId: parsed.data.selfNodeId } : {},
+        ...parsed.data.sessionId !== undefined ? { sessionId: parsed.data.sessionId } : {},
         ...parsed.data.memoryBytes !== undefined ? { memoryBytes: parsed.data.memoryBytes } : {},
       }
       const existing = state.runs.findIndex((candidate) => candidate.runId === run.runId)
@@ -398,6 +403,7 @@ export function buildXlBuildView(
       edges: Object.values(run.edges),
       artifacts: run.artifacts,
       ...run.selfNodeId !== undefined ? { selfNodeId: run.selfNodeId } : {},
+      ...run.sessionId !== undefined ? { sessionId: run.sessionId } : {},
       ...run.totalDurationMs !== undefined ? { totalDurationMs: run.totalDurationMs } : {},
       ...run.memoryBytes !== undefined ? { memoryBytes: run.memoryBytes } : {},
       ...run.memoryUpdated !== undefined ? { memoryUpdated: run.memoryUpdated } : {},

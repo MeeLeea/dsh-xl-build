@@ -147,12 +147,12 @@ describe('ExportMermaid download', () => {
 describe('WorkflowPanel export wiring', () => {
   it('shows the export actions only when the catalog carries the run workflow', () => {
     const cataloged = viewWith([{ id: 'release', name: 'Release', mermaid: MERMAID, nodes: [], edges: [] }])
-    const { unmount } = render(<WorkflowPanel wire={wireOf(cataloged)} openArtifact={vi.fn()} t={t} />)
+    const { unmount } = render(<WorkflowPanel wire={wireOf(cataloged)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     expect(screen.getByRole('button', { name: zh.downloadMermaid })).toBeTruthy()
     unmount()
 
     const uncataloged = viewWith([])
-    render(<WorkflowPanel wire={wireOf(uncataloged)} openArtifact={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(uncataloged)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     expect(screen.queryByRole('button', { name: zh.downloadMermaid })).toBeNull()
   })
 })

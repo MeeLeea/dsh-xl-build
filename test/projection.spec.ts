@@ -34,6 +34,20 @@ const RUN_START = (runId: string, seq: number): TestRecord => ({
   },
 })
 
+/** A run-start record that tags its run-root session id. */
+const RUN_START_TAGGED = (runId: string, sessionId: string, seq: number): TestRecord => ({
+  type: XL_EVENTS.runStart,
+  seq,
+  data: {
+    version: 1,
+    runId,
+    workflowId: 'release',
+    workflowHash: 'abc123',
+    sessionId,
+    inputs: { version: '1.2.3' },
+  },
+})
+
 const NODE_START = (runId: string, nodeId: string, seq: number, attempt = 1): TestRecord => ({
   type: XL_EVENTS.nodeStart,
   seq,
@@ -76,6 +90,21 @@ const RUN_END = (runId: string, seq: number): TestRecord => ({
 })
 
 describe('xlBuild projection fold', () => {
+  it('carries the run-root session id from the record into the run view', () => {
+    const state = fold([
+      RUN_START_TAGGED('r1', 'run-root-9', 1),
+      NODE_START('r1', 'n1', 2),
+      NODE_END('r1', 'n1', 3),
+      RUN_END('r1', 4),
+    ])
+    const view = buildXlBuildView(state, OPTIONS)
+    expect(view.runs[0]).toMatchObject({ runId: 'r1', sessionId: 'run-root-9' })
+
+    // Legacy records without the field keep it absent, not null.
+    const legacy = fold([RUN_START('r2', 1), RUN_END('r2', 2)])
+    expect(buildXlBuildView(legacy, OPTIONS).runs[0]).not.toHaveProperty('sessionId')
+  })
+
   it('folds a complete run into the client view', () => {
     const state = fold([
       RUN_START('r1', 1),

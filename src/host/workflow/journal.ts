@@ -46,6 +46,11 @@ export function runStartRecord(input: {
   workflowId: string
   workflowHash: string
   selfNodeId?: string
+  /**
+   * Run-root session id that owns this run's journal; recorded so clients
+   * can attribute the run to the session deletion must target.
+   */
+  sessionId?: string
   /** Byte length of the memory injected into this run; absent when nothing was injected. */
   memoryBytes?: number
   inputs: Record<string, XlJson>
@@ -57,6 +62,7 @@ export function runStartRecord(input: {
     workflowHash: input.workflowHash,
     inputs: input.inputs,
     ...input.selfNodeId !== undefined ? { selfNodeId: input.selfNodeId } : {},
+    ...input.sessionId !== undefined ? { sessionId: input.sessionId } : {},
     ...input.memoryBytes !== undefined ? { memoryBytes: input.memoryBytes } : {},
   }
 }

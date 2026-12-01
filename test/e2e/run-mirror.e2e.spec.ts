@@ -25,7 +25,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apply } from '../../src/host/index.ts'
 import type { Config } from '../../src/host/config.ts'
-import { XL_EVENTS, type NodeEndPayload, type NodeStartPayload, type RunEndPayload } from '../../src/host/events.ts'
+import { XL_EVENTS, type NodeEndPayload, type NodeStartPayload, type RunEndPayload, type RunStartPayload } from '../../src/host/events.ts'
 
 const contexts: Context[] = []
 const roots: string[] = []
@@ -166,6 +166,13 @@ describe('run mirror e2e: the initiating session watches the run', () => {
     // Session seqs grow monotonically as the mirror streams in.
     const seqs = mirrored.map((event) => event.seq)
     expect([...seqs].sort((a, b) => a - b)).toEqual(seqs)
+
+    // The run-start record tags the run with its run-root session id, and
+    // the mirror carries the same tag, so every copy agrees on the owner.
+    const runStart = mirrored[0]?.data as RunStartPayload
+    expect(typeof runStart.sessionId).toBe('string')
+    const journalStart = readJournal(workdir, runId).find((entry) => entry.name === XL_EVENTS.runStart)?.payload as RunStartPayload
+    expect(journalStart.sessionId).toBe(runStart.sessionId)
 
     // The mirror is a faithful copy: the run-root journal on disk holds the
     // same record sequence, record for record.

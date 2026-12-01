@@ -149,6 +149,12 @@ export const RunStartRecordSchema = z.object({
   workflowId: z.string(),
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
+  /**
+   * Session id of the run-root session that owns this run's journal; recorded
+   * so clients can map a run back to the session deletion (archiving) must
+   * target. Absent on records written before the field existed.
+   */
+  sessionId: z.string().optional(),
   inputs: z.record(z.string(), XlJsonSchema),
   /** Bytes of the workflow memory injected at run start; absent when nothing was injected. */
   memoryBytes: z.number().int().nonnegative().optional(),

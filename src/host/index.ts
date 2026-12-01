@@ -197,6 +197,9 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         runner,
         parent: runRoot,
         initiatorParent: initiator,
+        // Tagged onto the run-start record: the panel maps runId -> this
+        // session to offer deletion (archiving) without list heuristics.
+        runRootSessionId: runRoot.session.id,
         resolveAgent: (id) => {
           const spec = registry.resolveAgent(id)
           if (spec === undefined) throw new Error(`unknown agent "${id}"`)

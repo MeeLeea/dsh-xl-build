@@ -32,6 +32,9 @@ describe('journal builders', () => {
     expect(runStartRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', inputs: {}, selfNodeId: 'n1' }))
       .toMatchObject({ version: 1, selfNodeId: 'n1' })
 
+    expect(runStartRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', inputs: {}, sessionId: 'run-root-1' }))
+      .toMatchObject({ version: 1, sessionId: 'run-root-1' })
+
     expect(nodeInputRecord({ runId: 'r1', nodeId: 'n1', edges: [], text: 'text' }))
       .toEqual({ version: 1, runId: 'r1', nodeId: 'n1', edges: [], text: 'text' })
 

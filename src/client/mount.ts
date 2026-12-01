@@ -31,8 +31,22 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 
+/**
+ * Narrow structural type of the workspaces client service the wire reads.
+ * The plugin carries no dependency on the workspace-controller package, so
+ * the face is described by the members it uses — the same structural-discovery
+ * rule the host applies to `userQuestions` and `workspaceRegistry`.
+ */
+interface XlBuildWorkspacesFace {
+  readonly list: {
+    getSnapshot(): { readonly archivedSessionIds?: readonly string[] }
+    subscribe?: (listener: () => void) => () => void
+  }
+  archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
+}
+
 /** Client services the xl-build UI injects. */
-export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight']
+export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces']
 
 /** Sidebar row order: agent-multi occupies 30, builtins stay clear of both. */
 const PANEL_ORDER = 40
@@ -49,11 +63,14 @@ const LIST_REFRESH_INTERVAL_MS = 5000
  * contributing session's projection re-emits, or the list poll lands.
  * Unparsable or absent values degrade to no view.
  * @param ctx - browser services.
+ * @param workspaces - the workspaces face, when the host provides one; it owns
+ * the archive filter the wire applies and the session-archive command.
  * @returns an observable wire for the panel's useSyncExternalStore.
  */
-function createWireSource(ctx: ClientContext): WireSource {
+function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace | undefined): WireSource {
   const listeners = new Set<() => void>()
   let stopList: (() => void) | undefined
+  let stopArchived: (() => void) | undefined
   let stopFaces: (() => void)[] = []
   let boundIds: readonly SessionId[] = []
   let pollTimer: ReturnType<typeof setInterval> | undefined
@@ -62,7 +79,100 @@ function createWireSource(ctx: ClientContext): WireSource {
   // the merged view's ref stability, and useSyncExternalStore, depend on.
   const viewCache = new Map<SessionId, { rawRef: unknown, view: XlBuildView | undefined }>()
   let mergeInputs: readonly XlBuildView[] | undefined
+  let mergeArchived: ReadonlySet<string> | undefined
   let mergeWire: XlBuildWire | undefined
+  // Owner-map memo inputs and result: recomputed only when the contributing
+  // sessions, their views, or their blank flags actually change.
+  let ownerInputs: { ids: readonly SessionId[], views: readonly XlBuildView[], blanks: readonly (boolean | undefined)[] } | undefined
+  let ownerResult: ReadonlyMap<string, SessionId> | undefined
+  // Archive-set memo: keyed on the snapshot array identity, which the client
+  // model keeps stable between frames.
+  let archivedRef: readonly string[] | undefined
+  let archivedSet: ReadonlySet<string> | undefined
+
+  /**
+   * Map every run to the session that owns its journal. A run whose
+   * run-start record carries a session id maps to it directly — mirror
+   * copies in the initiating session keep the same tag, so every carrier
+   * agrees on the owner. Untagged legacy runs fall back to attribution by
+   * carriage: a unique carrier is the run-root (mirrors post-date those
+   * records), and among several carriers the blank (dormant) one wins,
+   * since mirrors sit in turn-bearing initiators. Runs with neither tag
+   * nor resolvable carrier get no owner, and their delete control stays
+   * hidden rather than deleting the wrong session.
+   * @param ids - contributing session ids, aligned with the views.
+   * @param views - parsed per-session views.
+   * @param blanks - each session's list blank flag, aligned with the ids.
+   * @returns run id to run-root session id; ref-stable across unchanged reads.
+   */
+  const ownersFor = (
+    ids: readonly SessionId[],
+    views: readonly XlBuildView[],
+    blanks: readonly (boolean | undefined)[],
+  ): ReadonlyMap<string, SessionId> => {
+    if (ownerInputs !== undefined
+      && ownerInputs.ids.length === ids.length
+      && ownerInputs.ids.every((id, index) => id === ids[index])
+      && ownerInputs.views.length === views.length
+      && ownerInputs.views.every((view, index) => view === views[index])
+      && ownerInputs.blanks.length === blanks.length
+      && ownerInputs.blanks.every((blank, index) => blank === blanks[index])
+      && ownerResult !== undefined) {
+      return ownerResult
+    }
+    const owners = new Map<string, SessionId>()
+    // Legacy runs (pre-tag records): run id to the carrier sessions.
+    const carriers = new Map<string, SessionId[]>()
+    for (let index = 0; index < ids.length; index += 1) {
+      for (const run of views[index]?.runs ?? []) {
+        if (run.sessionId !== undefined) {
+          owners.set(run.runId, run.sessionId as SessionId)
+          continue
+        }
+        const carrier = ids[index] as SessionId
+        const list = carriers.get(run.runId)
+        if (list === undefined) carriers.set(run.runId, [carrier])
+        else if (!list.includes(carrier)) list.push(carrier)
+      }
+    }
+    for (const [runId, list] of carriers) {
+      const sole = list.length === 1 ? list[0] : undefined
+      if (sole !== undefined) {
+        owners.set(runId, sole)
+        continue
+      }
+      // Several carriers without a tag: prefer the unique blank one — the
+      // dormant run-root — and leave ambiguous cases unowned on purpose.
+      const blank = list.filter((carrier) => blanks[ids.indexOf(carrier)] === true)
+      const owner = blank.length === 1 ? blank[0] : undefined
+      if (owner !== undefined) owners.set(runId, owner)
+    }
+    ownerInputs = { ids, views, blanks }
+    ownerResult = owners
+    return owners
+  }
+
+  /** Shared empty archive set: keeps the absent-face case ref-stable. */
+  const EMPTY_ARCHIVED: ReadonlySet<string> = new Set<string>()
+
+  /**
+   * Current registry-global archive set as a lookup set; empty when the
+   * workspaces face is absent or its snapshot has not landed an archive set.
+   * @returns the archived session ids, ref-stable across unchanged reads.
+   */
+  const archivedFor = (): ReadonlySet<string> => {
+    const ids = workspaces?.list.getSnapshot().archivedSessionIds
+    if (ids === undefined) {
+      archivedRef = undefined
+      archivedSet = EMPTY_ARCHIVED
+      return EMPTY_ARCHIVED
+    }
+    if (ids === archivedRef && archivedSet !== undefined) return archivedSet
+    const set = new Set<string>(ids)
+    archivedRef = ids
+    archivedSet = set
+    return set
+  }
 
   const viewFor = (id: SessionId, raw: unknown): XlBuildView | undefined => {
     const entry = viewCache.get(id)
@@ -72,12 +182,27 @@ function createWireSource(ctx: ClientContext): WireSource {
     return view
   }
 
-  /** Merge the contributing views: the newest catalog plus every run keyed by runId. */
-  const wireFor = (views: readonly XlBuildView[]): XlBuildWire => {
+  /**
+   * Merge the contributing views: the newest catalog plus every run keyed by
+   * runId, dropping runs whose run-root owner session is archived — deletion
+   * is archiving, and the archived set covers owner and mirror copies alike
+   * through the shared run-owner map.
+   * @param views - parsed per-session views in recency order.
+   * @param owners - run id to run-root session id.
+   * @param archived - registry-global archived session ids.
+   * @returns the merged wire; ref-stable across unchanged inputs.
+   */
+  const wireFor = (
+    views: readonly XlBuildView[],
+    owners: ReadonlyMap<string, SessionId>,
+    archived: ReadonlySet<string>,
+  ): XlBuildWire => {
     if (views.length === 0) return { view: undefined }
-    if (mergeWire !== undefined && mergeInputs !== undefined
+    if (mergeWire !== undefined && mergeInputs !== undefined && mergeArchived !== undefined
       && mergeInputs.length === views.length
-      && mergeInputs.every((view, index) => view === views[index])) {
+      && mergeInputs.every((view, index) => view === views[index])
+      && mergeWire.runOwners === owners
+      && mergeArchived === archived) {
       return mergeWire
     }
     const seen = new Set<string>()
@@ -86,13 +211,16 @@ function createWireSource(ctx: ClientContext): WireSource {
       for (const run of view.runs) {
         if (seen.has(run.runId)) continue
         seen.add(run.runId)
+        const owner = owners.get(run.runId)
+        if (owner !== undefined && archived.has(owner)) continue
         runs.push(run)
       }
     }
     const newest = views[0]
     if (newest === undefined) return { view: undefined }
     mergeInputs = views
-    mergeWire = { view: { catalog: newest.catalog, runs } }
+    mergeArchived = archived
+    mergeWire = { view: { catalog: newest.catalog, runs }, runOwners: owners }
     return mergeWire
   }
 
@@ -128,7 +256,8 @@ function createWireSource(ctx: ClientContext): WireSource {
         if (!listed.has(id)) viewCache.delete(id)
       }
     }
-    return { wire: wireFor(views), sourceIds }
+    const blanks = sourceIds.map((id) => list.byId[id]?.blank)
+    return { wire: wireFor(views, ownersFor(sourceIds, views, blanks), archivedFor()), sourceIds }
   }
 
   /** Point live projection faces at every session the wire now reads. */
@@ -178,6 +307,10 @@ function createWireSource(ctx: ClientContext): WireSource {
       listeners.add(listener)
       if (listeners.size === 1) {
         stopList = ctx.sessions.list.subscribe(() => applyNext(read(), true))
+        // The archive set lives in the workspaces snapshot; a delete lands
+        // there before any session-list row moves, so this subscription is
+        // what drops the archived run from the merged wire.
+        stopArchived = workspaces?.list.subscribe?.(() => applyNext(read(), true))
         if (refreshSessions !== undefined) {
           pollTimer = setInterval(() => { void refreshSessions() }, LIST_REFRESH_INTERVAL_MS)
         }
@@ -188,6 +321,8 @@ function createWireSource(ctx: ClientContext): WireSource {
         if (listeners.size === 0) {
           stopList?.()
           stopList = undefined
+          stopArchived?.()
+          stopArchived = undefined
           if (pollTimer !== undefined) {
             clearInterval(pollTimer)
             pollTimer = undefined
@@ -223,12 +358,25 @@ function registerUi(ctx: ClientContext): void {
     agentsFor: (sessionId) => catalogAgentsFromProjection(readCatalog(ctx, sessionId)),
     section: () => t('mentionSection'),
   })), 'client-ui-xl-build: @ source')
-  const wire = createWireSource(ctx)
+  const workspaces = ctx.get('workspaces') as XlBuildWorkspacesFace | undefined
+  const wire = createWireSource(ctx, workspaces)
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
     locale: NS,
-    inject: () => ({ wire, openArtifact: (address: string) => ctx.sidebarRight.openResource(address) }) satisfies XlBuildInjected,
+    inject: () => ({
+      wire,
+      openArtifact: (address: string) => ctx.sidebarRight.openResource(address),
+      // Deletion is archiving: the durable archive set hides the run-root
+      // session (and its mirrored copies through the wire's owner filter)
+      // while stopping any work the run still has in flight.
+      archiveRunSession: (sessionId: SessionId) => {
+        if (workspaces === undefined) {
+          return Promise.reject(new Error('xl-build: workspaces service is unavailable'))
+        }
+        return workspaces.archiveSession(sessionId, { stopActivity: true })
+      },
+    }) satisfies XlBuildInjected,
   }, WorkflowPanel))
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
