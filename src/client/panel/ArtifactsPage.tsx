@@ -59,7 +59,7 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
           <span>{t('detailKeyDuration')}</span>
           <span>{t('artifactsHeading')}</span>
         </div>
-        <span aria-hidden="true" />
+        <span className={css.sessionAction} aria-hidden="true" />
       </div>
       <ul className={css.runList} aria-label={t('sessionListAria')}>
         {view.runs.map((candidate) => (
@@ -79,12 +79,14 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
               </span>
               <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
             </button>
-            <RunDeleteControl
-              runId={candidate.runId}
-              ownerSessionId={props.runOwners?.get(candidate.runId)}
-              onArchive={props.onDeleteRun}
-              t={t}
-            />
+            <div className={css.sessionAction}>
+              <RunDeleteControl
+                runId={candidate.runId}
+                ownerSessionId={props.runOwners?.get(candidate.runId)}
+                onArchive={props.onDeleteRun}
+                t={t}
+              />
+            </div>
           </li>
         ))}
       </ul>

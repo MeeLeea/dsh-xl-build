@@ -33,6 +33,7 @@ export function RunDeleteControl(props: RunDeleteControlProps): ReactNode {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   if (props.ownerSessionId === undefined) return null
+  const message = error === undefined ? undefined : t('deleteRunFailed', { reason: error })
 
   /** Arm the confirmation, clearing any earlier failure text. */
   const arm = (): void => {
@@ -57,9 +58,9 @@ export function RunDeleteControl(props: RunDeleteControlProps): ReactNode {
   }
 
   return (
-    <span className={css.deleteControl}>
-      {error !== undefined && (
-        <span className={css.deleteError} role="alert">{t('deleteRunFailed', { reason: error })}</span>
+    <span className={confirming ? `${css.deleteControl} ${css.deleteControlConfirm}` : css.deleteControl}>
+      {message !== undefined && (
+        <span className={css.deleteError} role="alert" title={message}>{message}</span>
       )}
       {confirming
         ? (

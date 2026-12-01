@@ -155,17 +155,16 @@ export function RunsPage(props: RunsPageProps): ReactNode {
         ))}
       </ul>
 
-      {props.catalogWorkflow !== undefined && (
-        <div className={css.toolbar}>
+      <div className={css.headingRow}>
+        <div className={css.heading}>{t('topologyHeading')}</div>
+        {props.catalogWorkflow !== undefined && (
           <ExportMermaid
             mermaid={props.catalogWorkflow.mermaid}
             filename={props.catalogWorkflow.id + '.mmd'}
             t={t}
           />
-        </div>
-      )}
-
-      <div className={css.heading}>{t('topologyHeading')}</div>
+        )}
+      </div>
       <div className={css.graphWindow} style={{ height: props.graphHeight }}>
         <div className={css.graphScroll}>
           <WorkflowGraph
