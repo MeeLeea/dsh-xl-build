@@ -34,9 +34,9 @@ prompt: |
   - <工程目录>/ 预置 CMakeLists 不动；目标工程无预置 CMakeLists 时按设计生成（find_package(SystemCLanguage)、spdlog、Boost filesystem、nlohmann_json）。
 
   ## 确认场景
-  - 用户明确要求非标准激励格式，或现有激励文件与规范不一致时，输出 ask 确认格式与单位。
-  - 功耗公式无法从 json_config 的 power、energy_per_byte 等字段推断时，输出 ask 请调用方提供公式或确认虚拟模型豁免。
-  - 需要新增第三方依赖时输出 ask 确认；项目已有 nlohmann/json 则直接复用。
+  - 用户明确要求非标准激励格式，或现有激励文件与规范不一致时，经 ask.questions 向用户提问确认格式与单位。
+  - 功耗公式无法从 json_config 的 power、energy_per_byte 等字段推断时，经 ask.questions 请调用方提供公式或确认虚拟模型豁免。
+  - 需要新增第三方依赖时经 ask.questions 确认；项目已有 nlohmann/json 则直接复用。
 
   ## 输出
   status 为 done 时 result 放写入文件清单（路径 + 摘要，含 doc/ 设计文档归档路径），正文给出关键实现说明。
@@ -48,7 +48,7 @@ agentPreset: standard
 readOnly: false
 # 单次激活墙钟预算（30 分钟），覆盖多文件模板替换与生成
 timeoutMs: 1800000
-# ask 封装：写入文件清单放 result，激励格式/功耗公式/新依赖确认经 ask 上报
+# ask 封装：写入文件清单放 result，激励格式/功耗公式/新依赖确认经 ask.questions 上报
 outputSchema:
   type: object
   required: [status]
@@ -56,15 +56,23 @@ outputSchema:
     status: { type: string, enum: [done, ask, blocked] }
     ask:
       type: object
-      required: [prompt, choices]
+      required: [questions]
       properties:
-        prompt: { type: string }
-        choices:
+        questions:
           type: array
           items:
             type: object
-            required: [id, label]
+            required: [id, question]
             properties:
               id: { type: string }
-              label: { type: string }
+              question: { type: string }
+              header: { type: string }
+              options:
+                type: array
+                items:
+                  type: object
+                  required: [label]
+                  properties:
+                    label: { type: string }
+                    description: { type: string }
     result: { type: string }

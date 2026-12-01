@@ -30,7 +30,7 @@
 宿主禁止子激活直接询问用户(委派调用方的确认请求被拒绝),并要求把未决问题写入子 agent 的最终结果。因此 `ask_human` 改为:承担确认责任的 agent 声明下方 `outputSchema`,输出 `status: "ask"` 时携带 `prompt` 与 `choices`。只有运行时根(主会话)能真正向用户提问;流转规则:
 
 1. 子 agent 输出 `status: "ask"` 后结束本轮激活;父会话收到该结果。
-2. 主会话向用户转达 `ask.prompt` 与选项;用户选择 `cancel`(或返回 `cancelled: true`)时,orchestrator 停止后续派发。
+2. 主会话向用户转达 `ask.questions`(或旧式 `ask.prompt` 与选项);用户选择 `cancel`(或返回 `cancelled: true`)时,orchestrator 停止后续派发。
 3. 用户答复后,主会话以 `send_message` 恢复原子激活(或以补充输入重新派发该步骤),被恢复的激活按新一次激活计时(`timeoutMs`)。
 4. `cmodel-orchestrator` 自身也是子激活:它的 ask 同样只能上报给主会话,由主会话中转;它不得声称「等待用户」而结束。
 
@@ -81,7 +81,7 @@
 | --- | --- |
 | `readOnly` | `true` |
 | `timeoutMs` | `900000` |
-| `outputSchema` | §2.1 封装(设计文档 + 待确认清单放 `result`;`need_driver` 推断不了经 `ask` 上报) |
+| `outputSchema` | §2.1 封装(设计文档放 `result` 且不含未决项;所有影响实现的未决项经 `ask.questions` 上报;`need_driver` 推断不了经 `ask` 上报) |
 
 继承:Step 2 只读检查(L186:`inc/`、`src/`、`json_config/`、`CMakeLists.txt`、已有依赖)、端口与接口约束(L20-26:数字信号 TLM simple socket,输入 target / 输出 initiator;模拟与 vdd/gnd/clk 统一 `sc_in<double>`;芯片间模拟信号 `sc_signal<double>` 连接)、构造与配置约束(L28-44:构造函数 `(sc_module_name name, const std::string& config_path[, csv_file])` 且参数名固定 `config_path`、`{Name}.performance` 必填字段 `name/category/type/area/power/need_driver`、`need_driver` 为字符串 `"TRUE"`/`"FALSE"`、`frequence` 拼写、必须实现 `end_of_elaboration()`、新依赖先查现有项目)、need_driver 推断-否则-ask(L190-201)、TLM 日志设计要求(L203)、CMakeLists 要求(L206:`find_package(SystemCLanguage)`、spdlog、Boost filesystem、nlohmann_json)。
 

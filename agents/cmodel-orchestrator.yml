@@ -12,7 +12,7 @@ prompt: |
   5. 打包询问：询问是否打包为分发目录，用户同意则派发 cmodel-packer。
 
   ## ask 中转规则
-  - 子 agent 结果 status 为 "ask" 时，把其 ask.prompt 与 choices 原样转达主会话，不得自行代答；用户答复后以补充输入重新派发该步骤，恢复按新一次激活计时。
+  - 子 agent 结果 status 为 "ask" 时，把其 ask.questions（或旧式 ask.prompt/choices）原样转达主会话，不得自行代答；用户答复后以补充输入重新派发该步骤，恢复按新一次激活计时。
   - 用户选择 cancel（或返回 cancelled: true）时立即停止后续派发，并报告已完成步骤清单。
   - 本角色自身需要用户拍板时同样经 ask 上报主会话，不得声称「等待用户」而结束。
 

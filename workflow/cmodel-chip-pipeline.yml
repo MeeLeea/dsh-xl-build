@@ -5,9 +5,10 @@ description: >-
   designer 设计（实现细节经 ask 向用户确认）→ scaffold 脚本节点把脚手架拷贝为工作目录下的工程目录并清理 → implementer 落码 →
   builder 构建运行（失败回带 implementer 修正，3 轮）→ reviewer QA 终局核验 → packer 可选打包。报告类文件（设计、构建运行、
   评审、打包）一律写入 <工作目录>/doc/；工程文件写入 <工作目录>/<芯粒名>/（chiplet 为空时为 demo/）。
-  唯一必填输入是 requirement：resourcesRoot、need_driver、pack 等实现细节由 designer 经 ask.questions 向用户提问，
-  用户在发起会话作答后引擎把答复编回该节点重跑并落入 facts，下游节点一律引用 nodes.designer.facts.*。
-  宿主无 ask 通道或 ask 轮次用尽时回退 report-ask 报告输出。cmodel-orchestrator 不入图：派发与审阅汇总由本图的拓扑承担。
+  唯一必填输入是 requirement：resourcesRoot、need_driver、pack 及任何影响实现的未决项必须由 designer 经 ask.questions 向用户提问，
+  用户在发起会话作答后引擎把答复编回该节点重跑并落入 facts；designer 只有在无未决项时才输出 status: "done"，
+  下游节点一律引用 nodes.designer.facts.*。宿主无 ask 通道或 ask 轮次用尽时回退 report-ask 停止，
+  不得把未决项写入 result 后继续。cmodel-orchestrator 不入图：派发与审阅汇总由本图的拓扑承担。
 entry: start
 nodes:
   - id: start
@@ -22,7 +23,8 @@ nodes:
       为目标芯粒的 SystemC CModel 开发产出设计文档（只读检查，不写生成文件）。
       目标芯粒与需求：{{input.requirement}}。
       只读检查工作目录已有的工程目录（inc/、src/、json_config/、CMakeLists.txt 与已有依赖）；尚无工程目录时以需求为准。
-      resourcesRoot、need_driver、pack、芯粒名等实现细节无法从需求与工程推断时，按你的 ask 提问规范经 ask.questions 向用户提问；
+      任何会改变生成文件、接口、构建行为或默认参数的未决项（含 resourcesRoot、need_driver、pack、芯粒名等）都必须按 ask 提问规范经 ask.questions 向用户提问；
+      未决项不得只写进设计文档或待确认清单，只有全部确定后才输出 status: "done"；
       任务尾部出现「用户已答复上一轮 ask 的提问」块时逐题采用答复填入 facts 并输出 status: "done"，不要重复提问。
     context: { from: memory }
 
@@ -73,7 +75,7 @@ nodes:
       先把收到的【设计文档】原文写入 <工作目录>/doc/<工程目录名>.design.md。
       resourcesRoot：{{nodes.designer.facts.resourcesRoot}}（含 templates/ 与 demo/ 的 skill 目录绝对路径；缺失即 status: "blocked"）。
       目标芯粒：{{nodes.designer.facts.chiplet}}（替换模板占位符用；为空时按模板与配置自行命名）；目标芯粒与需求：{{input.requirement}}。
-      need_driver 采用「{{nodes.designer.facts.need_driver}}」，不要输出 ask；功耗公式无法推断时在 result 中列为待确认项并采用合理默认，不要输出 ask；不引入新依赖。
+      need_driver 采用「{{nodes.designer.facts.need_driver}}」；若设计文档仍有影响实现的未决项、need_driver 无法采用或功耗公式无法推断，必须按你的 ask 提问规范经 ask.questions 向用户提问，不得自行采用默认值；不引入新依赖。
     context: { lastMessages: 1 }
     artifacts:
       - doc/*.design.md
