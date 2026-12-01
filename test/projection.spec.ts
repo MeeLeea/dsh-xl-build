@@ -83,6 +83,18 @@ const NODE_END = (runId: string, nodeId: string, seq: number): TestRecord => ({
   },
 })
 
+/** A node-end record that tags the child's settled token usage. */
+const NODE_END_WITH_USAGE = (
+  runId: string,
+  nodeId: string,
+  usage: { uncachedInputTokens: number, cacheReadTokens: number, cacheWriteTokens: number, outputTokens: number },
+  seq: number,
+): TestRecord => ({
+  type: XL_EVENTS.nodeEnd,
+  seq,
+  data: { ...NODE_END(runId, nodeId, seq).data, usage },
+})
+
 const RUN_END = (runId: string, seq: number): TestRecord => ({
   type: XL_EVENTS.runEnd,
   seq,
@@ -90,6 +102,27 @@ const RUN_END = (runId: string, seq: number): TestRecord => ({
 })
 
 describe('xlBuild projection fold', () => {
+  it('carries node token usage into state and view and omits it for legacy records', () => {
+    const usage = { uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 50, outputTokens: 560 }
+    const state = fold([
+      RUN_START('r1', 1),
+      NODE_START('r1', 'n1', 2),
+      NODE_END_WITH_USAGE('r1', 'n1', usage, 3),
+      RUN_END('r1', 4),
+    ])
+    const view = buildXlBuildView(state, OPTIONS)
+    expect(view.runs[0]?.nodes[0]?.usage).toEqual(usage)
+
+    // Legacy node-end records keep the field absent, not null.
+    const legacy = fold([
+      RUN_START('r2', 1),
+      NODE_START('r2', 'n1', 2),
+      NODE_END('r2', 'n1', 3),
+      RUN_END('r2', 4),
+    ])
+    expect(buildXlBuildView(legacy, OPTIONS).runs[0]?.nodes[0]).not.toHaveProperty('usage')
+  })
+
   it('carries the run-root session id from the record into the run view', () => {
     const state = fold([
       RUN_START_TAGGED('r1', 'run-root-9', 1),

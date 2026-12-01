@@ -26,6 +26,7 @@ import type {
   EdgeFormat,
   NodeErrorClass,
   NodeStatus,
+  NodeUsage,
   XlEventType,
   XlJson,
 } from '../events.ts'
@@ -249,6 +250,35 @@ export interface NodeProgress {
   readonly draft: string
 }
 
+/**
+ * Per-node token usage accumulator. Each agent activation's child usage is
+ * added at settlement — whatever the activation's outcome — so retries and
+ * ask rounds all count toward the node's single node-end usage figure. A
+ * sink nothing was added to reads undefined, which the record omits.
+ */
+export interface NodeUsageSink {
+  /** Fold one child session's cumulative usage into the node's total. */
+  add(usage: NodeUsage): void
+  /** The accumulated total, or undefined while nothing was added. */
+  read(): NodeUsage | undefined
+}
+
+/** Create one node's usage sink; owned by the executeNode invocation. */
+function createNodeUsageSink(): NodeUsageSink {
+  let total: NodeUsage | undefined
+  return {
+    add: (usage) => {
+      total = {
+        uncachedInputTokens: (total?.uncachedInputTokens ?? 0) + usage.uncachedInputTokens,
+        cacheReadTokens: (total?.cacheReadTokens ?? 0) + usage.cacheReadTokens,
+        cacheWriteTokens: (total?.cacheWriteTokens ?? 0) + usage.cacheWriteTokens,
+        outputTokens: (total?.outputTokens ?? 0) + usage.outputTokens,
+      }
+    },
+    read: () => total === undefined ? undefined : { ...total },
+  }
+}
+
 /** Render one progress snapshot as the node's live preview text. */
 function progressPreviewText(progress: NodeProgress): string {
   const stats = `${progress.steps} steps · ${Math.round(progress.llmMs / 1000)}s`
@@ -328,6 +358,11 @@ export interface WorkflowRunServices<P> {
    * disables live node previews (the host has no usable source).
    */
   readonly readNodeProgress?: (childId: string) => NodeProgress | undefined
+  /**
+   * Read one agent child's settled token usage by its session id; undefined
+   * disables per-node token accounting (the host has no usable source).
+   */
+  readonly readNodeUsage?: (childId: string) => NodeUsage | undefined
   /**
    * Relay one ask round to the run initiator's user and wait for the answers.
    * Absent makes ask-shaped structured outputs pass through unchanged, so
@@ -910,9 +945,12 @@ class WorkflowRun<P> {
       text: composed.text,
     }))
     const cap = attemptCap(undefined, this.options.document.defaults.maxAttempts)
+    // One sink per node: every attempt's and ask round's activations fold into
+    // a single usage figure the node-end record carries.
+    const usageSink = createNodeUsageSink()
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const outcome = await this.runKind(scope, node, frame, composed.text, inbound)
+        const outcome = await this.runKind(scope, node, frame, composed.text, inbound, usageSink)
         scope.outputs.set(node.id, outcome.output)
         scope.statuses.set(node.id, 'completed')
         for (const artifact of outcome.artifacts) {
@@ -920,6 +958,7 @@ class WorkflowRun<P> {
           if (this.artifacts.some((existing) => existing.nodeId === artifact.nodeId && existing.id === artifact.id)) continue
           this.artifacts.push(artifact)
         }
+        const usage = usageSink.read()
         await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
           runId: this.runId,
           nodeId: node.id,
@@ -927,6 +966,7 @@ class WorkflowRun<P> {
           durationMs: Date.now() - startedAt,
           artifacts: [...outcome.artifacts],
           output: outcome.output ?? null,
+          ...usage !== undefined ? { usage } : {},
         }))
         await this.transferOut(scope, node, outcome)
         return
@@ -943,6 +983,7 @@ class WorkflowRun<P> {
         }))
         if (this.controller.signal.aborted) {
           scope.statuses.set(node.id, 'cancelled')
+          const usage = usageSink.read()
           await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
             runId: this.runId,
             nodeId: node.id,
@@ -950,6 +991,7 @@ class WorkflowRun<P> {
             durationMs: Date.now() - startedAt,
             artifacts: [],
             output: null,
+            ...usage !== undefined ? { usage } : {},
           }))
           return
         }
@@ -963,6 +1005,7 @@ class WorkflowRun<P> {
         if (!decision.retry) {
           scope.statuses.set(node.id, 'failed')
           scope.firstFailure ??= { errorClass: failure.errorClass, message: failure.message }
+          const usage = usageSink.read()
           await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
             runId: this.runId,
             nodeId: node.id,
@@ -970,6 +1013,7 @@ class WorkflowRun<P> {
             durationMs: Date.now() - startedAt,
             artifacts: [],
             output: null,
+            ...usage !== undefined ? { usage } : {},
           }))
           await this.transferError(scope, node, failure.message)
           return
@@ -985,6 +1029,7 @@ class WorkflowRun<P> {
     frame: TemplateFrame,
     composedText: string,
     inbound: readonly NodeInbound[],
+    usageSink: NodeUsageSink,
   ): Promise<{ readonly output: unknown, readonly artifacts: readonly ArtifactRef[], readonly nextNode?: string }> {
     switch (node.kind) {
       case 'input':
@@ -1018,7 +1063,7 @@ class WorkflowRun<P> {
         return { output: composedText, artifacts: [], nextNode: outcome.nextNode }
       }
       case 'agent':
-        return { output: await this.runAgentNode(node, composedText), artifacts: await this.declaredArtifacts(node, frame) }
+        return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: await this.declaredArtifacts(node, frame) }
       case 'script':
         return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame) }
       case 'tool':
@@ -1059,6 +1104,7 @@ class WorkflowRun<P> {
   private async runAgentNode(
     node: WorkflowNode & { kind: 'agent' },
     startTask: string,
+    usageSink: NodeUsageSink,
   ): Promise<unknown> {
     const spec = this.options.services.resolveAgent(node.agent)
     const selfNode = node.self === true || this.options.selfNodeId === node.id
@@ -1073,7 +1119,7 @@ class WorkflowRun<P> {
       task = task + '\n\n' + AGENT_ASK_PROTOCOL_TEXT
     }
     for (let round = 0; ; round += 1) {
-      const output = await this.runAgentActivation(node, spec, selfNode, task, askUser !== undefined)
+      const output = await this.runAgentActivation(node, spec, selfNode, task, askUser !== undefined, usageSink)
       const textAsk = typeof output === 'string' ? textAskQuestions(output) : undefined
       const questions = askUser === undefined
         ? undefined
@@ -1140,6 +1186,7 @@ class WorkflowRun<P> {
     selfNode: boolean,
     task: string,
     askCapable: boolean,
+    usageSink: NodeUsageSink,
   ): Promise<unknown> {
     const execution = await this.options.services.runner.start({
       spec,
@@ -1153,6 +1200,7 @@ class WorkflowRun<P> {
     // never lands before an earlier poll. Previews are best-effort — a
     // failed record never fails the node.
     const readProgress = this.options.services.readNodeProgress
+    const readUsage = this.options.services.readNodeUsage
     const budget = this.options.limits.previewBudgetBytes ?? NODE_PREVIEW_BUDGET_BYTES
     let queue: Promise<void> = Promise.resolve()
     let lastSnapshot = ''
@@ -1202,6 +1250,17 @@ class WorkflowRun<P> {
     } finally {
       settled = true
       if (timer !== undefined) clearInterval(timer)
+      // Fold this activation's child usage whether it completed, failed, or
+      // aborted: tokens the child burned are part of the node's consumption.
+      // Best-effort, like the progress reads above it.
+      if (readUsage !== undefined) {
+        try {
+          const usage = readUsage(execution.childId)
+          if (usage !== undefined) usageSink.add(usage)
+        } catch {
+          // One bad usage read never fails the node.
+        }
+      }
     }
   }
 

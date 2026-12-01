@@ -542,6 +542,86 @@
   white-space: nowrap;
 }
 
+/* Token usage block under the timeline axis: one row per node that
+   consumed tokens — the four provider buckets plus their sum — and a
+   run-total foot. The header mirrors the row grid so column edges line
+   up, like the runs table above. */
+.tlTokens {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.tlTokensTitle {
+  padding: 0 8px;
+  font-size: 10px;
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.tlTokensHead,
+.tlTokensRow,
+.tlTokensFoot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(5, minmax(48px, auto));
+  gap: 8px;
+  padding: 0 8px;
+}
+
+.tlTokensHead {
+  font-size: 10px;
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.tlTokensList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.tlTokensRow {
+  font-size: 11px;
+}
+
+.tlTokensId {
+  overflow: hidden;
+  font-family: var(--ds-font-family-code);
+  color: var(--dsw-alias-label-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tlTokensNum {
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tlTokensFoot {
+  padding-top: 4px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+}
+
+.tlTokensFootLabel {
+  font-size: 11px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.tlTokensFootNum {
+  font-family: var(--ds-font-family-code);
+  font-size: 11px;
+  font-weight: 510;
+  color: var(--dsw-alias-label-primary);
+  text-align: right;
+  white-space: nowrap;
+}
+
 /* Artifacts page: one selectable row per run session plus a per-row delete.
    The header mirrors the row layout — a five-column label grid over the
    delete cell — so column edges line up with the row button's own grid. */

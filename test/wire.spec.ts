@@ -34,6 +34,24 @@ describe('parseXlBuildView', () => {
     expect(legacy?.runs[0]?.sessionId).toBeUndefined()
   })
 
+  it('keeps a node usage figure and omits it for legacy nodes', () => {
+    const usage = {
+      uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 50, outputTokens: 560,
+    }
+    const nodes = [{
+      nodeId: 'n1', kind: 'agent', attempt: 1, status: 'completed', startedAt: 0,
+      inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false,
+      artifacts: [], durationMs: 7, usage,
+    }]
+    const withUsage = parseXlBuildView({ catalog, runs: [{ ...validRun, nodes }] })
+    expect(withUsage?.runs[0]?.nodes[0]?.usage).toEqual(usage)
+    const legacy = parseXlBuildView({
+      catalog,
+      runs: [{ ...validRun, nodes: [{ ...nodes[0], usage: undefined }] }],
+    })
+    expect(legacy?.runs[0]?.nodes[0]?.usage).toBeUndefined()
+  })
+
   it('falls back to an empty catalog while keeping valid runs', () => {
     const view = parseXlBuildView({ catalog: { agents: 'nope' }, runs: [validRun] })
     expect(view?.catalog).toEqual({ agents: [], workflows: [] })

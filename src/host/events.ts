@@ -216,6 +216,24 @@ export const EdgeTransferRecordSchema = z.object({
 })
 export type EdgeTransferPayload = z.infer<typeof EdgeTransferRecordSchema>
 
+/**
+ * Provider-reported token usage of one node execution, in disjoint buckets.
+ *
+ * `uncachedInputTokens` counts only the input billed as a fresh prompt —
+ * cache hits land in `cacheReadTokens` and cache warm-up in
+ * `cacheWriteTokens`, so the four numbers sum to the node's full provider
+ * total (reasoning output is part of `outputTokens`). The engine reads the
+ * child session's cumulative `tokenUsage` projection at activation end and
+ * sums every activation of the node (ask rounds and retries included).
+ */
+export const NodeUsageSchema = z.object({
+  uncachedInputTokens: z.number().int().nonnegative(),
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+})
+export type NodeUsage = z.infer<typeof NodeUsageSchema>
+
 export const NodeEndRecordSchema = z.object({
   version: z.literal(1),
   runId: z.string(),
@@ -224,6 +242,8 @@ export const NodeEndRecordSchema = z.object({
   durationMs: z.number().nonnegative(),
   artifacts: z.array(ArtifactRefSchema),
   outputDigest: z.string(),
+  /** Token usage the node's activations consumed; absent when the host reported none. */
+  usage: NodeUsageSchema.optional(),
 })
 export type NodeEndPayload = z.infer<typeof NodeEndRecordSchema>
 

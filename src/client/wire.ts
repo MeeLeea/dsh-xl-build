@@ -34,6 +34,20 @@ const NodeErrorViewSchema = z.object({
   attempt: z.number().int().nonnegative(),
 })
 
+/** Token usage one node consumed, as the panel receives it. */
+export type XlBuildNodeUsageView = z.infer<typeof NodeUsageViewSchema>
+
+const NodeUsageViewSchema = z.object({
+  /** Input tokens the provider billed outside its cache (uncached input). */
+  uncachedInputTokens: z.number().int().nonnegative(),
+  /** Input tokens served from the provider's prompt cache. */
+  cacheReadTokens: z.number().int().nonnegative(),
+  /** Input tokens written into the provider's prompt cache. */
+  cacheWriteTokens: z.number().int().nonnegative(),
+  /** Output tokens, reasoning included. */
+  outputTokens: z.number().int().nonnegative(),
+})
+
 const NodeViewSchema = z.object({
   nodeId: z.string(),
   kind: z.string(),
@@ -47,6 +61,8 @@ const NodeViewSchema = z.object({
   error: NodeErrorViewSchema.optional(),
   durationMs: z.number().nonnegative().optional(),
   artifacts: z.array(ArtifactViewSchema),
+  /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
+  usage: NodeUsageViewSchema.optional(),
 })
 
 const EdgeViewSchema = z.object({

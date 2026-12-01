@@ -22,7 +22,7 @@ import {
   type WorkflowRunLimits,
   type WorkflowRunServices,
 } from '../src/host/workflow/run.ts'
-import { XL_EVENTS, type XlEventType, type NodeDeltaPayload } from '../src/host/events.ts'
+import { XL_EVENTS, type XlEventType, type NodeDeltaPayload, type NodeEndPayload, type NodeUsage } from '../src/host/events.ts'
 import type { NodeProgress } from '../src/host/workflow/run.ts'
 
 /** The completed result a stub child ends with. */
@@ -88,6 +88,7 @@ function harness(
   readNodeProgress?: (childId: string) => NodeProgress | undefined,
   askUser?: WorkflowRunServices<Agent>['askUser'],
   structuredAgents?: readonly string[],
+  readNodeUsage?: (childId: string) => NodeUsage | undefined,
 ): {
   readonly services: WorkflowRunServices<Agent>
   readonly records: JournalRecord[]
@@ -117,6 +118,7 @@ function harness(
     loadSubworkflow: loadSubworkflow ?? (() => { throw new Error('no subworkflow catalog') }),
     readMemory: () => '',
     ...(readNodeProgress !== undefined ? { readNodeProgress } : {}),
+    ...(readNodeUsage !== undefined ? { readNodeUsage } : {}),
     ...(askUser !== undefined ? { askUser } : {}),
   }
   return { services, records }
@@ -130,6 +132,89 @@ function startedNodes(records: readonly JournalRecord[]): string[] {
 }
 
 describe('workflow engine execution', () => {
+  it('records settled token usage on the node-end record', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'usage-flow',
+      name: 'Usage',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+        { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+        { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.done}}' },
+    })
+    const usage = { uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 0, outputTokens: 560 }
+    const { services, records } = harness(
+      recordingRunner([]),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (childId) => (childId === 'child-1' ? usage : undefined),
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'usage', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    const end = records.find(
+      (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
+    )?.payload as NodeEndPayload
+    expect(end?.usage).toEqual(usage)
+  })
+
+  it('counts token usage even when the activation fails', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'usage-fail',
+      name: 'UsageFail',
+      entry: 'start',
+      // One attempt only, so the sink's total is exactly the single fold.
+      defaults: { maxAttempts: 1 },
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+      ],
+      outputs: {},
+    })
+    const usage = { uncachedInputTokens: 700, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 80 }
+    const failing: AgentRunner<Agent> = {
+      start: async (input) => ({
+        childId: `child-${input.spec.id}`,
+        result: Promise.resolve({ output: [], stopReason: 'error', diagnostic: 'stub failure' }),
+      }),
+      disposeAll: async () => {},
+    }
+    const { services, records } = harness(
+      failing,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => usage,
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'usage-fail', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    const end = records.find(
+      (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
+    )?.payload as NodeEndPayload
+    expect(end?.status).toBe('failed')
+    // The finally-fold reads usage after the child settles, failure included.
+    expect(end?.usage).toEqual(usage)
+  })
+
   it('merges every upstream payload into the join output', async () => {
     const document = parseWorkflowDocument({
       schemaVersion: 1,

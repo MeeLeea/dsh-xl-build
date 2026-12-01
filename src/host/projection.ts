@@ -24,6 +24,7 @@ import {
   NodeInputRecordSchema,
   NodeStartRecordSchema,
   NodeStatusSchema,
+  NodeUsageSchema,
   MemoryUpdatedRecordSchema,
   RunEndRecordSchema,
   RunStartRecordSchema,
@@ -57,6 +58,8 @@ const NodeStateSchema = z.object({
   durationMs: z.number().nonnegative().optional(),
   outputDigest: z.string().optional(),
   artifacts: z.array(ArtifactRefSchema),
+  /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
+  usage: NodeUsageSchema.optional(),
 })
 export type XlBuildNodeState = z.infer<typeof NodeStateSchema>
 
@@ -124,6 +127,8 @@ const NodeViewSchema = z.object({
   }).optional(),
   durationMs: z.number().nonnegative().optional(),
   artifacts: z.array(ArtifactRefSchema),
+  /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
+  usage: NodeUsageSchema.optional(),
 })
 export type XlBuildNodeView = z.infer<typeof NodeViewSchema>
 
@@ -304,6 +309,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         durationMs: parsed.data.durationMs,
         artifacts: parsed.data.artifacts,
         outputDigest: parsed.data.outputDigest,
+        ...parsed.data.usage !== undefined ? { usage: parsed.data.usage } : {},
       })))
     }
     case XL_EVENTS.nodeError: {
@@ -398,6 +404,7 @@ export function buildXlBuildView(
           artifacts: node.artifacts,
           ...node.error !== undefined ? { error: node.error } : {},
           ...node.durationMs !== undefined ? { durationMs: node.durationMs } : {},
+          ...node.usage !== undefined ? { usage: node.usage } : {},
         }
       }),
       edges: Object.values(run.edges),

@@ -51,6 +51,9 @@ function runFixture(runId: string, workflowId: string): XlBuildView['runs'][numb
         outputPreview: 'hello',
         outputTruncated: false,
         artifacts: [],
+        // Settled token usage: the timeline meta line and the token block
+        // carry it; the node without it (done) stays out of the block.
+        usage: { uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 0, outputTokens: 560 },
       },
       {
         nodeId: 'done',
@@ -183,6 +186,21 @@ describe('WorkflowPanel tab strip', () => {
     expect(bar?.style.left).toContain('66.66')
     expect(bar?.style.width).toContain('33.33')
     expect(screen.getByText('done · ' + zh['runStatus.completed'] + ' · 250 ms')).toBeTruthy()
+  })
+
+  it('shows the per-node token block under the timeline axis', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabTimeline }))
+    // The block heading and one row for the node that consumed tokens; the
+    // usage-less node (done) never enters the block.
+    expect(screen.getByText(zh.tlTokensHeading)).toBeTruthy()
+    const row = screen.getByTitle(t('tlTokensRowTitle', { id: 'start', in: 1200, cacheRead: 340, cacheWrite: 0, out: 560 }))
+    expect(row.textContent).toContain('start')
+    // The timeline meta line carries the compact node total (2100 tokens).
+    expect(screen.getByText('start · ' + zh['runStatus.completed'] + ' · 500 ms · ' + t('tlTokensCount', { tokens: '2.1k' }))).toBeTruthy()
+    // The row total and the run-total foot both render the same 2.1k figure.
+    expect(screen.getAllByText('2.1k')).toHaveLength(2)
   })
 
   it('shows one selectable session row per run and the selected run\'s board on the artifacts page', () => {

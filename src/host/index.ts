@@ -37,6 +37,13 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
     sessionStats: { readonly steps: number, readonly llmMs: number }
     /** Narrow read of the host turn-outline unit's state; the drafting tail the preview shows. */
     turnOutline: { readonly draft: string }
+    /** Narrow read of the host token-usage unit's state (token-meter); the per-node token figures the timeline shows. */
+    tokenUsage: {
+      readonly uncachedInputTokens: number
+      readonly cacheReadTokens: number
+      readonly cacheWriteTokens: number
+      readonly outputTokens: number
+    }
   }
 }
 
@@ -260,6 +267,30 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
             }
           } catch {
             // Best-effort: one bad projection read disables one preview tick.
+            return undefined
+          }
+        },
+        // Settled token usage for one agent child, from the tokenUsage unit
+        // the host token-meter registers. A host without the unit (or a
+        // disposed child) reads undefined and the node-end record simply
+        // omits usage for that node.
+        readNodeUsage: (childId) => {
+          try {
+            const child = ctx.sessions.get(SessionId(childId))
+            if (child === undefined) return undefined
+            const state = ctx.sessionProjections.stateOf(child, 'tokenUsage')
+            if (state === undefined || state === null || typeof state !== 'object') return undefined
+            const usage = state as { uncachedInputTokens?: unknown, cacheReadTokens?: unknown, cacheWriteTokens?: unknown, outputTokens?: unknown }
+            if (typeof usage.uncachedInputTokens !== 'number' || typeof usage.cacheReadTokens !== 'number'
+              || typeof usage.cacheWriteTokens !== 'number' || typeof usage.outputTokens !== 'number') return undefined
+            return {
+              uncachedInputTokens: usage.uncachedInputTokens,
+              cacheReadTokens: usage.cacheReadTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+              outputTokens: usage.outputTokens,
+            }
+          } catch {
+            // Best-effort: one bad projection read skips this child's usage.
             return undefined
           }
         },

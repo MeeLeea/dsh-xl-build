@@ -70,6 +70,21 @@ describe('journal builders', () => {
     }).outputDigest).toBe(digestOf('null'))
   })
 
+  it('carries node token usage through and omits it when unreported', () => {
+    const usage = {
+      uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 0, outputTokens: 560,
+    }
+    expect(nodeEndRecord({
+      runId: 'r1', nodeId: 'n1', status: 'completed', durationMs: 7, artifacts: [], output: 'done', usage,
+    })).toMatchObject({ version: 1, usage })
+
+    // A usage-less host (or a deterministic node) records no usage key at all,
+    // so pre-upgrade readers keep parsing the payload.
+    expect(nodeEndRecord({
+      runId: 'r1', nodeId: 'n1', status: 'failed', durationMs: 7, artifacts: [], output: undefined,
+    }).usage).toBeUndefined()
+  })
+
   it('records the byte size the envelope reported for an edge', () => {
     const envelope = renderEdgeEnvelope({ from: 'aa', to: 'bb', format: 'md', value: '# title' })
     expect(edgeTransferRecord({

@@ -17,6 +17,7 @@ import type {
   NodeInputPayload,
   NodeStartPayload,
   NodeStatus,
+  NodeUsage,
   RunEndPayload,
   RunStartPayload,
   XlJson,
@@ -137,6 +138,8 @@ export function nodeEndRecord(input: {
   durationMs: number
   artifacts: ArtifactRef[]
   output: unknown
+  /** Token usage the node's activations consumed; absent when the host reported none. */
+  usage?: NodeUsage
 }): NodeEndPayload {
   return {
     version: 1,
@@ -146,6 +149,7 @@ export function nodeEndRecord(input: {
     durationMs: input.durationMs,
     artifacts: input.artifacts,
     outputDigest: digestOf(JSON.stringify(input.output ?? null)),
+    ...input.usage !== undefined ? { usage: input.usage } : {},
   }
 }
 
