@@ -8,6 +8,8 @@ export const NS = 'xl-build'
 const zh = {
   panel: 'XL 构建',
   mentionSection: '子智能体',
+  loadingProjection: '正在加载工作流数据…',
+  emptyNoProjection: '工作流数据暂不可用',
   emptyNoWorkflows: '还没有已保存的工作流，先在会话里保存一个。',
   emptyNoRuns: '还没有运行记录，运行一个工作流后会显示在这里。',
   topologyHeading: '拓扑',
@@ -97,6 +99,8 @@ const zh = {
 const en = {
   panel: 'XL Build',
   mentionSection: 'Subagents',
+  loadingProjection: 'Loading workflows…',
+  emptyNoProjection: 'Workflow data unavailable',
   emptyNoWorkflows: 'No saved workflows yet — save one in a session first.',
   emptyNoRuns: 'No runs yet — run a workflow and it will appear here.',
   topologyHeading: 'Topology',

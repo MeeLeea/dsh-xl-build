@@ -6,7 +6,7 @@
  * binding; it renders whatever the injected wire face currently exposes
  * and computes no run state of its own.
  */
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -19,11 +19,14 @@ import { RunsPage } from './RunsPage.tsx'
 import { TimelinePage } from './TimelinePage.tsx'
 import css from './panel.module.css'
 
-/** Default topology window height, in px. */
-const GRAPH_WINDOW_DEFAULT_HEIGHT = 240
+/** Default topology window height, in px (four 84px nodes plus padding fit without overflow). */
+const GRAPH_WINDOW_DEFAULT_HEIGHT = 320
 /** Inclusive topology window height bounds, in px. */
 const GRAPH_WINDOW_MIN_HEIGHT = 140
 const GRAPH_WINDOW_MAX_HEIGHT = 640
+
+/** How long an undefined projection reads as loading before it reports unavailable. */
+const PROJECTION_STALL_MS = 15000
 
 /** Face the mount injects into the panel. */
 export interface XlBuildInjected {
@@ -82,16 +85,27 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const view: XlBuildView | undefined = wire.view
-  if (view === undefined || (view.runs.length === 0 && view.catalog.workflows.length === 0)) {
-    return <div className={css.empty}>{t('emptyNoWorkflows')}</div>
-  }
+  // The wire exposes no explicit "loaded" flag: an undefined view stays
+  // undefined until a valid projection arrives, so it reads as loading and
+  // becomes unavailable only after a bounded wait.
+  const [projectionStalled, setProjectionStalled] = useState(false)
+  useEffect(() => {
+    if (view !== undefined) {
+      setProjectionStalled(false)
+      return
+    }
+    const timer = setTimeout(() => { setProjectionStalled(true) }, PROJECTION_STALL_MS)
+    return () => { clearTimeout(timer) }
+  }, [view])
+
+  const empty = view !== undefined && view.runs.length === 0 && view.catalog.workflows.length === 0
 
   // Selection is by run id, so a newly arriving run never silently replaces
   // the user's choice; a vanished run falls back to the first.
-  const run: XlBuildRunView | undefined = view.runs.length > 0
+  const run: XlBuildRunView | undefined = view !== undefined && view.runs.length > 0
     ? (view.runs.find((candidate) => candidate.runId === selectedRunId) ?? view.runs[0])
     : undefined
-  const catalogWorkflow = run === undefined
+  const catalogWorkflow = view === undefined || run === undefined
     ? undefined
     : view.catalog.workflows.find((workflow) => workflow.id === run.workflowId)
 
@@ -133,6 +147,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const active = TABS[activeIndex]
   return (
     <div className={css.panel}>
+      <div className={css.panelTitle}>{t('panel')}</div>
       <div className={css.tabs} role="tablist" aria-label={t('tabsAria')} onKeyDown={onTabsKeyDown}>
         {TABS.map((tab, index) => (
           <button
@@ -149,56 +164,64 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
           >{t(tab.labelKey)}</button>
         ))}
       </div>
-      {active !== undefined && (
-        <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
-          {activeTab === 'catalog' && (
-            <CatalogPage
-              view={view}
-              t={t}
-              selectedWorkflowId={selectedWorkflowId}
-              onSelectWorkflow={setSelectedWorkflowId}
-              graphHeight={graphHeight}
-              onGraphHeightChange={setGraphHeight}
-              graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
-              graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
-            />
+      {view === undefined
+        ? (
+          <div className={css.stateMessage} role="status">
+            {projectionStalled ? t('emptyNoProjection') : t('loadingProjection')}
+          </div>
+        )
+        : empty
+          ? <div className={css.empty}>{t('emptyNoWorkflows')}</div>
+          : active !== undefined && (
+            <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
+              {activeTab === 'catalog' && (
+                <CatalogPage
+                  view={view}
+                  t={t}
+                  selectedWorkflowId={selectedWorkflowId}
+                  onSelectWorkflow={setSelectedWorkflowId}
+                  graphHeight={graphHeight}
+                  onGraphHeightChange={setGraphHeight}
+                  graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
+                  graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+                />
+              )}
+              {activeTab === 'runs' && (run === undefined
+                ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                : (
+                  <RunsPage
+                    view={view}
+                    t={t}
+                    run={run}
+                    catalogWorkflow={catalogWorkflow}
+                    selectedNodeId={selectedNodeId}
+                    onSelectRun={selectRun}
+                    onSelectNode={setSelectedNodeId}
+                    graphHeight={graphHeight}
+                    onGraphHeightChange={setGraphHeight}
+                    graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
+                    graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+                    openArtifact={props.openArtifact}
+                  />
+                  ))}
+              {activeTab === 'artifacts' && (run === undefined
+                ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                : (
+                  <ArtifactsPage
+                    view={view}
+                    run={run}
+                    onSelectRun={selectRun}
+                    runOwners={wire.runOwners}
+                    onDeleteRun={deleteRun}
+                    t={t}
+                    onOpen={props.openArtifact}
+                  />
+                ))}
+              {activeTab === 'timeline' && (run === undefined
+                ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                : <TimelinePage run={run} t={t} />)}
+            </div>
           )}
-          {activeTab === 'runs' && (run === undefined
-            ? <div className={css.empty}>{t('emptyNoRuns')}</div>
-            : (
-              <RunsPage
-                view={view}
-                t={t}
-                run={run}
-                catalogWorkflow={catalogWorkflow}
-                selectedNodeId={selectedNodeId}
-                onSelectRun={selectRun}
-                onSelectNode={setSelectedNodeId}
-                graphHeight={graphHeight}
-                onGraphHeightChange={setGraphHeight}
-                graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
-                graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
-                openArtifact={props.openArtifact}
-              />
-              ))}
-          {activeTab === 'artifacts' && (run === undefined
-            ? <div className={css.empty}>{t('emptyNoRuns')}</div>
-            : (
-              <ArtifactsPage
-                view={view}
-                run={run}
-                onSelectRun={selectRun}
-                runOwners={wire.runOwners}
-                onDeleteRun={deleteRun}
-                t={t}
-                onOpen={props.openArtifact}
-              />
-            ))}
-          {activeTab === 'timeline' && (run === undefined
-            ? <div className={css.empty}>{t('emptyNoRuns')}</div>
-            : <TimelinePage run={run} t={t} />)}
-        </div>
-      )}
     </div>
   )
 }

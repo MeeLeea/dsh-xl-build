@@ -7,10 +7,27 @@
   flex-direction: column;
   gap: 8px;
   height: 100%;
-  overflow-y: auto;
+  /* The panel frame never scrolls; .tabPage owns the only page scroller so the
+     title and tab strip stay fixed. The top inset clears the window chrome
+     (traffic lights / Windows caption) that the host publishes. */
+  overflow: hidden;
   padding: 12px;
+  padding-top: calc(12px + var(--dsh-frame-top-clearance, 0px));
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
+}
+
+/* macOS collapsed-sidebar chrome (traffic lights plus shell.leading controls)
+   occupies the leading edge; this page's content starts after it. */
+:global([data-platform='darwin']) .panel {
+  padding-inline-start: max(12px, var(--dsh-frame-leading-clearance, 12px));
+}
+
+.panelTitle {
+  flex: none;
+  font-size: var(--dsh-content-font-size, 14px);
+  font-weight: 510;
+  line-height: 1.3;
 }
 
 .empty {
@@ -19,10 +36,31 @@
   text-align: center;
 }
 
-.toolbar {
+/* Page-level loading / unavailable states: centred secondary text in the frame
+   below the tab strip, so the title and tabs stay visible while no page body is
+   ready. */
+.stateMessage {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 12px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+/* Topology heading with its Mermaid export parked on the same row. */
+.headingRow {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+}
+
+/* The heading's own top margin only spaces standalone pages; inside this row
+   the flex gap owns the spacing. */
+.headingRow .heading {
+  margin-top: 0;
 }
 
 .exportActions {
@@ -33,11 +71,11 @@
 
 .exportButton {
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm, 8px);
   cursor: pointer;
 }
 
@@ -50,7 +88,7 @@
   flex-shrink: 0;
   overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-2);
 }
 
@@ -97,8 +135,8 @@
 
 .heading {
   margin-top: 4px;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 510;
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -109,19 +147,19 @@
   padding: 8px;
   background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-sm, 8px);
 }
 
 .detailKey {
   color: var(--dsw-alias-label-secondary);
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
 }
 
 .detailValue {
   overflow-wrap: anywhere;
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
 }
 
 .artifacts {
@@ -139,20 +177,11 @@
   gap: 12px;
 }
 
-.artifactPath {
-  overflow: hidden;
-  font-family: var(--ds-font-family-code);
-  font-size: 11px;
-  color: var(--dsw-alias-label-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .artifactOpen {
   overflow: hidden;
   padding: 0;
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-primary);
   text-align: left;
   text-overflow: ellipsis;
@@ -164,7 +193,7 @@
 
 .artifactMeta {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -179,7 +208,7 @@
 .preview {
   padding: 6px 8px;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm, 8px);
 }
 
 .previewHead {
@@ -200,7 +229,7 @@
 
 .previewLabel {
   flex-shrink: 0;
-  font-size: 10px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
   white-space: nowrap;
 }
@@ -209,7 +238,7 @@
   flex: 1 1 auto;
   overflow: hidden;
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
   text-align: left;
   text-overflow: ellipsis;
@@ -236,7 +265,7 @@
 .previewText {
   overflow: auto;
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -245,7 +274,7 @@
 /* Standalone label of the node-artifacts section (no toggle row). */
 .artifactSectionLabel {
   margin-bottom: 4px;
-  font-size: 10px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
 }
 
@@ -259,7 +288,7 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -273,7 +302,7 @@
 }
 
 .memoryLine {
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -285,24 +314,27 @@
 
 .artifactGroupHead {
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
 }
 
-/* In-panel tab strip: one sidebar entry, four switchable pages. */
+/* In-panel tab strip: one sidebar entry, four switchable pages. Fixed above the
+   single page scroller; horizontally scrollable if the tabs ever overflow. */
 .tabs {
   display: flex;
+  flex: none;
   gap: 2px;
+  overflow-x: auto;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
 .tab {
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
   background: none;
   border: none;
-  border-radius: 6px 6px 0 0;
+  border-radius: var(--dsw-radius-sm, 8px) var(--dsw-radius-sm, 8px) 0 0;
   cursor: pointer;
 }
 
@@ -316,24 +348,35 @@
 
 .tabActive {
   color: var(--dsw-alias-label-primary);
-  font-weight: 600;
+  font-weight: 510;
   box-shadow: inset 0 -2px 0 var(--dsw-alias-brand-primary);
 }
 
+/* The one page scroller: fills the frame below the fixed title and tabs. */
 .tabPage {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 /* Runs history table: a header row plus one selectable row per run. */
 .runHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: grid;
-  grid-template-columns: minmax(96px, 1.4fr) 60px 64px 72px 56px 64px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .8fr) minmax(0, 1fr);
   gap: 8px;
-  padding: 0 8px;
-  font-size: 10px;
+  /* Bottom padding plus a matching negative margin turns the flex gap into
+     background the sticky header paints over, so rows never peek above it. */
+  padding: 0 8px 8px;
+  margin-bottom: -8px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .runList {
@@ -345,18 +388,24 @@
   list-style: none;
 }
 
+/* The row wraps its full-width button; it must be allowed to shrink so the
+   button's minmax(0, …) tracks can truncate instead of forcing overflow. */
+.runRow {
+  min-width: 0;
+}
+
 .runRowButton {
   display: grid;
-  grid-template-columns: minmax(96px, 1.4fr) 60px 64px 72px 56px 64px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .8fr) minmax(0, 1fr);
   gap: 8px;
   width: 100%;
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   text-align: left;
   color: var(--dsw-alias-label-secondary);
   background: none;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm, 8px);
   cursor: pointer;
 }
 
@@ -373,6 +422,7 @@
 }
 
 .runCell {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -395,9 +445,9 @@
 
 .catalogRow {
   display: grid;
-  grid-template-columns: 110px 110px 1fr;
+  grid-template-columns: minmax(0, 110px) minmax(0, 110px) minmax(0, 1fr);
   gap: 8px;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
 }
 
 .catalogId {
@@ -426,7 +476,7 @@
   padding: 6px 8px;
   background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 8px;
+  border-radius: var(--dsw-radius-sm, 8px);
 }
 
 .catalogCardActive {
@@ -446,7 +496,7 @@
   flex: 1 1 auto;
   min-width: 0;
   padding: 0;
-  font-size: 12px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-primary);
   background: none;
   border: none;
@@ -467,18 +517,23 @@
 
 .catalogCardMeta {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
 }
 
 /* Timeline: rows on a shared time axis; bars carry the status paint. */
 .timelineHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: grid;
-  grid-template-columns: 56px 1fr 180px;
+  grid-template-columns: minmax(0, 56px) minmax(0, 1fr) minmax(0, 180px);
   gap: 8px;
-  padding: 0 8px;
-  font-size: 10px;
+  padding: 0 8px 8px;
+  margin-bottom: -8px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .timelineList {
@@ -492,14 +547,14 @@
 
 .timelineRow {
   display: grid;
-  grid-template-columns: 56px 1fr 180px;
+  grid-template-columns: minmax(0, 56px) minmax(0, 1fr) minmax(0, 180px);
   gap: 8px;
   align-items: center;
 }
 
 .timelineStart {
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
   text-align: right;
 }
@@ -536,7 +591,7 @@
 
 .timelineMeta {
   overflow: hidden;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -556,7 +611,7 @@
 
 .tlTokensTitle {
   padding: 0 8px;
-  font-size: 10px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
 }
 
@@ -564,14 +619,22 @@
 .tlTokensRow,
 .tlTokensFoot {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) repeat(5, minmax(48px, auto));
+  /* Flexible tracks: the 48px floor is a minimum, not a fixed width, so the
+     five numeric columns shrink before the table can overflow. */
+  grid-template-columns: minmax(0, 1fr) repeat(5, minmax(48px, 1fr));
   gap: 8px;
   padding: 0 8px;
 }
 
 .tlTokensHead {
-  font-size: 10px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-bottom: 4px;
+  margin-bottom: -4px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .tlTokensList {
@@ -584,7 +647,7 @@
 }
 
 .tlTokensRow {
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
 }
 
 .tlTokensId {
@@ -597,7 +660,7 @@
 
 .tlTokensNum {
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
   text-align: right;
   white-space: nowrap;
@@ -609,13 +672,13 @@
 }
 
 .tlTokensFootLabel {
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-primary);
 }
 
 .tlTokensFootNum {
   font-family: var(--ds-font-family-code);
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   font-weight: 510;
   color: var(--dsw-alias-label-primary);
   text-align: right;
@@ -626,17 +689,22 @@
    The header mirrors the row layout — a five-column label grid over the
    delete cell — so column edges line up with the row button's own grid. */
 .sessionHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 8px;
-  padding: 0 8px;
-  font-size: 10px;
+  padding: 0 8px 8px;
+  margin-bottom: -8px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .sessionHeadLabels {
   display: grid;
-  grid-template-columns: minmax(96px, 1.4fr) 60px 64px 72px 64px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr);
   gap: 8px;
 }
 
@@ -649,17 +717,27 @@
 
 .sessionRowButton {
   display: grid;
-  grid-template-columns: minmax(96px, 1.4fr) 60px 64px 72px 64px;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr);
   gap: 8px;
   width: 100%;
   padding: 4px 8px;
-  font-size: 11px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   text-align: left;
   color: var(--dsw-alias-label-secondary);
   background: none;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--dsw-radius-sm, 8px);
   cursor: pointer;
+}
+
+/* Fixed-width action cell shared by the header and every row, so the label
+   columns stay aligned whether or not a row's delete control renders. */
+.sessionAction {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  min-width: 112px;
 }
 
 .sessionRowButton:hover {
@@ -675,14 +753,35 @@
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  min-width: 0;
   gap: 4px;
 }
 
+/* Armed/failed delete state floats over the row: absolute so it cannot widen
+   the action cell or grow the row, anchored right so it stays inside the row. */
+.deleteControlConfirm {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  padding: 2px 4px;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+}
+
+/* A failed archive keeps the row height fixed: the message stays on one line
+   and ellipsises; the full text rides the element's title. */
 .deleteError {
-  max-width: 220px;
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--dsw-alias-state-error-primary);
 }
 
@@ -690,8 +789,8 @@
 .deleteConfirm,
 .deleteCancel {
   padding: 2px 8px;
-  font-size: 11px;
-  border-radius: 6px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  border-radius: var(--dsw-radius-sm, 8px);
   cursor: pointer;
 }
 
