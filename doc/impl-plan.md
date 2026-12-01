@@ -177,7 +177,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M1-5 `/workflow` 命令（list / validate）
 
-- 产出：`src/host/commands/workflow.ts`（导出 `parseCommand`）、`src/host/workflow/loaders/json.ts`、`src/host/workflow/loaders/yaml.ts`。
+- 产出：`src/host/commands/workflow.ts`（导出 `parseCommand`）、`src/host/workflow/loaders.ts`（`json`/`yaml` 两种语法同一入口）。
 - 内容：`ctx.commands.register({ name: 'workflow', ... })`；`rawInput` 解析规则见 §6.3；本任务只实现 `list` 与 `validate <file>`（`validate` 复用 M2-3 之后才完整，先只做 schema 解析与 V1–V4）。`list` 扫描 `<Config.workflowsDir>` 下的 `*.json|*.yml|*.yaml`；YAML 走 `js-yaml`。
 - 依赖：M0-6、M0-7。
 - 验收：`npm run test:spec -- command-parse` 覆盖 §6.3 全部形态与错误分支；手工 `/workflow list` 输出已保存工作流。
@@ -211,7 +211,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M2-3 结构校验 V1–V14
 
-- 产出：`src/host/workflow/validate.ts`。
+- 产出：`src/host/workflow/validate.ts`、`src/host/workflow/validate-graph.ts`。
 - 内容：按 `plan.md` §6.4 逐条实现 V1–V14，每条错误带节点或边 id 与规则号；V8 用 Kahn 拓扑排序。
 - 依赖：M2-1、M2-2。
 - 验收：`npm run test:spec -- validate` 每条规则至少一个负例（V1 两条：重复 id、坏正则）。
@@ -219,31 +219,31 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M2-4 边界校验 V15–V17
 
-- 产出：`src/host/workflow/validate.ts`（补三条）。
+- 产出：`src/host/workflow/validate-graph.ts`（补三条）。
 - 内容：V15 body 子图闭合（除 `loop-back` 外不得跨 loop 边界）；V16 `context` 四态 + `self` 仅限 agent 节点；V17 `error` 边至多一条且 `to` 不得是 `loop`/`join`。需要 body 可达集合，从 `loop.body` 做一次只走非 `loop-back` 边的 BFS。
 - 依赖：M2-3。
 - 验收：`npm run test:spec -- validate` 三条各两个负例（跨边界出/跨边界入；`context` 两处违规）。
 - 判据：V15 的报错文本点名「哪条边跨越了哪个 loop」。
 
-#### M2-5 编译到 Plan
+#### M2-5 依赖、就绪与 loop 闭包
 
-- 产出：`src/host/workflow/compile.ts`。
-- 内容：产出 `Plan`：节点表、入边表、拓扑层、每个 loop 的 body 集合与 `carry`/`emit` 解析结果；为 body 入口补只存在于 Plan 的合成入边 `loop.in → bodyEntry`；解析 `loop.in` 端口类型（多入边须同名或经 `select` 收敛，否则编译期失败）。
+- 产出：`src/host/workflow/ready.ts`（入边依赖与就绪判定）、`src/host/workflow/graph.ts`（节点、入边与 loop body 查询）。
+- 内容：不落 `Plan` 类型：`ready.ts` 的 `gatingEdges`/`planReadyNodes` 从 `WorkflowDocument` 现算入边依赖与就绪集合，`graph.ts` 的 `upstreamIds`/`bodyClosure` 提供节点、入边与每个 loop 的 body 集合；`carry`/`emit` 在 `decideLoopRound` 与 `runLoopNode` 里按帧收敛，loop 入口的合成边只以 `runLoopNode` 内部的 `loop.in` 边 id 存在。
 - 依赖：M2-4。
-- 验收：`npm run test:spec -- compile` 覆盖：拓扑层顺序、合成入边只出现在 Plan、多入边未收敛报错、`carry` 引用非 loop-back 边报错。
-- 判据：`compile` 是纯函数，输出只依赖 `WorkflowDocument`。
+- 验收：`npm run test:spec -- ready`、`-- engine-policy`、`-- workflow-engine-exec` 覆盖：就绪顺序、分支选择、loop 轮次与 `carry` 传递。
+- 判据：`gatingEdges`/`planReadyNodes`/`bodyClosure` 都是纯函数，结果只依赖 `WorkflowDocument` 与当前状态。
 
 #### M2-6 帧执行器骨架
 
-- 产出：`src/host/workflow/engine.ts`。
+- 产出：`src/host/workflow/run.ts`（帧状态、节点启动、预算与取消）、`src/host/workflow/step.ts`（每次 tick 的启动、跳过与收敛决策）。
 - 内容：帧模型 `frame = { id, loopId?, iteration }`；帧内 `states` + `edgePayloads`；调度「入边齐备且满足触发条件」的 `pending` 节点；`maxConcurrentNodes` 并行；`maxSteps` 跨帧累计、`runTimeoutMs` 墙钟；取消传播到子激活与脚本进程；每步写 `node-start` / `node-end` / `edge-transfer`；失败按 `plan.md` §6.5 步 5 分类——模型/传输可重试，工具错误只在 `Config.retryableToolErrors` 白名单内重试，代码 bug 不重试——每次失败写 `node-error`，耗尽后转 `failed` 并走 `error` 边（若有）。
 - 依赖：M2-5。
 - 验收：`npm run test:spec -- engine` 用桩节点实现跑顺序与 fan-out 拓扑；断言 `maxSteps`、取消、`budget-exceeded`。
-- 判据：`engine.ts` 不认识具体 kind，节点实现由注册表注入。
+- 判据：节点执行集中在 `run.ts`（宿主相关 kind）与 `execute.ts`（无依赖 kind），不按 kind 单开文件。
 
 #### M2-7 agent 与 tool 节点
 
-- 产出：`src/host/workflow/nodes/agent.ts`、`src/host/workflow/nodes/tool.ts`、`src/host/workflow/envelope.ts`。
+- 产出：`src/host/workflow/envelope.ts`、`src/host/workflow/template.ts`、`src/host/workflow/node-input.ts`、`src/host/workflow/artifacts.ts`（agent 与 tool 两种 kind 的执行在 `run.ts` 的 `runAgentNode`/`runToolNode`）。
 - 内容：模板渲染（只做字符串替换与 JSON 取值，不执行表达式）；信封格式固定为 `plan.md` §6.3 的围栏文本，`node-input` 与模型输入共用同一个字符串；出边按 `format`/`select`/`maxBytes` 生成载荷；`json` 格式按上游 `outputSchema` 校验；`self` 决定 `parent` 取命令发起者还是 Run 会话。
 - 依赖：M2-6、M1-1。
 - 验收：`npm run test:spec -- nodes-agent` 覆盖信封逐字一致、四种 format、`select` 取子字段、`maxBytes` 截断标记、`outputSchema` 校验失败即边失败。
@@ -251,7 +251,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M2-8 router 与 join
 
-- 产出：`src/host/workflow/nodes/router.ts`、`src/host/workflow/nodes/join.ts`。
+- 产出：`src/host/workflow/execute.ts`（`router` 等无宿主依赖的 kind）、`src/host/workflow/join.ts`。
 - 内容：router 依次求值 `branches[].when`，命中即取；都不命中走 `else`。join 只读本帧入边，按 `all`/`any`/`quorum(n)` 判定，`failFast` 时任一失败立即失败。
 - 依赖：M2-6、M2-2。
 - 验收：`npm run test:spec -- nodes-router-join` 覆盖三分支互斥、`else` 兜底、`quorum(2)`、`any` 先到先得、跨轮不污染（上一帧入边不影响本帧）。
@@ -259,15 +259,15 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M2-9 loop 节点
 
-- 产出：`src/host/workflow/nodes/loop.ts`。
+- 产出：`src/host/workflow/engine-policy.ts`（`decideLoopRound`）、`src/host/workflow/run.ts`（`runLoopNode` 的帧栈与 carry/emit）。
 - 内容：帧栈；第 1 轮取 `in`，第 N+1 轮取 `carry`（按数组顺序映射 loop-back 边载荷）；每轮末以该帧为上下文求 `until`；`maxIters` 超出按 `onMaxIters`（默认 `fail`）处理；输出取收敛帧 `emit` 边载荷，缺省取第一条出边；嵌套 loop 的内外层 `carry` 互不可见。
 - 依赖：M2-6、M2-2。
 - 验收：`npm run test:spec -- nodes-loop` 覆盖：首轮 `in` / 次轮 `carry`、`until` 收敛、`maxIters` 三种 `onMaxIters`、`emit` 缺省、嵌套两层。
-- 判据：loop 不修改文档，只在 Plan 与帧上工作。
+- 判据：loop 不修改文档，只在帧与 `graph.ts` 的查询上工作。
 
 #### M2-10 script 节点
 
-- 产出：`src/host/workflow/nodes/script.ts`。
+- 产出：`src/host/workflow/script-exec.ts`（`createShellScriptExecutor`）、`src/host/workflow/run.ts`（`runScriptNode` 的白名单、超时与截断）。
 - 内容：只接受 `allowedScriptRuntimes` 内的 runtime；`shell` 走 `ctx.shell`，`ptc` 走 `ctx.ptcRuntime`；超时缺省 `Config.scriptTimeoutMs`；输出超 `maxBytes` 截断并在事件带 `truncated: true`；`stdin: 'edges'` 时把入边载荷按行喂入。
 - 依赖：M2-6。
 - 验收：`npm run test:spec -- nodes-script` 覆盖：runtime 白名单拒绝、超时杀进程、截断标记、`stdin` 两种取值。
@@ -275,7 +275,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M2-11 subworkflow / input / output / note
 
-- 产出：`src/host/workflow/nodes/subworkflow.ts`、`src/host/workflow/nodes/simple.ts`。
+- 产出：`src/host/workflow/execute.ts`（`input`/`note`/`output`）、`src/host/workflow/run.ts`（`runSubworkflowNode`）。
 - 内容：`subworkflow` 递归启动子 Run（V11 已保证无环），`inputs` 映射进子 Run 输入；`input` 注册本次 Run 入参；`output` 收敛 `outputs` 映射；`note` 不执行也不产生边。
 - 依赖：M2-6。
 - 验收：`npm run test:spec -- nodes-misc` 覆盖子 Run 输入映射、`outputs` 取值、`note` 零副作用。
@@ -283,7 +283,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M2-12 加载器与版本迁移
 
-- 产出：`src/host/workflow/loaders/json.ts`（补迁移）、`src/host/workflow/loaders/yaml.ts`（补）、`src/host/workflow/loaders/python.ts`。
+- 产出：`src/host/workflow/loaders.ts`（`json`、`yaml`、`python` 与 `schemaVersion` 迁移同处）。
 - 内容：`schemaVersion` 低版本走 `migrate()`，高版本拒绝并说明原因（`plan.md` §6.7）；`.py` 走 `python -m xl_build build <file> -o <tmp.json>` 再按 JSON 读，从不解析 Python 源码；`python` 不在 PATH 时给出可读错误。
 - 依赖：M2-1。
 - 验收：`npm run test:spec -- loaders` 覆盖：缺 `schemaVersion`、高版本拒绝、YAML 与 JSON 等价、Python 缺解释器路径。
@@ -300,7 +300,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 #### M2-14 `/workflow run` 接引擎
 
 - 产出：`src/host/commands/workflow.ts`（补 `run`）、`src/host/workflow/run.ts`。
-- 内容：`run <id> [--input k=v] [--self <nodeId>]`；默认在独立 session 执行，结束后把「跑完了 + 摘要 + 产出链接」作为 follow-up 回到发起会话；`--self` 把对应节点置为 `self: true`（不改文档，只改本次 Plan）。
+- 内容：`run <id> [--input k=v] [--self <nodeId>]`；默认在独立 session 执行，结束后把「跑完了 + 摘要 + 产出链接」作为 follow-up 回到发起会话；`--self` 传 `selfNodeId` 覆盖本次 Run 的 `self` 判定（不改文档）。
 - 依赖：M2-9、M2-11、M2-13、M1-5。
 - 验收：`npm run test:spec -- workflow-run` 用桩 provider 跑一条 3 节点链，断言 follow-up 文本含 runId 与产出链接；`/workflow validate` 对四类拓扑各一份 fixture 返回 ok。
 - 判据：M2 出口两个条件成立（四类拓扑有测试 + V1–V17 各有负例）。
@@ -311,7 +311,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 - 产出：`src/client/graph/layout.ts`。
 - 内容：按拓扑层从左到右排布；loop body 用可见矩形聚合；纯函数，输入 `RunView` + `WorkflowDocument` 的节点/边子集，输出坐标。
-- 依赖：M2-5（只需 `Plan` 的层信息格式）。
+- 依赖：M2-1（节点/边字段与 `loop.body`；层号在布局内自算，不消费 host 的 `Plan`）。
 - 验收：`npm run test:spec -- layout` 对 fan-out、join、loop 三种 fixture 断言层号与不重叠。
 - 判据：布局不读 React 状态。
 
@@ -367,7 +367,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M4-2 文件项打开
 
-- 产出：`src/client/panel/ArtifactList.tsx`（或并入 `RunBoard`）。
+- 产出：`src/client/mount.ts`（`openArtifact` → `ctx.sidebarRight.openResource`）、`src/client/panel/NodeDetail.tsx`（产出行的打开入口）。
 - 内容：点击走 `ui-sidebar-documentpreview`（文本类）或 `ui-sidebar-files`（其他），只调 `openArtifact(ref)`。
 - 依赖：M4-1、M3-5。
 - 验收：`pnpm dsh web` 点一个 `.md` 产出在预览器打开。
@@ -409,7 +409,7 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 
 #### M5-1 记忆读取与注入
 
-- 产出：`src/host/workflow/memory.ts`（前半：`readMemory`）、`src/host/workflow/nodes/agent.ts`（补 `{{memory}}` 白名单与 `context` 第四分支）。
+- 产出：`src/host/workflow/memory.ts`（前半：`readMemory`）、`src/host/workflow/template.ts`（`{{memory}}` 白名单）、`src/host/workflow/run.ts`（`context` 第四分支）。
 - 内容：`readMemory(workflowId)` 读 `<Config.memoryDir>/<workflowId>.md`（缺失即空串），截断到 `Config.memoryMaxBytes`；`run.ts` 只在启动 Run 前读一次，`run-start` 载荷补 `memoryBytes`；`{{memory}}` 进模板引用白名单（V13 恒放行），`context: { from: 'memory' }` 为第四取值（V16 同步：`self: true` 仍不得取 `'none'`）；禁用或缺失一律解析为空，不报错（工作流跨部署共享）。
 - 依赖：M2-14、M0-4。
 - 验收：`npm run test:spec -- memory` 覆盖：缺失文件空串、禁用空串、超限截断、`{{memory}}` 替换、`context` 注入前导。
@@ -445,17 +445,17 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 | `src/host/agents/tool.ts` | `xl_agent_list`、`xl_agent_run` | `index.ts` 注册 |
 | `src/host/agents/mention.ts` | `parseMentions`、`registerMentionStep` | `index.ts` |
 | `src/host/workflow/domain.ts` | `WorkflowDocumentSchema`、`WorkflowNodeSchema`、`WorkflowEdgeSchema` 与全部 `z.infer` 类型 | host 全部 + client 图 |
-| `src/host/workflow/validate.ts` | `validateDocument()` → `Issue[]` | 命令、加载器、引擎 |
-| `src/host/workflow/compile.ts` | `compile()` → `Plan` | 引擎、layout |
+| `src/host/workflow/validate.ts` | `validateWorkflow()` → `ValidationIssue[]`（V1–V4，图级规则转交 `validate-graph.ts`） | 命令、加载器、引擎 |
+| `src/host/workflow/ready.ts`、`graph.ts` | `gatingEdges()`、`planReadyNodes()`、`selectBranchTarget()`、`bodyClosure()` | `run.ts` |
 | `src/host/workflow/expr.ts` | `evalExpr`、`validateExpr` | router、loop、validate |
-| `src/host/workflow/engine.ts` | `runPlan()` | `run.ts` |
-| `src/host/workflow/envelope.ts` | `renderEnvelope()` | agent/tool 节点 |
-| `src/host/workflow/journal.ts` | `JournalWriter`、`replayJournal` | 引擎 |
-| `src/host/workflow/memory.ts` | `readMemory`、`curateMemory` | `run.ts`、`nodes/agent.ts` |
-| `src/host/workflow/nodes/*.ts` | 每种 kind 一个 `NodeImpl` | `engine.ts` 注册表 |
+| `src/host/workflow/step.ts`、`engine-policy.ts` | `planRunStep()`、`settleRun()`、`decideLoopRound()` | `run.ts` |
+| `src/host/workflow/envelope.ts` | `renderEdgeEnvelope()` | agent/tool 节点 |
+| `src/host/workflow/journal.ts` | `digestOf()`、`runStartRecord()`/`nodeStartRecord()`/`nodeInputRecord()`/`nodeEndRecord()`/`nodeErrorRecord()`/`runEndRecord()` | `run.ts` |
+| `src/host/workflow/memory.ts` | `readMemory()`、`createMemoryCurator()` | `run.ts`、`template.ts` |
+| `src/host/workflow/execute.ts`、`join.ts`、`script-exec.ts` | `executeDeterministicNode()`、`mergeJoinInputs()`、`createShellScriptExecutor()` | `run.ts` |
 | `src/host/workflow/mermaid.ts` | `toMermaid` | 命令、导出动作 |
-| `src/host/workflow/loaders/*.ts` | `loadDocument` | 命令、`run.ts` |
-| `src/host/workflow/run.ts` | `startRun()` | 命令、subworkflow 节点 |
+| `src/host/workflow/loaders.ts` | `loadWorkflowFile()`、`loadWorkflowDirectory()`、`loadPythonWorkflowFile()` | 命令、`run.ts` |
+| `src/host/workflow/run.ts` | `startWorkflowRun()` | 命令、subworkflow 节点 |
 | `src/host/commands/workflow.ts` | `parseCommand`、命令注册 | `index.ts` |
 | `src/client/index.ts` | 客户端插件对象（`inject`、`apply`） | 宿主 client 装载 |
 | `src/client/mount.ts` | `mount()`、`registerUi()` | `client/index.ts`、M1-4、M3-3 |
@@ -483,9 +483,9 @@ M0 骨架 ──┬─> M1 入口 ──┬─> M2 引擎 ──┬─> M3 前�
 | `test/domain.spec.ts` | kind 判别、错放字段 | 否 |
 | `test/expr.spec.ts` | 九种运算、非法表达式 | 否 |
 | `test/validate.spec.ts` | V1–V17 各负例 | 否 |
-| `test/compile.spec.ts` | 拓扑层、合成入边、端口收敛 | 否 |
-| `test/engine.spec.ts` | 调度、并行、预算、取消 | 否（桩节点） |
-| `test/nodes-*.spec.ts` | 七类节点行为 | 否（桩 provider） |
+| `test/ready.spec.ts` | 就绪集合、入边依赖、分支选择 | 否 |
+| `test/step.spec.ts`、`test/engine-policy.spec.ts` | tick 调度与预算、跳过传播、收敛判定、loop 轮次 | 否 |
+| `test/execute.spec.ts`、`test/join.spec.ts`、`test/template.spec.ts`、`test/node-input.spec.ts`、`test/envelope.spec.ts`、`test/retry.spec.ts`、`test/artifacts.spec.ts` | 无依赖 kind、join 合并、模板、输入同源、信封、重试、产出匹配 | 否 |
 | `test/journal.spec.ts` | 续跑、unknown、不落盘 | 否 |
 | `test/workflow-run.spec.ts` | 端到端进程内跑链 | 否（桩 provider） |
 | `test/mermaid.spec.ts` | 两种输出快照 | 否 |
@@ -589,7 +589,7 @@ workflow := run <id> [--input <k>=<v>]... [--self <nodeId>]
 2. 节点公共字段 `id` / `timeoutMs?` / `maxAttempts?` 写进 §6.2，`WorkflowNodeSchema` 据此 `extend` 同一份基础 schema；文档级 `defaults` 仍只做缺省兜底。
 3. `agents/mention.ts` 导出纯函数 `parseMentions`（§5.1 树内注明），使解析可脱离 UI 与 host 单测。
 4. 不生成 typert：本插件不使用 `@Remote`，前端数据通道是投影 `wire.view`（§5.1）；确有私有 RPC 时再单列任务补。
-5. 文件树按 §5.1 落定，补入构建链（`tools/*`、`vitest.config.mjs`、两份 tsconfig）、`test/`、`locale/`、`icon.svg`、`doc/impl-plan.md`，以及 `envelope.ts`、`journal.ts`、`run.ts`、`nodes/simple.ts`、`ArtifactList.tsx` 与客户端挂载五件（`src/client/index.ts`、`src/client/mount.ts`、`src/client/locales.ts`、`src/client/XlBuildIcon.tsx`、`src/css-modules.d.ts`）；后两组分别是「信封唯一出口 / journal 独立 / Run 启动与节点解耦 / 简单节点合并 / 产出列表拆出」与「客户端挂载、字典、图标有唯一落点」的落点。
+5. 文件树按 §5.1 落定，补入构建链（`tools/*`、`vitest.config.mjs`、两份 tsconfig）、`test/`、`locale/`、`icon.svg`、`doc/impl-plan.md`，以及 `envelope.ts`、`journal.ts`、`run.ts`、`execute.ts`、`ArtifactsPage.tsx` 与客户端挂载五件（`src/client/index.ts`、`src/client/mount.ts`、`src/client/locales.ts`、`src/client/XlBuildIcon.tsx`、`src/css-modules.d.ts`）；后两组分别是「信封唯一出口 / journal 独立 / Run 启动与节点解耦 / 简单节点合并 / 产出列表拆出」与「客户端挂载、字典、图标有唯一落点」的落点。
 6. 面板宿主从右侧栏 tab 改为左侧栏成对注册（§7.2 已同步改写）：`sidebar.panellist`（list）+ `main`（keyed）共用 `PANEL_ID`，root 作用域匹配跨会话的目录/Run 看板；session 作用域的 `sidebar.right.pane.tab` 看不到独立 session 里执行的 Run。文件预览仍走 `ui-sidebar-documentpreview` / `ui-sidebar-files`（§7.3 不变）。
 7. 契约修正：`SubagentStartRequest` 没有 `toolFilter` 字段（`packages/subagent/subagent/src/types.ts`；persona/工具裁剪在 harness 里已迁移到 preset 组合，配置里出现 `toolFilter` 会加载失败），AgentSpec 删除 `tools`/`skills` 字段，`readOnly` 改为只在 prompt 首块加只读声明，组合裁剪统一走 `agentPreset`（仅 `spawn` 支持）；`spec.provider` 是子激活后端、不进 `agentOptions`。§3 速查表、§5.2、§5.4.1、§5.4.3 已同步改写。
 8. `xl_agent_run` 交付改异步通知：对话内路径 `delivery: 'parent'`（工具立即返回 `childId`，结算经运行时完成通知回父会话，与 `tool-subagent` 一致），Run 引擎保持 `'caller'`；`runAgentNode` 以 `delivery` 参数区分，`Config.maxConcurrentAgentTools` 语义改为「未结算激活数」，`AgentSpec.timeoutMs` 由插件保留句柄到点 `dispose()` 执行。§5.3、§5.4、§5.4.1 已同步改写。

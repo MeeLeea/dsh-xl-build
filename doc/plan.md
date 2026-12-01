@@ -180,7 +180,7 @@ scratch-plugin/dsh-xl-build/
       panel/WorkflowPanel.tsx
       panel/RunBoard.tsx
       panel/NodeDetail.tsx
-      panel/ArtifactList.tsx  # 产出列表与文件打开
+      panel/ArtifactsPage.tsx # 产出列表与文件打开
       panel/ExportMermaid.tsx
       graph/layout.ts         # 分层布局（移植 dsh-node-flow 思路）
       graph/render.ts         # SVG 渲染 + 状态着色
