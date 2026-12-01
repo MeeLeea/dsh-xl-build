@@ -55,8 +55,8 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
           <ul className={css.catalogList}>
             {view.catalog.agents.map((agent) => (
               <li key={agent.id} className={css.catalogRow}>
-                <span className={css.catalogId}>{agent.id}</span>
-                <span className={css.catalogName}>{agent.name}</span>
+                <span className={css.catalogId} title={agent.id}>{agent.id}</span>
+                <span className={css.catalogName} title={agent.name}>{agent.name}</span>
                 <span className={css.catalogDesc}>{agent.description}</span>
               </li>
             ))}
