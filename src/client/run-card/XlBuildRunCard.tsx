@@ -5,22 +5,13 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { XlBuildRunCardData, XlBuildRunCardStatus } from './definition.ts'
-import type { XlBuildKey } from '../locales.ts'
+import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
 import css from './run-card.module.css'
 
 /** Complete keyed Chat renderer props for one durable xl-build run. */
 export type XlBuildRunCardProps =
   PropsRuntime<'conversation.chat.node', 'xl-build-run'>
   & PropsLocale<'xl-build'>
-
-const STATUS_KEYS = {
-  running: 'cardStatus.running',
-  completed: 'cardStatus.completed',
-  failed: 'cardStatus.failed',
-  skipped: 'cardStatus.skipped',
-  cancelled: 'cardStatus.cancelled',
-  interrupted: 'cardStatus.interrupted',
-} as const satisfies Record<XlBuildRunCardStatus, XlBuildKey>
 
 function dotState(status: XlBuildRunCardStatus): StateDotState {
   switch (status) {
@@ -67,7 +58,7 @@ export function XlBuildRunCard({ node, t }: XlBuildRunCardProps) {
   const [open, setOpen] = useState(data.status !== 'completed')
   const memory = memoryText(data, t)
   return (
-    <div className={css.root}>
+    <div className={css.root} title={data.name}>
       <DisclosureRow
         icon={null}
         title={t('runCardTitle', { name: data.name === '' ? '-' : data.name })}
@@ -77,13 +68,14 @@ export function XlBuildRunCard({ node, t }: XlBuildRunCardProps) {
         expandOnRowClick
         keepContentWhenOpen
         rowClassName={css.runHeader}
-        contentClassName={css.runSummary}
+        contentLayoutClassName={css.runSummary}
+        titleClassName={css.runTitle}
         collapsedContent={(
           <span className={css.statusTail}>
             <span className={css.separator} />
             {t('cardMemberCount', { count: data.members.length })}
             <StateDot state={dotState(data.status)} />
-            {t(STATUS_KEYS[data.status])}
+            {t(RUN_STATUS_KEYS[data.status])}
           </span>
         )}
       >
@@ -93,9 +85,9 @@ export function XlBuildRunCard({ node, t }: XlBuildRunCardProps) {
               <span className={css.memberDot}>
                 <StateDot state={dotState(member.status)} />
               </span>
-              <span className={css.memberLabel}>{member.label}</span>
+              <span className={css.memberLabel} title={member.label}>{member.label}</span>
               <span className={css.memberMeta}>{memberMeta(member, t)}</span>
-              <span className={css.memberStatus}>{t(STATUS_KEYS[member.status])}</span>
+              <span className={css.memberStatus}>{t(NODE_STATUS_KEYS[member.status])}</span>
             </div>
           ))}
           {memory !== undefined ? <div className={css.memoryLine}>{memory}</div> : null}
