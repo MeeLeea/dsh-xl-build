@@ -29,9 +29,11 @@ import { createXlBuildProjection } from './projection.ts'
 import { createRunArtifactStore } from './workflow/artifact-store.ts'
 import type { AgentAskQuestion } from './workflow/ask-protocol.ts'
 import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
-import type { WorkflowRunLimits, WorkflowRunRuntime, WorkflowRunServices } from './workflow/contracts.ts'
+import type { WorkflowRunHandle, WorkflowRunLimits, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
 import { runNoticeText } from './workflow/notice.ts'
+import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleOrphanedRun } from './workflow/recovery.ts'
+import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
 import { startWorkflowRun } from './workflow/run.ts'
 import { createShellScriptExecutor } from './workflow/script-exec.ts'
 
@@ -58,6 +60,16 @@ export const name = 'dsh-xl-build'
 
 /** Host services this plugin requires before it may load. */
 export const inject = ['tools', 'commands', 'sessions', 'sessionProjections', 'subagents', 'agentLoop', 'agents', 'llm', 'shell', 'agentPresets']
+
+/**
+ * Structural listener registration for the workspace's session-stop event,
+ * dispatched when a session is archived (deleted) with its work. The plugin
+ * does not depend on the workspace package, so the event name is typed here
+ * only for this subscription.
+ */
+type SessionStopEvents = {
+  on(event: 'workspace/session-stop', listener: (payload: { readonly sessionId: string }) => void): () => void
+}
 
 /** Inputs the workflow run runtime needs from the host wiring. */
 interface WorkflowRunRuntimeInputs {
@@ -96,6 +108,48 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     previewBudgetBytes: config.wirePreviewBytes,
   }
   const describe = (error: unknown): string => error instanceof Error ? error.message : String(error)
+  // Live-run registry: run ids to the handles that can abort them. The
+  // settle continuation removes each entry, so a settled run never blocks
+  // later orphan recovery, and a host restart starts the registry empty —
+  // recovery then owns whatever the previous process left behind.
+  const liveRuns = new Map<string, { readonly handle: WorkflowRunHandle, readonly runRootSessionId: string }>()
+  // Structural discovery of the optional host services the recovery pass
+  // needs; both are absent in unit tests and in hosts without persistence.
+  const sessionPersistence = ctx.get('sessionPersistence') as SessionPersistenceFace | undefined
+  const projectionCache = ctx.get('sessionProjectionCache') as ProjectionCacheFace | undefined
+  const isLive = (runId: string): boolean => liveRuns.has(runId)
+  const warn = (message: string): void => { ctx.logger.warn(message) }
+  /**
+   * Resolve a stop target: an exact live-run id, then an exact orphaned
+   * journal id, then a unique prefix across both. Live and orphaned ids
+   * overlap only while a restart's orphans await recovery, so an ambiguous
+   * prefix is reported rather than guessed.
+   */
+  const resolveStopTarget = async (runId: string): Promise<
+    | { readonly kind: 'live', readonly runId: string, readonly handle: WorkflowRunHandle }
+    | { readonly kind: 'orphan', readonly orphan: OrphanedRun }
+    | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
+    | { readonly kind: 'missing' }
+  > => {
+    const live = liveRuns.get(runId)
+    if (live !== undefined) return { kind: 'live', runId, handle: live.handle }
+    const orphans = await scanOrphanedRuns(runsDir, { isLive })
+    const exact = orphans.find((orphan) => orphan.runId === runId)
+    if (exact !== undefined) return { kind: 'orphan', orphan: exact }
+    const candidates = [...liveRuns.keys(), ...orphans.map((orphan) => orphan.runId)]
+      .filter((id) => id.startsWith(runId))
+    if (candidates.length > 1) return { kind: 'ambiguous', candidates }
+    if (candidates.length === 1) {
+      const id = candidates[0]
+      if (id !== undefined) {
+        const entry = liveRuns.get(id)
+        if (entry !== undefined) return { kind: 'live', runId: id, handle: entry.handle }
+        const orphan = orphans.find((candidate) => candidate.runId === id)
+        if (orphan !== undefined) return { kind: 'orphan', orphan }
+      }
+    }
+    return { kind: 'missing' }
+  }
   return {
     startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => {
       const runId = randomUUID()
@@ -325,6 +379,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         limits,
         services,
       })
+      liveRuns.set(runId, { handle, runRootSessionId: runRoot.session.id })
       // One contained continuation owns notice delivery, curation, and the
       // run-root teardown. `Agent.followup` is synchronous and can throw on a
       // disposed session, `handle.outcome` can reject, and `dispose` can fail:
@@ -358,6 +413,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         } catch (error) {
           ctx.logger.error(`xl-build run post-run continuation failed: ${describe(error)}`)
         } finally {
+          liveRuns.delete(runId)
           try {
             await runRootHandle.dispose()
           } catch (error) {
@@ -367,6 +423,36 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       }
       void settle()
       return { runId: handle.runId }
+    },
+    stopRun: async ({ runId }): Promise<WorkflowStopResult> => {
+      const target = await resolveStopTarget(runId)
+      if (target.kind === 'live') {
+        target.handle.abort(new Error('run stopped through /workflow stop'))
+        return { kind: 'aborted', runId: target.runId }
+      }
+      if (target.kind === 'orphan') {
+        const settled = await settleOrphanedRun(target.orphan, { isLive, sessions: sessionPersistence, projections: projectionCache, warn })
+        return settled === undefined ? { kind: 'missing' } : { kind: 'recovered', runId: settled }
+      }
+      if (target.kind === 'ambiguous') return { kind: 'ambiguous', candidates: target.candidates }
+      return { kind: 'missing' }
+    },
+    stopSessionRuns: (sessionId: string): readonly string[] => {
+      const aborted: string[] = []
+      for (const [runId, entry] of liveRuns) {
+        if (entry.runRootSessionId === sessionId) {
+          entry.handle.abort(new Error('run stopped because its run-root session was stopped'))
+          aborted.push(runId)
+        }
+      }
+      return aborted
+    },
+    recoverOrphanedRuns: async (): Promise<readonly string[]> => {
+      const settled = await settleAllOrphanedRuns(runsDir, { isLive, sessions: sessionPersistence, projections: projectionCache, warn })
+      if (settled.length > 0) {
+        ctx.logger.warn(`xl-build recovery: settled ${settled.length} orphaned run(s) as cancelled: ${settled.join(', ')}`)
+      }
+      return settled
     },
   }
 }
@@ -409,6 +495,22 @@ export function apply(ctx: Context, config: Config): void {
     ctx, config, registry, runner, workflowsDir, runsDir, memoryDir, curator, catalog,
     ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}),
   })
+  // A previous host process may have died mid-run: those journals carry a
+  // run-start but no run-end, and no engine exists to write one, so the
+  // panel and the run-root sessions would show them as running forever.
+  // Settle them durably as cancelled now; live runs of this process are
+  // re-checked at settle time and never touched.
+  void runtime.recoverOrphanedRuns().catch((error) => {
+    ctx.logger.warn(`xl-build orphan recovery failed: ${error instanceof Error ? error.message : String(error)}`)
+  })
+  // Deleting (archiving) a run's run-root session stops the run itself: the
+  // workspace dispatches 'workspace/session-stop' after writing the archive
+  // set, and every live run rooted in that session aborts here so it cannot
+  // outlive its own journal owner. The event is not part of this plugin's
+  // type scope, so the subscription is structural, like the registry lookup.
+  ctx.effect(() => (ctx as unknown as SessionStopEvents).on('workspace/session-stop', ({ sessionId }) => {
+    runtime.stopSessionRuns(sessionId)
+  }))
 
   // Specs minus the memory curator: every remaining definition is also
   // registered as a dsh agent preset, so the model can select the role

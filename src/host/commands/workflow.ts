@@ -15,17 +15,17 @@ import { resolveRunInputs } from '../workflow/execute.ts'
 import { loadWorkflowFile } from '../workflow/loaders.ts'
 import { toMermaid } from '../workflow/mermaid.ts'
 import { validateWorkflow } from '../workflow/validate.ts'
-import type { WorkflowRunRuntime } from '../workflow/contracts.ts'
+import type { WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
 
 /** Command name registered on `ctx.commands`. */
 export const WORKFLOW_COMMAND_NAME = 'workflow'
 
 /** Usage text returned for an unknown subcommand, a missing argument, or a bad flag. */
 export const WORKFLOW_USAGE = 'usage: /workflow run <id> ["<target>"] [--input k=v]... [--self <nodeId>] '
-  + '| /workflow list | /workflow validate <file> | /workflow export <id> --mermaid'
+  + '| /workflow list | /workflow validate <file> | /workflow export <id> --mermaid | /workflow stop <runId>'
 
 /** Grammar half of the advertised input hint; the saved ids are appended per registration. */
-const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid'
+const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId>'
 
 /** One parsed `/workflow` invocation. */
 export type WorkflowCommand =
@@ -40,6 +40,7 @@ export type WorkflowCommand =
   | { readonly kind: 'list' }
   | { readonly kind: 'validate', readonly file: string }
   | { readonly kind: 'export', readonly id: string, readonly format: 'mermaid' }
+  | { readonly kind: 'stop', readonly runId: string }
   | { readonly kind: 'usage', readonly text: string }
 
 /** Build the usage answer for one rejection reason. */
@@ -126,6 +127,15 @@ function parseRun(tokens: readonly string[]): WorkflowCommand {
   }
 }
 
+/** Parse the `stop` subcommand: exactly one run id (a unique prefix is fine). */
+function parseStop(tokens: readonly string[]): WorkflowCommand {
+  const [runId, ...extra] = tokens
+  if (runId === undefined || runId === '') return usage('stop requires a run id')
+  if (runId.startsWith('--')) return usage(`unknown option "${runId}" for stop`)
+  if (extra.length > 0) return usage('stop expects one run id only')
+  return { kind: 'stop', runId }
+}
+
 /** Parse the `export` subcommand. */
 function parseExport(tokens: readonly string[]): WorkflowCommand {
   const [id, format, ...extra] = tokens
@@ -153,6 +163,8 @@ export function parseCommand(rawInput: string): WorkflowCommand {
       return parseRun(rest)
     case 'export':
       return parseExport(rest)
+    case 'stop':
+      return parseStop(rest)
     case undefined:
       return usage('missing subcommand')
     default:
@@ -362,6 +374,33 @@ export async function runWorkflowCommand(
       }
       return { kind: 'success', text: toMermaid(document) }
     }
+    case 'stop': {
+      if (options.runtime === undefined) {
+        return {
+          kind: 'error',
+          text: `/${WORKFLOW_COMMAND_NAME} stop is not available yet; the workflow engine milestone implements it.`,
+        }
+      }
+      let result: WorkflowStopResult
+      try {
+        result = await options.runtime.stopRun({ runId: command.runId })
+      } catch (error) {
+        // The stop path is designed to answer rather than throw, but a
+        // recovery scan touching the filesystem can still fail; the handler
+        // answers, never throws.
+        return { kind: 'error', text: `stopping run "${command.runId}" failed: ${(error as Error).message}` }
+      }
+      switch (result.kind) {
+        case 'aborted':
+          return { kind: 'success', text: `stopped run ${result.runId}; it settles as cancelled` }
+        case 'recovered':
+          return { kind: 'success', text: `settled orphaned run ${result.runId} as cancelled` }
+        case 'ambiguous':
+          return { kind: 'error', text: `run id prefix is ambiguous: ${result.candidates.join(', ')}` }
+        case 'missing':
+          return { kind: 'error', text: `run "${command.runId}" is not live and no orphaned journal matches it` }
+      }
+    }
   }
 }
 
@@ -373,7 +412,7 @@ export async function runWorkflowCommand(
 export function createWorkflowCommand(options: WorkflowCommandOptions): CommandDefinition {
   return {
     name: WORKFLOW_COMMAND_NAME,
-    description: 'List, validate, run, or export saved xl-build workflows.',
+    description: 'List, validate, run, stop, or export saved xl-build workflows.',
     input: { hint: workflowInputHint(options) },
     handler: async (invocation) => runWorkflowCommand(invocation.rawInput, options, invocation.agent),
   }

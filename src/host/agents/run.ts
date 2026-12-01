@@ -63,6 +63,11 @@ export interface AgentExecution {
    * subagent seam's own settlement contract.
    */
   readonly result: Promise<SubagentResult>
+  /**
+   * Cancel the activation: its result settles as aborted even when the child
+   * itself is hung. Idempotent and safe after the result has settled.
+   */
+  readonly dispose: () => Promise<void>
 }
 
 /** The only entry point that starts an agent activation. */
@@ -176,7 +181,7 @@ export function createAgentRunner<P>(port: SubagentStartPort<P>, gate: Activatio
           live.delete(activation)
         },
       )
-      return { childId: activation.childId, result: activation.result }
+      return { childId: activation.childId, result: activation.result, dispose: () => activation.dispose() }
     },
     async disposeAll() {
       const pending = [...live]

@@ -167,13 +167,51 @@ export interface WorkflowRunRuntime {
     input: { readonly document: WorkflowDocument, readonly inputs: Record<string, string>, readonly selfNodeId?: string },
     initiator: Agent,
   ): Promise<{ readonly runId: string }>
+  /**
+   * Stop one run. A live run is aborted — its engine then settles the run
+   * through the normal record path (cancelled node-ends plus a cancelled
+   * run-end). A run whose journal has a run-start but no run-end and no live
+   * engine (the host restarted mid-run) is settled durably as cancelled by
+   * the recovery pass instead.
+   * @param input - the run id to stop; a unique prefix also resolves.
+   * @returns what the stop did, or ambiguity/missing diagnostics.
+   */
+  stopRun(input: { readonly runId: string }): Promise<WorkflowStopResult>
+  /**
+   * Abort every live run whose run-root session owns `sessionId`.
+   * @param sessionId - the run-root session being stopped or archived.
+   * @returns the run ids this call aborted.
+   */
+  stopSessionRuns(sessionId: string): readonly string[]
+  /**
+   * Settle every orphaned run in the runs directory as cancelled: journals
+   * with a run-start but no run-end and no live engine (the host restarted
+   * mid-run). Idempotent — journals that already carry a run-end are skipped,
+   * and live runs of this process are never touched.
+   * @returns the run ids settled by this call.
+   */
+  recoverOrphanedRuns(): Promise<readonly string[]>
 }
+
+/** What '/workflow stop' did to the addressed run. */
+export type WorkflowStopResult =
+  | { readonly kind: 'aborted', readonly runId: string }
+  | { readonly kind: 'recovered', readonly runId: string }
+  | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
+  | { readonly kind: 'missing' }
 
 /** A started run: its identity and the promise of its summary. */
 export interface WorkflowRunHandle {
   readonly runId: string
   /** Settles when the run ends; never rejects — every failure is folded in. */
   readonly outcome: Promise<RunSummary>
+  /**
+   * Stop the live run: aborts the engine's controller and cancels its
+   * in-flight agent activations, so settlement still flows through the
+   * normal record path (node-end and run-end records land as cancelled).
+   * Safe to call before or after the run settles.
+   */
+  readonly abort: (reason?: unknown) => void
 }
 
 /** The terminal outcome of one run. */

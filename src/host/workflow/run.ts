@@ -112,7 +112,7 @@ function recordFormat(format: WorkflowEdge['format']): EdgeFormat {
  */
 export function startWorkflowRun<P>(options: WorkflowRunOptions<P>): WorkflowRunHandle {
   const run = new WorkflowRun(options, 0)
-  return { runId: run.runId, outcome: run.start() }
+  return { runId: run.runId, outcome: run.start(), abort: (reason?: unknown) => run.abort(reason) }
 }
 
 class WorkflowRun<P> {
@@ -141,6 +141,19 @@ class WorkflowRun<P> {
       const forward = (): void => { this.controller.abort(options.signal?.reason) }
       options.signal.addEventListener('abort', forward, { once: true })
     }
+  }
+
+  /**
+   * Stop the live run from outside the engine.
+   *
+   * The controller abort unwinds every await through the cancellation paths:
+   * in-flight agent activations are disposed (their results settle as
+   * aborted), pending ask rounds reject, and the node-level catch turns both
+   * into cancelled node-end records; the run-level catch then records the
+   * cancelled run-end. Aborting after settlement is a no-op.
+   */
+  abort(reason?: unknown): void {
+    this.controller.abort(reason)
   }
 
   /**
@@ -669,6 +682,17 @@ class WorkflowRun<P> {
       signal: this.controller.signal,
       delivery: 'caller',
     })
+    // An aborted run must not wait out a hung child: the caller signal only
+    // covers activation startup, so a run that is stopped mid-flight
+    // proactively disposes the activation. Its result then settles as
+    // aborted even when the child itself never returns.
+    const onAbort = (): void => { void execution.dispose() }
+    this.controller.signal.addEventListener('abort', onAbort, { once: true })
+    if (this.controller.signal.aborted) {
+      // The run aborted while the activation was starting: an already-aborted
+      // signal never fires the listener above, so dispose directly.
+      onAbort()
+    }
     // Live previews: every node-delta record funnels through one queue, so
     // a slow poll record can never overtake the final preview, and the final
     // never lands before an earlier poll. Previews are best-effort — a
@@ -723,6 +747,7 @@ class WorkflowRun<P> {
       return output
     } finally {
       settled = true
+      this.controller.signal.removeEventListener('abort', onAbort)
       if (timer !== undefined) clearInterval(timer)
       // Fold this activation's child usage whether it completed, failed, or
       // aborted: tokens the child burned are part of the node's consumption.

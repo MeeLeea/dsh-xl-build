@@ -29,7 +29,7 @@ function stubRunner(result: SubagentResult, started: AgentRunInput<Agent>[] = []
   return {
     start: async (input) => {
       started.push(input)
-      return { childId: 'child-1', result: Promise.resolve(result) }
+      return { childId: 'child-1', result: Promise.resolve(result), dispose: async () => {} }
     },
     disposeAll: async () => {},
   }
@@ -267,6 +267,53 @@ describe('startWorkflowRun', () => {
     expect(notice).toContain('failed')
     expect(notice).toContain('research')
     expect(notice).not.toContain('Output:')
+  })
+
+  it('aborts a hung agent activation and settles the run as cancelled', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-abort'
+    let disposes = 0
+    // A child that never returns on its own: only dispose() settles it,
+    // exactly like a provider request that hangs forever.
+    const hung: AgentRunner<Agent> = {
+      start: async () => {
+        let settleResult: (result: SubagentResult) => void = () => {}
+        const result = new Promise<SubagentResult>((resolve) => { settleResult = resolve })
+        return {
+          childId: 'child-1',
+          result,
+          dispose: async () => {
+            disposes += 1
+            settleResult({ output: [], stopReason: 'aborted' })
+          },
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const { services, records } = testHarness(hung, runId, runsDir)
+    const handle = startWorkflowRun<Agent>({
+      document: CHAIN,
+      inputs: { topic: 'k8s' },
+      runId,
+      limits: LIMITS,
+      services,
+    })
+    // Let the run reach the agent node, then stop it mid-flight.
+    await new Promise<void>((resolve) => setTimeout(resolve, 50))
+    handle.abort(new Error('stop requested'))
+    const summary = await handle.outcome
+
+    expect(summary.outcome).toBe('cancelled')
+    expect(disposes).toBe(1)
+    const researchEnd = records.filter((record) => record.name === XL_EVENTS.nodeEnd)
+      .map((record) => record.payload as { nodeId: string, status: string })
+      .find((payload) => payload.nodeId === 'research')
+    expect(researchEnd?.status).toBe('cancelled')
+    expect(records.filter((record) => record.name === XL_EVENTS.runEnd)[0]?.payload)
+      .toMatchObject({ outcome: 'cancelled' })
+    const journalNames = readFileSync(join(runsDir, runId, 'journal.jsonl'), 'utf8').trim().split('\n')
+      .map((line) => (JSON.parse(line) as { name: string }).name)
+    expect(journalNames.at(-1)).toBe(XL_EVENTS.runEnd)
   })
 
   it('fails the run when required inputs are missing', async () => {
