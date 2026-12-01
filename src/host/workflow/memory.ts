@@ -15,7 +15,7 @@ import type { AgentRunner } from '../agents/run.ts'
 import type { AgentSpec } from '../agents/spec.ts'
 import type { MemoryUpdatedPayload } from '../events.ts'
 import { cutToBytes } from './bytes.ts'
-import type { RunSummary } from './run.ts'
+import type { RunSummary } from './contracts.ts'
 
 /** Options the composition root binds from `Config`. */
 export interface ReadMemoryOptions {

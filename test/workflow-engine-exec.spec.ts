@@ -14,16 +14,12 @@ import type { AgentRunner } from '../src/host/agents/run.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import type { WorkflowDocument } from '../src/host/workflow/domain.ts'
-import {
-  createRunArtifactStore,
-  startWorkflowRun,
-  type AgentAskAnswer,
-  type AgentAskQuestion,
-  type WorkflowRunLimits,
-  type WorkflowRunServices,
-} from '../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
+import type { AgentAskAnswer, AgentAskQuestion } from '../src/host/workflow/ask-protocol.ts'
+import type { WorkflowRunLimits, WorkflowRunServices } from '../src/host/workflow/contracts.ts'
+import type { NodeProgress } from '../src/host/workflow/preview.ts'
+import { startWorkflowRun } from '../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType, type NodeDeltaPayload, type NodeEndPayload, type NodeUsage } from '../src/host/events.ts'
-import type { NodeProgress } from '../src/host/workflow/run.ts'
 
 /** The completed result a stub child ends with. */
 function completedResult(text: string): SubagentResult {

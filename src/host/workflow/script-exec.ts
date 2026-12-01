@@ -4,8 +4,8 @@
  * other shell consumer — this module adds no side channel.
  */
 import type { ShellExecRequest, ShellExecutor, ShellRunResult } from '@deepseek-ai/dsh-shell'
-import { NodeExecutionError } from './run.ts'
-import type { ScriptExecutor, WorkflowRunServices } from './run.ts'
+import { NodeExecutionError } from './contracts.ts'
+import type { ScriptExecutor, WorkflowRunServices } from './contracts.ts'
 import type { WorkflowNode } from './domain.ts'
 
 /** Stdout capture budget for one script node run. */

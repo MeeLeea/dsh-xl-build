@@ -24,13 +24,9 @@ import { loadAgentDirectory, resolveBuiltInAgentsDir } from '../../src/host/agen
 import { AgentSpecSchema } from '../../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../../src/host/workflow/domain.ts'
 import { createMemoryCurator, readMemory, runDigestText } from '../../src/host/workflow/memory.ts'
-import {
-  createRunArtifactStore,
-  startWorkflowRun,
-  type WorkflowRecordSink,
-  type WorkflowRunLimits,
-  type WorkflowRunServices,
-} from '../../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../../src/host/workflow/artifact-store.ts'
+import type { WorkflowRecordSink, WorkflowRunLimits, WorkflowRunServices } from '../../src/host/workflow/contracts.ts'
+import { startWorkflowRun } from '../../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../../src/host/events.ts'
 
 const contexts: Context[] = []

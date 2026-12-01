@@ -13,7 +13,10 @@ import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
 import type { AgentRunInput, AgentRunner } from '../src/host/agents/run.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
-import { createRunArtifactStore, runNoticeText, startWorkflowRun, type WorkflowRunLimits, type WorkflowRunServices } from '../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
+import type { WorkflowRunLimits, WorkflowRunServices } from '../src/host/workflow/contracts.ts'
+import { runNoticeText } from '../src/host/workflow/notice.ts'
+import { startWorkflowRun } from '../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../src/host/events.ts'
 
 /** The completed result a stub child ends with. */

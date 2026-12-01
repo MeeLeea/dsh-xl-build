@@ -15,7 +15,9 @@ import type { AgentRunInput, AgentRunner } from '../src/host/agents/run.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import { readMemory, type ReadMemoryOptions } from '../src/host/workflow/memory.ts'
-import { createRunArtifactStore, startWorkflowRun, type WorkflowRunLimits, type WorkflowRunServices } from '../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
+import type { WorkflowRunLimits, WorkflowRunServices } from '../src/host/workflow/contracts.ts'
+import { startWorkflowRun } from '../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../src/host/events.ts'
 
 const LIMITS: WorkflowRunLimits = {

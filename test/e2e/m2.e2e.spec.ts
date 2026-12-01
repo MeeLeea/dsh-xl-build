@@ -21,13 +21,9 @@ import { createActivationGate } from '../../src/host/agents/gate.ts'
 import { createAgentRunner } from '../../src/host/agents/run.ts'
 import { AgentSpecSchema } from '../../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../../src/host/workflow/domain.ts'
-import {
-  createRunArtifactStore,
-  startWorkflowRun,
-  type WorkflowRecordSink,
-  type WorkflowRunLimits,
-  type WorkflowRunServices,
-} from '../../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../../src/host/workflow/artifact-store.ts'
+import type { WorkflowRecordSink, WorkflowRunLimits, WorkflowRunServices } from '../../src/host/workflow/contracts.ts'
+import { startWorkflowRun } from '../../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../../src/host/events.ts'
 
 const contexts: Context[] = []

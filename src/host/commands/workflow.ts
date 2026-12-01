@@ -15,7 +15,7 @@ import { resolveRunInputs } from '../workflow/execute.ts'
 import { loadWorkflowFile } from '../workflow/loaders.ts'
 import { toMermaid } from '../workflow/mermaid.ts'
 import { validateWorkflow } from '../workflow/validate.ts'
-import type { WorkflowRunRuntime } from '../workflow/run.ts'
+import type { WorkflowRunRuntime } from '../workflow/contracts.ts'
 
 /** Command name registered on `ctx.commands`. */
 export const WORKFLOW_COMMAND_NAME = 'workflow'
