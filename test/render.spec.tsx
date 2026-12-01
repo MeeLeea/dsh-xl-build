@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { layoutWorkflow } from '../src/client/graph/layout.ts'
-import { WorkflowGraph, type GraphEdgeState, type GraphNodeStatus } from '../src/client/graph/render.tsx'
+import { WorkflowGraph, middleEllipsis, type GraphEdgeState, type GraphNodeStatus } from '../src/client/graph/render.tsx'
 
 afterEach(cleanup)
 
@@ -50,7 +50,7 @@ it('paints the status on the node group and keeps the base paint off the kind sh
   const groupClass = group.getAttribute('class') ?? ''
   expect(groupClass).toContain('nodeGroup')
   expect(groupClass).toContain('nodeStatusRunning')
-  expect(group.firstElementChild?.getAttribute('class')).toBeNull()
+  expect(group.querySelector('rect')?.getAttribute('class')).toBeNull()
 })
 
 it('labels edges with format, byte size, and the localized truncation mark', () => {
@@ -152,6 +152,58 @@ it('marks a selected clickable node pressed', () => {
     <WorkflowGraph layout={CHAIN} ariaLabel="board" selectedNodeId="research" onSelectNode={() => {}} />,
   )
   expect(mustQuery(container, '[data-node-id="research"]').getAttribute('aria-pressed')).toBe('true')
+})
+
+it('middle-ellipsises ids past the label budget and passes short ids through', () => {
+  expect(middleEllipsis('research', 25)).toBe('research')
+  expect(middleEllipsis('abc', 1)).toBe('\u2026')
+  const shortened = middleEllipsis('abcdefghij'.repeat(4), 25)
+  expect(shortened).toHaveLength(25)
+  expect(shortened).toContain('\u2026')
+  expect(shortened.startsWith('a')).toBe(true)
+  expect(shortened.endsWith('j')).toBe(true)
+})
+
+it('clips a long node label, exposes the full id as a title, and ellipsises it', () => {
+  const longId = 'node-' + 'x'.repeat(80)
+  const box = layoutWorkflow([{ id: longId, kind: 'agent' }], [])
+  const markup = renderToStaticMarkup(<WorkflowGraph layout={box} ariaLabel="board" />)
+  expect(markup).toContain('<title>' + longId + '</title>')
+  expect(markup).toContain('clip-path="url(#xl-node-clip-0)"')
+  expect(markup).toContain('\u2026')
+})
+
+it('staggers labels of edges sharing a midpoint', () => {
+  const box = layoutWorkflow(
+    [
+      { id: 'start', kind: 'input' },
+      { id: 'a', kind: 'agent' },
+      { id: 'b', kind: 'agent' },
+    ],
+    [
+      { id: 'ea', from: 'start', to: 'a', kind: 'flow' },
+      { id: 'eb', from: 'start', to: 'b', kind: 'flow' },
+    ],
+  )
+  const edges: Record<string, GraphEdgeState> = {
+    ea: { status: 'transferred', format: 'text' },
+    eb: { status: 'transferred', format: 'text' },
+  }
+  const { container } = render(<WorkflowGraph layout={box} ariaLabel="board" edgeStates={edges} />)
+  const labels = [...container.querySelectorAll('[data-edge-id] text')]
+  expect(labels).toHaveLength(2)
+  expect(new Set(labels.map((element) => element.getAttribute('y'))).size).toBe(2)
+})
+
+it('adds an inset selection ring alongside the selected class', () => {
+  const { container } = render(
+    <WorkflowGraph layout={CHAIN} ariaLabel="board" selectedNodeId="research" nodeStatuses={{ research: 'failed' }} />,
+  )
+  const group = mustQuery(container, '[data-node-id="research"]')
+  const ring = [...group.querySelectorAll('rect')]
+    .find((rect) => (rect.getAttribute('class') ?? '').includes('nodeSelectionRing'))
+  expect(ring).toBeDefined()
+  expect(group.getAttribute('class') ?? '').toContain('nodeSelected')
 })
 
 it('names the topology through the localized label and drops the inline name', () => {

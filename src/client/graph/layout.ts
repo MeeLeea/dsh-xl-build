@@ -9,7 +9,7 @@
  */
 
 /** Geometry constants: one place to keep the board readable. */
-const NODE_WIDTH = 208
+export const NODE_WIDTH = 208
 const NODE_HEIGHT = 56
 const GAP_X = 96
 const GAP_Y = 28

@@ -42,7 +42,11 @@
 .edgeLabel {
   fill: var(--dsw-alias-label-secondary);
   font-family: var(--ds-font-family-code);
-  font-size: 13px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  /* Halo painted under the glyphs so overlapping edge labels stay readable. */
+  paint-order: stroke;
+  stroke: var(--dsw-alias-bg-layer-1);
+  stroke-width: 3px;
 }
 
 /* Base paint of one node; the group owns it so the status stroke cascades to
@@ -60,16 +64,21 @@
   stroke: var(--dsw-alias-border-l2);
 }
 
+/* Every status carries a stroke pattern as well as a hue, so the state is
+   legible without color: running dashed, completed solid, failed short-dashed,
+   skipped and cancelled dotted at different pitches. */
 .nodeStatusRunning {
   stroke: var(--dsw-alias-brand-primary);
   stroke-width: 2;
+  stroke-dasharray: 6 3;
 }
 
 .nodeStatusCompleted {
   stroke: var(--dsw-alias-state-success-primary);
-  /* Twice the idle frame, but light enough that the green reads as a finish
-     mark rather than a highlight. */
+  /* Twice the idle frame and solid, light enough that the green reads as a
+     finish mark rather than a highlight. */
   stroke-width: 2;
+  stroke-dasharray: none;
 }
 
 /* A finished node reads as done at a glance: green stroke, green label. */
@@ -79,21 +88,35 @@
 
 .nodeStatusFailed {
   stroke: var(--dsw-alias-state-error-primary);
-  stroke-width: 1.5;
+  stroke-width: 2.5;
+  stroke-dasharray: 2 2;
 }
 
 .nodeStatusSkipped {
   stroke: var(--dsw-alias-border-l3);
-  stroke-dasharray: 3 3;
+  stroke-width: 1.5;
+  stroke-dasharray: 1 3;
 }
 
 .nodeStatusCancelled {
   stroke: var(--dsw-alias-label-dimmed);
+  stroke-width: 1.5;
   stroke-dasharray: 2 4;
 }
 
+/* Selection adds the inset ring below as its main channel; the width bump is
+   secondary, so selection is never confused with a status stroke. */
 .nodeSelected {
-  stroke-width: 3.5;
+  stroke-width: 2.5;
+}
+
+.nodeSelectionRing {
+  fill: none;
+  stroke: var(--dsw-alias-brand-primary);
+  stroke-width: 1.5;
+  /* Overrides the status dash inherited from the group. */
+  stroke-dasharray: none;
+  pointer-events: none;
 }
 
 .nodeGroup:focus-visible {
@@ -107,7 +130,8 @@
 
 .nodeLabel {
   fill: var(--dsw-alias-label-primary);
-  font-size: 16px;
+  /* Node labels track the host content-font axis, two points above body. */
+  font-size: calc(var(--dsh-content-font-size, 14px) + 2px);
   /* Glyphs never take the group's status stroke: SVG stroke inheritance would
      otherwise paint an outline around every letter and smear the label. */
   stroke: none;
