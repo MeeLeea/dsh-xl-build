@@ -22,7 +22,7 @@ type Dict = Record<string, string>
 /** The projection value the fixture session publishes under `xlBuild`. */
 const CATALOG = {
   catalog: {
-    agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.' }],
+    agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.', prompt: '## Role\nYou review diffs.' }],
     workflows: [],
   },
   runs: [],

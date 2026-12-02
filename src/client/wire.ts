@@ -117,7 +117,13 @@ const CatalogWorkflowViewSchema = z.object({
 })
 
 const CatalogSchema = z.object({
-  agents: z.array(z.object({ id: z.string(), name: z.string(), description: z.string() })),
+  agents: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string(),
+    /** Full system prompt shown on the catalog page; absent on pre-upgrade records. */
+    prompt: z.string().optional(),
+  })),
   workflows: z.array(CatalogWorkflowViewSchema),
 })
 

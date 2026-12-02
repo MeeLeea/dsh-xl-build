@@ -433,7 +433,7 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* Catalog lists: agents as compact grid rows, workflows as cards. */
+/* Catalog: the agent browser (rail of nav cards + prompt code panel) and the workflow card list. */
 .catalogList {
   display: flex;
   flex-direction: column;
@@ -443,33 +443,161 @@
   list-style: none;
 }
 
-.catalogRow {
-  display: grid;
-  grid-template-columns: minmax(0, 110px) minmax(0, 110px) minmax(0, 1fr);
+/* Subagent browser: fixed rail of navigation cards plus a bordered prompt window. */
+.agentBrowser {
+  --xl-agent-window: 384px;
+  display: flex;
   gap: 8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
+  align-items: stretch;
+  min-width: 0;
 }
 
-.catalogId {
+.agentRail {
+  flex: 0 0 216px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: var(--xl-agent-window);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.agentCard {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px 7px;
+  text-align: left;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm, 8px);
+  cursor: pointer;
+  transition: transform 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.agentCard:hover {
+  border-color: var(--dsw-alias-border-l3);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.12);
+  transform: translateY(-1px);
+}
+
+.agentCard:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.agentCardActive,
+.agentCardActive:hover {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-bg-layer-2));
+  border-color: var(--dsw-alias-state-business-primary);
+  box-shadow: inset 2px 0 0 var(--dsw-alias-state-business-primary);
+  transform: none;
+}
+
+.agentCardIcon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.agentCardActive .agentCardIcon {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.agentCardName {
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 510;
+  overflow-wrap: break-word;
+}
+
+.agentCardDesc {
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Prompt panel: a bordered code window with a title bar and a monospace body. */
+.agentDetail {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--xl-agent-window);
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm, 8px);
+}
+
+.agentDetailHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.agentDetailTitle {
   overflow: hidden;
   font-family: var(--ds-font-family-code);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.catalogName {
-  overflow: hidden;
-  color: var(--dsw-alias-label-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.catalogDesc {
-  overflow: hidden;
+.agentDetailMeta {
+  flex: none;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.agentPromptBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  font-family: var(--ds-font-family-code);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.55;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.agentPromptBody div {
+  min-height: 1.55em;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.agentPromptHeadingLine {
+  font-weight: 510;
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.agentPromptDirective {
+  color: var(--dsw-alias-label-primary);
+}
+
+.agentPromptText {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.agentPromptEmpty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
 }
 
 .catalogCard {

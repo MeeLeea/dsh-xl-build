@@ -79,6 +79,9 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined)
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | undefined>(undefined)
+  // The agent prompt selection is a navigation preference, not run state, so
+  // it survives tab switches like the workflow selection.
+  const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(undefined)
   // The graph window height is a layout preference, not run state, so it
   // survives run and node switches and is shared with the catalog preview.
   const [graphHeight, setGraphHeight] = useState(GRAPH_WINDOW_DEFAULT_HEIGHT)
@@ -178,6 +181,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                 <CatalogPage
                   view={view}
                   t={t}
+                  selectedAgentId={selectedAgentId}
+                  onSelectAgent={setSelectedAgentId}
                   selectedWorkflowId={selectedWorkflowId}
                   onSelectWorkflow={setSelectedWorkflowId}
                   graphHeight={graphHeight}

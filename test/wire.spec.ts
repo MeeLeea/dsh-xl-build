@@ -14,7 +14,7 @@ const validRun = {
 }
 
 const catalog = {
-  agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.' }],
+  agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.', prompt: '## Role\nYou review.' }],
   workflows: [{ id: 'chain', name: 'Chain', mermaid: 'graph TD' }],
 }
 
@@ -25,6 +25,16 @@ describe('parseXlBuildView', () => {
       runs: [validRun, { runId: 42 }, { ...validRun, runId: 'run-2' }],
     })
     expect(view?.runs.map((run) => run.runId)).toEqual(['run-1', 'run-2'])
+  })
+
+  it('keeps the agent prompt and tolerates its absence for legacy records', () => {
+    const view = parseXlBuildView({ catalog, runs: [validRun] })
+    expect(view?.catalog.agents[0]?.prompt).toBe('## Role\nYou review.')
+    const legacy = parseXlBuildView({
+      catalog: { agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.' }], workflows: [] },
+      runs: [validRun],
+    })
+    expect(legacy?.catalog.agents[0]?.prompt).toBeUndefined()
   })
 
   it('keeps a tagged run session id and omits it for legacy runs', () => {

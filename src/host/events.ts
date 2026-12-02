@@ -74,11 +74,17 @@ export const MentionSegmentSchema = z.object({
 })
 export type MentionSegment = z.infer<typeof MentionSegmentSchema>
 
-/** Agent entry exposed to clients; never carries the agent prompt. */
+/**
+ * Agent entry exposed to clients. `prompt` ships the full system prompt so
+ * the catalog page can display the definition verbatim; it stays optional
+ * because records persisted before the field existed must keep parsing.
+ */
 export const CatalogAgentSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
+  /** Full system prompt; absent on records persisted before it existed. */
+  prompt: z.string().optional(),
 })
 export type CatalogAgent = z.infer<typeof CatalogAgentSchema>
 

@@ -4,8 +4,10 @@
  * The client `@` source and the run board both read candidates from the
  * `xlBuild` projection, and a projection can only fold logged events — so the
  * host writes one `catalog` record per Session whenever the catalog differs
- * from what that Session already carries. Agents appear with id, name, and
- * description only; prompts never leave the host. Workflows carry the
+ * from what that Session already carries. Agents appear with id, name,
+ * description, and the full prompt so the catalog page can display the
+ * definition; the `@` source reads only id, name, and description. Workflows
+ * carry the
  * deterministic Mermaid projection of the current document so the client can
  * export it without regenerating anything.
  */
@@ -55,7 +57,12 @@ export function buildCatalog(
   return {
     version: 1,
     agents: registry.listAgents().flatMap((entry) => entry.status === 'valid'
-      ? [{ id: entry.spec.id, name: entry.spec.name, description: entry.spec.description }]
+      ? [{
+        id: entry.spec.id,
+        name: entry.spec.name,
+        description: entry.spec.description,
+        prompt: entry.spec.prompt,
+      }]
       : []),
     workflows,
   }
@@ -81,7 +88,7 @@ export function catalogFingerprint(catalog: CatalogPayload): string {
  */
 export function catalogSourceFingerprint(deps: CatalogSourceDeps): string {
   const agents = deps.registry.listAgents().map((entry) => entry.status === 'valid'
-    ? [entry.status, entry.file, entry.spec.id, entry.spec.name, entry.spec.description]
+    ? [entry.status, entry.file, entry.spec.id, entry.spec.name, entry.spec.description, entry.spec.prompt]
     : [entry.status, entry.file, entry.error])
   const workflows = workflowDirectorySignature(deps.workflowsDir)
   return JSON.stringify({ agents, workflows })

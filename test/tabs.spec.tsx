@@ -14,10 +14,15 @@ const t = (key: XlBuildKey, params?: Record<string, string | number>): string =>
 
 const MERMAID = 'flowchart TD\n  start(["input"])\n'
 
-/** Catalog fixture: one agent, one two-node workflow with a flow edge. */
+/** Catalog fixture: one agent with a full prompt, one two-node workflow with a flow edge. */
 function catalogFixture(): XlBuildView['catalog'] {
   return {
-    agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.' }],
+    agents: [{
+      id: 'reviewer',
+      name: 'Reviewer',
+      description: 'Reviews a diff.',
+      prompt: '## Role\nYou review diffs.\n- Inspect every hunk.',
+    }],
     workflows: [{
       id: 'release',
       name: 'Release',
@@ -118,6 +123,11 @@ describe('WorkflowPanel tab strip', () => {
     render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     expect(screen.getByRole('tab', { name: zh.tabCatalog }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByText('Reviewer')).toBeTruthy()
+    // The prompt panel opens on the first agent with its full prompt.
+    expect(screen.getByText('系统提示词 · reviewer')).toBeTruthy()
+    expect(screen.getByText('## Role')).toBeTruthy()
+    expect(screen.getByText('- Inspect every hunk.')).toBeTruthy()
+    expect(screen.getByText(t('agentPromptMeta', { count: 3 }))).toBeTruthy()
     expect(screen.getByText(zh.catalogStructureHeading)).toBeTruthy()
     expect(document.querySelector('svg')).toBeTruthy()
     expect(screen.queryByText(zh.emptyNoRuns)).toBeNull()

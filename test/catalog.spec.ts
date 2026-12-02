@@ -45,11 +45,13 @@ const RELEASE_YAML = [
 ].join('\n')
 
 describe('buildCatalog', () => {
-  it('lists valid agents without their prompts', () => {
+  it('lists valid agents with their full prompts', () => {
     const broken: AgentRegistryEntry = { status: 'invalid', file: 'bad.yml', error: 'bad.yml: broken' }
     const catalog = buildCatalog(registryOf([VALID, broken]), workflowsDir())
-    expect(catalog.agents).toEqual([{ id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.' }])
-    expect(JSON.stringify(catalog)).not.toContain('SECRET PROMPT')
+    expect(catalog.agents).toEqual([
+      { id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.', prompt: 'SECRET PROMPT' },
+    ])
+    expect(JSON.stringify(catalog)).toContain('SECRET PROMPT')
   })
 
   it('includes saved workflows with their optional description', () => {
@@ -149,6 +151,14 @@ describe('buildCatalog', () => {
       spec: { ...VALID.spec, name: 'Senior Reviewer' },
     }
     expect(catalogFingerprint(buildCatalog(registryOf([renamed]), dir)))
+      .not.toBe(catalogFingerprint(first))
+
+    const reprompted: AgentRegistryEntry = {
+      status: 'valid',
+      file: 'reviewer.yml',
+      spec: { ...VALID.spec, prompt: 'SECRET PROMPT v2' },
+    }
+    expect(catalogFingerprint(buildCatalog(registryOf([reprompted]), dir)))
       .not.toBe(catalogFingerprint(first))
   })
 })

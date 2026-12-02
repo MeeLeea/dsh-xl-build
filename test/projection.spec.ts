@@ -249,12 +249,12 @@ describe('xlBuild projection fold', () => {
       seq: 1,
       data: {
         version: 1,
-        agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.' }],
+        agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.', prompt: '## Role\nYou review.' }],
         workflows: [{ id: 'release', name: 'Release', mermaid: 'flowchart TD\n  %% note: x\n' }],
       },
     }])
     expect(buildXlBuildView(state, OPTIONS).catalog).toEqual({
-      agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.' }],
+      agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.', prompt: '## Role\nYou review.' }],
       workflows: [{
         id: 'release',
         name: 'Release',

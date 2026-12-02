@@ -45,3 +45,4 @@ lib/
 .session-*.journal.jsonl
 %SystemDrive%/
 _analysis/
+session-current.jsonl
