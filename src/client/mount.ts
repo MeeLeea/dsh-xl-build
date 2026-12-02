@@ -183,8 +183,9 @@ function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace 
   }
 
   /**
-   * Merge the contributing views: the newest catalog plus every run keyed by
-   * runId, dropping runs whose run-root owner session is archived — deletion
+   * Merge the contributing views: the newest non-empty catalog plus every
+   * run keyed by runId, dropping runs whose run-root owner session is
+   * archived — deletion
    * is archiving, and the archived set covers owner and mirror copies alike
    * through the shared run-owner map.
    * @param views - parsed per-session views in recency order.
@@ -216,11 +217,17 @@ function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace 
         runs.push(run)
       }
     }
-    const newest = views[0]
-    if (newest === undefined) return { view: undefined }
+    // The catalog follows the newest view that actually carries one: the
+    // GUI retains reusable blank sessions that always sit at the top of the
+    // recency order, and every session seeds an empty xlBuild view at
+    // creation — a blank winner must not blank out the real catalog.
+    const withCatalog = views.find((view) =>
+      view.catalog.agents.length + view.catalog.workflows.length > 0)
+    const catalogSource = withCatalog ?? views[0]
+    if (catalogSource === undefined) return { view: undefined }
     mergeInputs = views
     mergeArchived = archived
-    mergeWire = { view: { catalog: newest.catalog, runs }, runOwners: owners }
+    mergeWire = { view: { catalog: catalogSource.catalog, runs }, runOwners: owners }
     return mergeWire
   }
 

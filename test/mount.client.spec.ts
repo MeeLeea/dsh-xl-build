@@ -413,9 +413,10 @@ it('retains a completed run whose cached projection values arrive with the list,
     const merged = face.wire.getSnapshot()
     expect(merged.view).toBeDefined()
     expect(merged.view?.runs.map((run) => run.runId)).toEqual(['run-done'])
-    // The merged catalog is the newest contributing view (the run session,
-    // updatedAt 2 over 1) — pre-existing merge semantics, unchanged by this fix.
-    expect(merged.view?.catalog).toEqual(CACHED_RUN.catalog)
+    // The catalog follows the newest view that carries one: the blank run
+    // session (updatedAt 2) has an empty seeded catalog and must not blank
+    // out the retained session's catalog the way the newest-view rule did.
+    expect(merged.view?.catalog).toEqual(CATALOG.catalog)
     // The run session is the run's only carrier, so it owns the run in the
     // wire (legacy attribution for records without a session tag).
     expect([...(merged.runOwners ?? [])]).toEqual([['run-done', 'session-run']])
