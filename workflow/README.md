@@ -312,12 +312,12 @@ schema 接受、但引擎当前不消费或直接失败的字段/路径，写工
 
 本目录随附示例工作流 `xl-build-pipeline`：`input(goal)` → `manager` 出执行计划 → `worker` 与 `scripting-engineer` 并行实现 → `join` 汇总 → `reviewer` 只读复核 → `output`。`xl-build-pipeline.yml` 与 `xl-build-pipeline.json` 内容逐字段一致，`xl-build-pipeline.py` 是 Python DSL 源码（目录扫描不识别 `.py`，须先编译）。四个 `agent` 引用（`manager` / `worker` / `reviewer` / `scripting-engineer`）都是包内置定义，无需额外配置。
 
-本目录还随附内置工作流 `cmodel-chip-pipeline`：`input(requirement)` → `cmodel-designer` 设计（实现细节经引擎 ask 回路向发起会话的用户提问，答复编回节点重跑并落入 facts；无 ask 通道或多轮未获答复时回退 report-ask 报告）→ `scaffold` 脚本节点把 `resourcesRoot/demo/` 脚手架拷贝为工作目录下的工程目录（芯粒名目录，chiplet 为空时 `demo/`），并清理 `inc/*`、删除 `build/` → `cmodel-implementer → cmodel-builder` 修正循环（构建未通过回带反馈重跑，3 轮）→ `cmodel-reviewer` QA 终局核验（未通过走报告输出）→ `input.pack=yes` 时 `cmodel-packer` 打包 → 输出（含仿真 stdout）。产出目录约定：报告类文件（设计文档、构建/运行报告、评审结论、打包清单）一律写 `<工作目录>/doc/`；工程文件写 `<工作目录>/<芯粒名>/`。五个 `agent` 引用均为包内置定义；`resourcesRoot` 指向含 `templates/` 与 `demo/` 的 Skill-sc_model 目录绝对路径（必填）；`cmodel-orchestrator` 不入图，派发由本图拓扑承担。唯一输入是 `requirement`；`chiplet`、`need_driver`、`pack` 等实现细节由 designer 在无法推断时经 `ask.questions` 向发起会话提问，用户答复后落入 facts，不存在绕过 ask 的命令输入。`scaffold` 的脚本是 PowerShell（win32 的 `ctx.shell` 即 `pwsh -Command`）；脚本节点命令原文不做模板渲染，resourcesRoot 与芯粒名经入边模板走 `stdin: edges` 传入。
+本目录还随附内置工作流 `cmodel-chip-pipeline`：`input(requirement)` → `cmodel-designer` 设计（实现细节经引擎 ask 回路向发起会话的用户提问，答复编回节点重跑并落入 facts；无 ask 通道或多轮未获答复时不单独中止，后续节点按现有 facts 继续，可能失败或产出不完整工程）→ `scaffold` 脚本节点把 `resourcesRoot/demo/` 脚手架拷贝为工作目录下的工程目录（芯粒名目录，chiplet 为空时 `demo/`），并清理 `inc/*`、删除 `build/` → `cmodel-implementer → cmodel-builder` 修正循环（构建未通过回带反馈重跑，3 轮）→ `cmodel-reviewer` QA 终局核验（未通过走报告输出）→ `input.pack=yes` 时 `cmodel-packer` 打包 → 输出（含仿真 stdout）。产出目录约定：报告类文件（设计文档、构建/运行报告、评审结论、打包清单）一律写 `<工作目录>/doc/`；工程文件写 `<工作目录>/<芯粒名>/`。五个 `agent` 引用均为包内置定义；`resourcesRoot` 指向含 `templates/` 与 `demo/` 的 Skill-sc_model 目录绝对路径（必填）；`cmodel-orchestrator` 不入图，派发由本图拓扑承担。唯一输入是 `requirement`；`chiplet`、`need_driver`、`pack` 等实现细节由 designer 在无法推断时经 `ask.questions` 向发起会话提问，用户答复后落入 facts，不存在绕过 ask 的命令输入。`scaffold` 的脚本是 PowerShell（win32 的 `ctx.shell` 即 `pwsh -Command`）；脚本节点命令原文不做模板渲染，resourcesRoot 与芯粒名经入边模板走 `stdin: edges` 传入。
 
 | 命令 | 作用 |
 | --- | --- |
-| `/workflow validate <插件目录>/workflow/cmodel-chip-pipeline.yml` | 校验该文档；通过回答 `Valid: cmodel-chip-pipeline (15 nodes, 17 edges)` |
-| `/workflow run cmodel-chip-pipeline "<芯粒与需求>"` | 运行流水线；唯一必填输入是 `requirement`（位置参数即它）。resourcesRoot、chiplet、need_driver、pack 等实现细节都由 designer 在无法推断时经 ask.questions 向发起会话提问，用户作答后引擎把答复编回该节点重跑；无 ask 通道或多轮未获答复时回退 report-ask 停止。 |
+| `/workflow validate <插件目录>/workflow/cmodel-chip-pipeline.yml` | 校验该文档；通过回答 `Valid: cmodel-chip-pipeline (13 nodes, 15 edges)` |
+| `/workflow run cmodel-chip-pipeline "<芯粒与需求>"` | 运行流水线；唯一必填输入是 `requirement`（位置参数即它）。resourcesRoot、chiplet、need_driver、pack 等实现细节都由 designer 在无法推断时经 ask.questions 向发起会话提问，用户作答后引擎把答复编回该节点重跑；无 ask 通道或多轮未获答复时不再单独中止，后续节点按现有 facts 继续。 |
 | `/workflow export cmodel-chip-pipeline --mermaid` | 输出该工作流的 mermaid 拓扑 |
 
 运行前提：无需配置——本目录作为内置工作流目录随包加载，`run` / `list` / `export` 在用户目录之外自动回落到这里（用户目录同 id 的文档覆盖内置版本，见「目录与文件约定」）。`validate` 按文件路径校验，路径相对 `dsh` 进程工作目录解析，示例路径按实际安装位置调整前缀。

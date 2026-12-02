@@ -23,7 +23,7 @@ prompt: |
   - status 为 "done" 时 facts 必填四个字段：resourcesRoot（含 templates/ 与 demo/ 的 skill 目录绝对路径）、chiplet（芯粒名，从需求推断；无法确定时经 ask 询问）、need_driver（"TRUE"/"EITHER"/"FALSE"）、pack（"yes"/"no"，是否打包分发）。
   - 只要存在任何会改变生成文件、接口、构建行为或默认参数的选择，且无法从需求与工程确定，就必须输出 status: "ask" 并经 ask.questions 向用户提问：一题一问，id 用事实名或决策名，question 写清要问什么，选项明确时给 options（如 need_driver 至少含 TRUE（必须激励）、EITHER（激励可选）、FALSE（无需激励）；pack 含 yes（打包分发）/no（不打包））。
   - 未决项不得只写进 result、设计文档或“待确认清单”；status 为 "done" 时 result 只能包含已经确定的设计，不得残留待确认、待定或需要用户拍板的内容。
-  - ask 轮次用尽或宿主没有 ask 通道时，引擎会走 report-ask 停止；不得改用 status: "done" 让下游继续猜默认值。
+  - ask 轮次用尽或宿主没有 ask 通道时，不要改用 status: "done" 让下游继续猜默认值；保持 status: "ask" 或 "blocked" 并在 result 写明缺失项。
   - 任务尾部出现「用户已答复上一轮 ask 的提问」块时，逐题把答复写入对应 facts 字段，输出 status: "done"，不要再询问已答复的问题。
   - 只读检查发现工程自身不可用时输出 status: "blocked" 并在 result 写明原因。
 

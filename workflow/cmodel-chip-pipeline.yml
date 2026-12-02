@@ -7,8 +7,8 @@ description: >-
   评审、打包）一律写入 <工作目录>/doc/；工程文件写入 <工作目录>/<芯粒名>/（chiplet 为空时为 demo/）。
   唯一必填输入是 requirement：resourcesRoot、need_driver、pack 及任何影响实现的未决项必须由 designer 经 ask.questions 向用户提问，
   用户在发起会话作答后引擎把答复编回该节点重跑并落入 facts；designer 只有在无未决项时才输出 status: "done"，
-  下游节点一律引用 nodes.designer.facts.*。宿主无 ask 通道或 ask 轮次用尽时回退 report-ask 停止，
-  不得把未决项写入 result 后继续。cmodel-orchestrator 不入图：派发与审阅汇总由本图的拓扑承担。
+  下游节点一律引用 nodes.designer.facts.*。宿主无 ask 通道或 ask 轮次用尽时不再单独中止，后续节点按现有
+  facts 继续，可能失败或产出不完整的工程目录，需人工核对。cmodel-orchestrator 不入图：派发与审阅汇总由本图的拓扑承担。
 entry: start
 nodes:
   - id: start
@@ -28,20 +28,13 @@ nodes:
       任务尾部出现「用户已答复上一轮 ask 的提问」块时逐题采用答复填入 facts 并输出 status: "done"，不要重复提问。
     context: { from: memory }
 
-  - id: ask-router
-    kind: router
-    branches:
-      - when: '{"or": [{"==": [{"var": "nodes.designer.status"}, "ask"]}, {"==": [{"var": "nodes.designer.status"}, "blocked"]}]}'
-        to: report-ask
-    else: scaffold
-
   - id: scaffold
     kind: script
     runtime: shell
     stdin: edges
     script: |
       # 拷贝+清理+重命名：resourcesRoot/demo → 工作目录/<chiplet>（chiplet 为空时 demo）；
-      # 两行 stdin 由 ask-router 入边模板渲染：第 1 行 resourcesRoot，第 2 行芯粒名。
+      # 两行 stdin 由 designer→scaffold 入边模板渲染：第 1 行 resourcesRoot，第 2 行芯粒名。
       # 非终止错误一律按终止处理（引擎只看退出码，缺失源路径必须在这里失败）。
       $ErrorActionPreference = 'Stop'
       $lines = @($input)
@@ -167,14 +160,6 @@ nodes:
       ## 打包清单（pack 非 yes 时为空）
       {{nodes.packer}}
 
-  - id: report-ask
-    kind: output
-    value: |
-      # CModel 流水线暂停：需要用户确认
-      设计阶段经多轮 ask 仍未获得可用答复（或本宿主未提供 ask 通道），已停止后续派发。
-      {{nodes.designer}}
-      请补充信息后重新运行本工作流。
-
   - id: report-fail
     kind: output
     value: |
@@ -189,16 +174,10 @@ nodes:
 
 edges:
   - { id: start-to-designer, from: start, to: designer, kind: flow }
-  - { id: designer-to-ask-router, from: designer, to: ask-router, kind: flow }
-  - id: ask-to-report
-    from: ask-router
-    to: report-ask
-    kind: branch
-    condition: '{"or": [{"==": [{"var": "nodes.designer.status"}, "ask"]}, {"==": [{"var": "nodes.designer.status"}, "blocked"]}]}'
-  - id: ask-router-to-scaffold
-    from: ask-router
+  - id: designer-to-scaffold
+    from: designer
     to: scaffold
-    kind: branch
+    kind: flow
     # scaffold 的 stdin：第 1 行 resourcesRoot，第 2 行芯粒名（脚本节点命令原文不渲染模板）。
     template: "{{nodes.designer.facts.resourcesRoot}}\n{{nodes.designer.facts.chiplet}}"
   - id: scaffold-to-loop
