@@ -48,6 +48,32 @@ const NodeUsageViewSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
 })
 
+/** One ask option, as the panel receives it. */
+export type XlBuildAskOptionView = z.infer<typeof AskOptionViewSchema>
+
+const AskOptionViewSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+})
+
+/** One pending ask question, as the panel receives it. */
+export type XlBuildAskQuestionView = z.infer<typeof AskQuestionViewSchema>
+
+const AskQuestionViewSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  header: z.string().optional(),
+  options: z.array(AskOptionViewSchema).optional(),
+})
+
+/** Pending ask state one node is waiting on, as the panel receives it. */
+export type XlBuildAskWaitingView = z.infer<typeof AskWaitingViewSchema>
+
+const AskWaitingViewSchema = z.object({
+  round: z.number().int().nonnegative(),
+  questions: z.array(AskQuestionViewSchema),
+})
+
 const NodeViewSchema = z.object({
   nodeId: z.string(),
   kind: z.string(),
@@ -63,6 +89,8 @@ const NodeViewSchema = z.object({
   artifacts: z.array(ArtifactViewSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageViewSchema.optional(),
+  /** Pending ask questions this node relayed; present while an answer is awaited. */
+  askWaiting: AskWaitingViewSchema.optional(),
 })
 
 const EdgeViewSchema = z.object({
@@ -81,6 +109,8 @@ const RunViewSchema = z.object({
   selfNodeId: z.string().optional(),
   /** Run-root session id recorded at run start; absent on pre-upgrade records. */
   sessionId: z.string().optional(),
+  /** Initiating session id recorded at run start; absent on pre-upgrade records. */
+  initiatorSessionId: z.string().optional(),
   status: z.enum(['running', 'completed', 'failed', 'cancelled']),
   nodes: z.array(NodeViewSchema),
   edges: z.array(EdgeViewSchema),

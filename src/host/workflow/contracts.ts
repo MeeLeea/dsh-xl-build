@@ -83,6 +83,14 @@ export interface WorkflowRunServices<P> {
    * deletion must target; absent when the host has no run-root session.
    */
   readonly runRootSessionId?: string
+  /**
+   * Session id of the conversation that started the run. Recorded on the
+   * run-start payload next to the run-root id so orphan recovery — which
+   * reads only the journal after the engine died — can settle the
+   * initiator's mirrored copy of the record stream as well, not just the
+   * run-root's; absent when the host has no initiating session.
+   */
+  readonly initiatorSessionId?: string
   /** Durable-record writer bound to the run's session. */
   readonly record: WorkflowRecordSink
   /** Artifact store for this run. */
@@ -107,11 +115,25 @@ export interface WorkflowRunServices<P> {
   readonly readNodeUsage?: (childId: string) => NodeUsage | undefined
   /**
    * Relay one ask round to the run initiator's user and wait for the answers.
-   * Absent makes ask-shaped structured outputs pass through unchanged, so
-   * workflows that split ask outputs through a router keep working on hosts
-   * without an ask relay (the harness user-questions service).
+   * The request carries the asking run/node/round, so the host can register
+   * the round for late answers (a chat reply in the initiating session, or
+   * '/workflow answer') while the round waits. Absent makes ask-shaped
+   * structured outputs pass through unchanged, so workflows that split ask
+   * outputs through a router keep working on hosts without an ask relay.
    */
-  readonly askUser?: (questions: readonly AgentAskQuestion[], signal: AbortSignal) => Promise<readonly AgentAskAnswer[]>
+  readonly askUser?: (round: AskRoundRequest, signal: AbortSignal) => Promise<readonly AgentAskAnswer[]>
+}
+
+/** One ask round the engine relays to the run initiator's user. */
+export interface AskRoundRequest {
+  /** The run that asked. */
+  readonly runId: string
+  /** The node whose activation asked. */
+  readonly nodeId: string
+  /** Ask-round index within the node; ask nodes always use 0. */
+  readonly round: number
+  /** The questions this round asks. */
+  readonly questions: readonly AgentAskQuestion[]
 }
 
 /** Run-level budgets the engine applies on top of the document's defaults. */
@@ -184,6 +206,25 @@ export interface WorkflowRunRuntime {
    */
   stopSessionRuns(sessionId: string): readonly string[]
   /**
+   * Answer one pending ask round of a live run — the '/workflow answer'
+   * executor. The answers are explicit answer tokens (see
+   * parseAskAnswers): '<question>=<answer>' pairs, or a bare answer for a
+   * single-question round. Resolving the round dismisses the transient
+   * composer card and hands the answers to the waiting engine.
+   * @param input - the addressed run id (a unique prefix also resolves) and the answer tokens.
+   * @returns what the answer did, or incompleteness/ambiguity diagnostics.
+   */
+  answerAsk(input: { readonly runId: string, readonly answers: readonly string[] }): WorkflowAnswerResult
+  /**
+   * Offer one user-authored message from an initiating session to every
+   * pending ask of that session. A message resolves a round only when it
+   * parses as a complete answer (every question answered with option
+   * selections — free text needs '/workflow answer').
+   * @param input - the session the message belongs to and the message text.
+   * @returns the run ids whose pending ask this message answered.
+   */
+  notifyUserMessage(input: { readonly sessionId: string, readonly text: string }): readonly string[]
+  /**
    * Settle every orphaned run in the runs directory as cancelled: journals
    * with a run-start but no run-end and no live engine (the host restarted
    * mid-run). Idempotent — journals that already carry a run-end are skipped,
@@ -197,6 +238,13 @@ export interface WorkflowRunRuntime {
 export type WorkflowStopResult =
   | { readonly kind: 'aborted', readonly runId: string }
   | { readonly kind: 'recovered', readonly runId: string }
+  | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
+  | { readonly kind: 'missing' }
+
+/** What '/workflow answer' did to the addressed pending ask. */
+export type WorkflowAnswerResult =
+  | { readonly kind: 'answered', readonly runId: string }
+  | { readonly kind: 'incomplete', readonly runId: string, readonly missing: readonly string[] }
   | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
   | { readonly kind: 'missing' }
 

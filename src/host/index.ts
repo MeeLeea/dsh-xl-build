@@ -27,9 +27,10 @@ import { Config } from './config.ts'
 import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload, type XlEventType } from './events.ts'
 import { createXlBuildProjection } from './projection.ts'
 import { createRunArtifactStore } from './workflow/artifact-store.ts'
-import type { AgentAskQuestion } from './workflow/ask-protocol.ts'
+import type { AgentAskAnswer } from './workflow/ask-protocol.ts'
+import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workflow/ask-protocol.ts'
 import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
-import type { WorkflowRunHandle, WorkflowRunLimits, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
+import type { AskRoundRequest, WorkflowAnswerResult, WorkflowRunHandle, WorkflowRunLimits, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
 import { runNoticeText } from './workflow/notice.ts'
 import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleOrphanedRun } from './workflow/recovery.ts'
@@ -69,6 +70,16 @@ export const inject = ['tools', 'commands', 'sessions', 'sessionProjections', 's
  */
 type SessionStopEvents = {
   on(event: 'workspace/session-stop', listener: (payload: { readonly sessionId: string }) => void): () => void
+}
+
+/** One live ask round waiting for its run initiator's user, as the host ask port registers it. */
+interface PendingAskEntry {
+  /** The round as the engine relayed it. */
+  readonly round: AskRoundRequest
+  /** The initiating session the round's late answers must come from. */
+  readonly initiatorSessionId: string
+  /** Hands the answers to the waiting engine; the losing relay is aborted. */
+  readonly resolve: (answers: readonly AgentAskAnswer[]) => void
 }
 
 /** Inputs the workflow run runtime needs from the host wiring. */
@@ -113,6 +124,14 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
   // later orphan recovery, and a host restart starts the registry empty —
   // recovery then owns whatever the previous process left behind.
   const liveRuns = new Map<string, { readonly handle: WorkflowRunHandle, readonly runRootSessionId: string }>()
+  // Pending-ask registry: one entry per live ask round currently waiting for
+  // the run initiator's user. The ask port below registers each round while
+  // the user-questions waterfall card waits, so a chat reply in the
+  // initiating session (notifyUserMessage) or '/workflow answer' (answerAsk)
+  // can resolve the round after the connection-bound card is gone — the
+  // ask-waiting record the engine mirrors keeps the round discoverable for
+  // as long as it waits.
+  const pendingAsks = new Map<string, PendingAskEntry[]>()
   // Structural discovery of the optional host services the recovery pass
   // needs; both are absent in unit tests and in hosts without persistence.
   const sessionPersistence = ctx.get('sessionPersistence') as SessionPersistenceFace | undefined
@@ -265,6 +284,11 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         // Tagged onto the run-start record: the panel maps runId -> this
         // session to offer deletion (archiving) without list heuristics.
         runRootSessionId: runRoot.session.id,
+        // Also tagged onto the run-start record: the engine mirrors the
+        // record stream to the initiator live, but a run settled by orphan
+        // recovery reaches only the journals it can read, and the initiator
+        // id recorded here is the only clue the journal carries.
+        initiatorSessionId: initiator.session.id,
         resolveAgent: (id) => {
           const spec = registry.resolveAgent(id)
           if (spec === undefined) throw new Error(`unknown agent "${id}"`)
@@ -357,18 +381,53 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         // waits for the user's answers, and the engine re-runs the node with
         // the answers appended. The initiator is the live root that accepted
         // the /workflow command, which is exactly the agent ask() scopes to.
+        // Two channels race while the round waits: the live waterfall card
+        // (connection-bound — it disappears once the user switches sessions)
+        // and the late-answer channel registered in the pending-ask registry,
+        // resolved by a chat reply in the initiating session or
+        // '/workflow answer'. Whichever settles first wins; the loser is
+        // aborted.
         ...(askService !== undefined ? {
-          askUser: (questions: readonly AgentAskQuestion[], signal: AbortSignal) =>
-            askService.ask({
-              questions: questions.map((question) => ({
+          askUser: (round: AskRoundRequest, signal: AbortSignal): Promise<readonly AgentAskAnswer[]> => {
+            let resolveLate!: (answers: readonly AgentAskAnswer[]) => void
+            const lateAnswers = new Promise<readonly AgentAskAnswer[]>((resolve) => { resolveLate = resolve })
+            const relay = new AbortController()
+            const forwardAbort = (): void => { relay.abort(signal.reason) }
+            if (signal.aborted) forwardAbort()
+            else signal.addEventListener('abort', forwardAbort, { once: true })
+            const entries = pendingAsks.get(round.runId) ?? []
+            const entry: PendingAskEntry = {
+              round,
+              initiatorSessionId: initiator.session.id,
+              resolve: (answers) => {
+                relay.abort(new Error('ask round answered through a late channel'))
+                resolveLate(answers)
+              },
+            }
+            entries.push(entry)
+            pendingAsks.set(round.runId, entries)
+            const removeEntry = (): void => {
+              const current = pendingAsks.get(round.runId)
+              if (current === undefined) return
+              const index = current.indexOf(entry)
+              if (index >= 0) current.splice(index, 1)
+              if (current.length === 0) pendingAsks.delete(round.runId)
+            }
+            const relayed = askService.ask({
+              questions: round.questions.map((question) => ({
                 id: question.id,
                 question: question.question,
                 ...(question.header !== undefined ? { header: question.header } : {}),
                 ...(question.options !== undefined ? { options: [...question.options] } : {}),
               })),
               agent: initiator,
-              signal,
-            }).then((answer) => answer.answers),
+              signal: relay.signal,
+            }).then((answer) => answer.answers)
+            return Promise.race([relayed, lateAnswers]).finally(() => {
+              removeEntry()
+              signal.removeEventListener('abort', forwardAbort)
+            })
+          },
         } : {}),
       }
       const handle = startWorkflowRun<Agent>({
@@ -447,6 +506,39 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       }
       return aborted
     },
+    answerAsk: ({ runId, answers }): WorkflowAnswerResult => {
+      // Resolve like '/workflow stop': an exact pending id first, then a
+      // unique prefix across pending rounds.
+      const exact = pendingAsks.get(runId)
+      const matches = exact !== undefined ? [runId]
+        : [...pendingAsks.keys()].filter((candidate) => candidate.startsWith(runId))
+      if (matches.length === 0) return { kind: 'missing' }
+      if (matches.length > 1) return { kind: 'ambiguous', candidates: matches }
+      const entries = pendingAsks.get(matches[0]!)!
+      // Rounds answer in order: with concurrent asks in one run, the first
+      // pending round consumes the tokens.
+      const entry = entries[0]!
+      const parsed = parseAskAnswers(entry.round.questions, answers)
+      const missing = missingAskAnswerIds(entry.round.questions, parsed)
+      if (missing.length > 0) return { kind: 'incomplete', runId: matches[0]!, missing }
+      entry.resolve(parsed)
+      return { kind: 'answered', runId: matches[0]! }
+    },
+    notifyUserMessage: ({ sessionId, text }): readonly string[] => {
+      const answered: string[] = []
+      // Snapshots: resolving an entry mutates the registry mid-loop.
+      for (const [runId, entries] of [...pendingAsks]) {
+        for (const entry of [...entries]) {
+          if (entry.initiatorSessionId !== sessionId) continue
+          const parsed = parseAskReplyText(entry.round.questions, text)
+          if (parsed.length > 0 && missingAskAnswerIds(entry.round.questions, parsed).length === 0) {
+            entry.resolve(parsed)
+            answered.push(runId)
+          }
+        }
+      }
+      return answered
+    },
     recoverOrphanedRuns: async (): Promise<readonly string[]> => {
       const settled = await settleAllOrphanedRuns(runsDir, { isLive, sessions: sessionPersistence, projections: projectionCache, warn })
       if (settled.length > 0) {
@@ -510,6 +602,23 @@ export function apply(ctx: Context, config: Config): void {
   // type scope, so the subscription is structural, like the registry lookup.
   ctx.effect(() => (ctx as unknown as SessionStopEvents).on('workspace/session-stop', ({ sessionId }) => {
     runtime.stopSessionRuns(sessionId)
+  }))
+
+  // A user-authored message in a session with pending xl-build asks is
+  // offered to every pending round as a late answer: a reply that names a
+  // complete option selection resolves the round (see notifyUserMessage),
+  // while ordinary conversation never matches. Machine-authored user
+  // messages — run notices, question-reply steers — carry other source
+  // kinds and are skipped.
+  ctx.effect(() => ctx.on('session/event', (session, event) => {
+    if (event.type !== 'user/message') return
+    const { source, content } = event.data
+    if (source.kind !== 'user') return
+    const text = typeof content === 'string' ? content
+      : content.filter((block): block is { readonly type: 'text', readonly text: string } => block.type === 'text')
+        .map((block) => block.text).join('\n')
+    if (text === '') return
+    runtime.notifyUserMessage({ sessionId: session.id, text })
   }))
 
   // Specs minus the memory curator: every remaining definition is also

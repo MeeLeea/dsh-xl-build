@@ -208,12 +208,29 @@ function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace 
     }
     const seen = new Set<string>()
     const runs: XlBuildView['runs'] = []
+    const indexOf = new Map<string, number>()
     for (const view of views) {
       for (const run of view.runs) {
-        if (seen.has(run.runId)) continue
+        if (seen.has(run.runId)) {
+          // Between copies of one run, a settled fold outranks a running one.
+          // The engine mirrors the record stream to the initiating
+          // conversation live, but a run settled by orphan recovery (the
+          // engine died mid-run) leaves that mirror folded on 'running'
+          // forever while the run-root's copy carries the settlement — and
+          // the initiator is the more recently updated session, so a plain
+          // first-hit-wins dedupe would let the stale mirror win the merged
+          // view. Recency still decides between equal statuses.
+          const index = indexOf.get(run.runId)
+          const held = index === undefined ? undefined : runs[index]
+          if (held !== undefined && held.status === 'running' && run.status !== 'running') {
+            if (index !== undefined) runs[index] = run
+          }
+          continue
+        }
         seen.add(run.runId)
         const owner = owners.get(run.runId)
         if (owner !== undefined && archived.has(owner)) continue
+        indexOf.set(run.runId, runs.length)
         runs.push(run)
       }
     }

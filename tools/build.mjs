@@ -14,6 +14,16 @@ import { build } from 'tsdown'
 const ROOT = resolvePath(import.meta.dirname, '..')
 const ID = 'dsh-xl-build'
 
+// Output redirection for confined builds: a sandboxed process cannot write
+// pre-existing directories such as lib/, so XL_BUILD_OUT_DIR can point the
+// whole pipeline at a fresh directory (tsc outDir leaves, tsdown entries and
+// outDir, and the source-rewrite marker all follow). Defaults restore the
+// normal lib/ layout; XL_BUILD_TSCONFIG_* swap in alternate tsconfig leaves
+// whose outDir matches the redirected root.
+const OUT_DIR = process.env.XL_BUILD_OUT_DIR ?? 'lib'
+const HOST_TSCONFIG = process.env.XL_BUILD_TSCONFIG_HOST ?? 'tsconfig.host.json'
+const CLIENT_TSCONFIG = process.env.XL_BUILD_TSCONFIG_CLIENT ?? 'tsconfig.client.json'
+
 // ---------------------------------------------------------------------------
 // tsc faces
 
@@ -72,7 +82,7 @@ const INLINE_CSS_QUERY = '?inline'
 const IMAGE_MEDIA_TYPES = new Map([['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.webp', 'image/webp']])
 
 /** Path segment separating tsc output from the sources it was emitted from. */
-const TYPES_MARKER = `${sep}lib${sep}types${sep}`
+const TYPES_MARKER = `${sep}${OUT_DIR}${sep}types${sep}`
 
 /** Trailing sourcemap reference tsc appends to every emitted module. */
 const SOURCEMAP_COMMENT = /\n\/\/# sourceMappingURL=.*\s*$/
@@ -221,8 +231,8 @@ function clientPlugins() {
 
 const mode = process.env.NODE_ENV ?? 'production'
 
-await compileTsconfig(resolvePath(ROOT, 'tsconfig.host.json'))
-await compileTsconfig(resolvePath(ROOT, 'tsconfig.client.json'))
+await compileTsconfig(resolvePath(ROOT, HOST_TSCONFIG))
+await compileTsconfig(resolvePath(ROOT, CLIENT_TSCONFIG))
 
 // Host bundle: ESM for the plugin Loader, every package.json dep/peer external
 // (tsdown default).
@@ -232,8 +242,8 @@ await build({
   // Standalone package nested under the monorepo: never climb to an ancestor
   // tsdown.config.ts, it describes a pnpm workspace this package left behind.
   config: false,
-  entry: ['lib/types/index.js'],
-  outDir: 'lib',
+  entry: [resolvePath(ROOT, OUT_DIR, 'types', 'index.js')],
+  outDir: OUT_DIR,
   format: 'esm',
   platform: 'node',
   target: 'es2024',
@@ -250,8 +260,8 @@ await build({
   name: `${ID}/client`,
   cwd: ROOT,
   config: false,
-  entry: { client: 'lib/types/client/index.js' },
-  outDir: 'lib',
+  entry: { client: resolvePath(ROOT, OUT_DIR, 'types', 'client', 'index.js') },
+  outDir: OUT_DIR,
   format: 'cjs',
   platform: 'browser',
   dts: false,

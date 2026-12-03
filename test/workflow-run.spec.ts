@@ -82,6 +82,7 @@ function testHarness(runner: AgentRunner<Agent>, runId: string, runsDir: string,
     parent: { id: SessionId('run-root') } as Agent,
     initiatorParent: { id: SessionId('initiator'), followup: () => {} } as Agent,
     runRootSessionId: 'run-root-session',
+    initiatorSessionId: 'initiator-session',
     resolveAgent: (id) => AgentSpecSchema.parse({
       id,
       name: id,
@@ -114,7 +115,7 @@ describe('startWorkflowRun', () => {
 
     const byName = (name: XlEventType) => records.filter((record) => record.name === name)
     expect(byName(XL_EVENTS.runStart)).toHaveLength(1)
-    expect(byName(XL_EVENTS.runStart)[0]?.payload).toMatchObject({ runId, workflowId: 'chain', sessionId: 'run-root-session' })
+    expect(byName(XL_EVENTS.runStart)[0]?.payload).toMatchObject({ runId, workflowId: 'chain', sessionId: 'run-root-session', initiatorSessionId: 'initiator-session' })
     expect(byName(XL_EVENTS.nodeStart).map((r) => (r.payload as { nodeId: string }).nodeId).sort())
       .toEqual(['done', 'research', 'start'])
     expect(byName(XL_EVENTS.nodeInput).map((r) => (r.payload as { text: string }).text))

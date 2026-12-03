@@ -179,3 +179,162 @@ export function askAnswersText(questions: readonly AgentAskQuestion[], answers: 
   }
   return lines.join('\n')
 }
+
+/** Separates multi-select parts inside one answer value. */
+const ANSWER_PART_PATTERN = /[；;、,]/
+
+/** Matches one '<question>=<answer>' or '<question>:<answer>' pair token. */
+const ANSWER_PAIR_PATTERN = /^([^=:：]+)[=:：](.*)$/
+
+/** Strip one level of matching surrounding quotes. */
+function stripQuotes(value: string): string {
+  if (value.length >= 2) {
+    const first = value[0]
+    const last = value[value.length - 1]
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) return value.slice(1, -1)
+  }
+  return value
+}
+
+/** Match one reply part against a question's options: label (case-insensitive) or 1-based position. */
+function matchOption(options: readonly AgentAskOption[], part: string): AgentAskOption | undefined {
+  const key = part.trim().toLowerCase()
+  if (key === '') return undefined
+  return options.find((option) => option.label.toLowerCase() === key)
+    ?? (/^\d+$/.test(key) ? options[Number(key) - 1] : undefined)
+}
+
+/** Match one pair-prefix token against a question: its id (case-insensitive), 1-based position, or 'q<n>'. */
+function questionOfToken(questions: readonly AgentAskQuestion[], token: string): AgentAskQuestion | undefined {
+  const key = token.trim().toLowerCase()
+  if (key === '') return undefined
+  const byId = questions.find((question) => question.id.toLowerCase() === key)
+  if (byId !== undefined) return byId
+  if (/^\d+$/.test(key)) return questions[Number(key) - 1]
+  const qNumbered = /^q(\d+)$/.exec(key)
+  if (qNumbered !== null) return questions[Number(qNumbered[1]) - 1]
+  return undefined
+}
+
+/**
+ * Resolve one answer value for one question: every part must name an option
+ * (multi-select when separated by ；;、,); a value that names no option
+ * becomes the free-text answer instead.
+ */
+function answerOfValue(question: AgentAskQuestion, value: string): AgentAskAnswer {
+  const options = question.options
+  if (options !== undefined && options.length > 0) {
+    const parts = value.split(ANSWER_PART_PATTERN).map((part) => part.trim()).filter((part) => part !== '')
+    const selected: string[] = []
+    for (const part of parts) {
+      const option = matchOption(options, part)
+      if (option === undefined) return { id: question.id, selected: [], custom: value }
+      selected.push(option.label)
+    }
+    if (selected.length > 0) return { id: question.id, selected }
+  }
+  return { id: question.id, selected: [], custom: value }
+}
+
+/**
+ * Parse explicit answer tokens — the '/workflow answer' arguments. Tokens are
+ * '<question>=<answer>' pairs (question matched by id, 1-based position, or
+ * 'q<n>'; the value names options or falls back to free text); a bare joined
+ * remainder answers a single question. Returns only what it could resolve:
+ * the caller checks completeness with {@link missingAskAnswerIds}.
+ * @param questions - the questions the pending round asks.
+ * @param tokens - the command's answer arguments.
+ * @returns the resolved answers, possibly partial.
+ */
+export function parseAskAnswers(
+  questions: readonly AgentAskQuestion[],
+  tokens: readonly string[],
+): readonly AgentAskAnswer[] {
+  const answers: AgentAskAnswer[] = []
+  for (const token of tokens) {
+    const pair = ANSWER_PAIR_PATTERN.exec(token.trim())
+    if (pair === null) continue
+    const question = questionOfToken(questions, pair[1]!.trim())
+    if (question === undefined) continue
+    if (answers.some((answer) => answer.id === question.id)) continue
+    const value = stripQuotes(pair[2]!.trim())
+    if (value === '') continue
+    answers.push(answerOfValue(question, value))
+  }
+  if (answers.length === 0 && questions.length === 1) {
+    const value = stripQuotes(tokens.join(' ').trim())
+    if (value !== '') return [answerOfValue(questions[0]!, value)]
+  }
+  return answers
+}
+
+/**
+ * Parse a free chat reply as an ask answer — the channel that stays usable
+ * after the user switched sessions and came back. Only option selections
+ * count: every part of the reply must name an option (its label or 1-based
+ * position), so ordinary conversation is never mistaken for an answer.
+ * Free-text questions are answered through '/workflow answer' instead, where
+ * the intent is explicit.
+ * @param questions - the questions the pending round asks.
+ * @param text - one user-authored message from the initiating session.
+ * @returns the resolved answers, possibly partial.
+ */
+export function parseAskReplyText(
+  questions: readonly AgentAskQuestion[],
+  text: string,
+): readonly AgentAskAnswer[] {
+  const trimmed = text.trim()
+  if (trimmed === '') return []
+  /** One question answered with option selections only; undefined when nothing matches. */
+  const selectedAnswer = (question: AgentAskQuestion, value: string): AgentAskAnswer | undefined => {
+    const options = question.options
+    if (options === undefined || options.length === 0) return undefined
+    const parts = value.split(ANSWER_PART_PATTERN).map((part) => part.trim()).filter((part) => part !== '')
+    const selected: string[] = []
+    for (const part of parts) {
+      const option = matchOption(options, part)
+      if (option === undefined) return undefined
+      selected.push(option.label)
+    }
+    return selected.length === 0 ? undefined : { id: question.id, selected }
+  }
+  if (questions.length === 1) {
+    const question = questions[0]!
+    // Accept an optional '<question>=' prefix before a whole-message answer.
+    const head = trimmed.split(/\s+/, 1)[0] ?? ''
+    const pair = ANSWER_PAIR_PATTERN.exec(head)
+    if (pair !== null && questionOfToken(questions, pair[1]!.trim()) === question) {
+      const rest = stripQuotes(trimmed.slice(head.length).trim())
+      const answer = rest === '' ? undefined : selectedAnswer(question, rest)
+      return answer === undefined ? [] : [answer]
+    }
+    const answer = selectedAnswer(question, trimmed)
+    return answer === undefined ? [] : [answer]
+  }
+  // Multi-question replies need one pair token per question.
+  const answers: AgentAskAnswer[] = []
+  for (const token of trimmed.split(/\s+/)) {
+    const pair = ANSWER_PAIR_PATTERN.exec(token)
+    if (pair === null) continue
+    const question = questionOfToken(questions, pair[1]!.trim())
+    if (question === undefined) continue
+    if (answers.some((answer) => answer.id === question.id)) continue
+    const answer = selectedAnswer(question, stripQuotes(pair[2]!.trim()))
+    if (answer !== undefined) answers.push(answer)
+  }
+  return answers
+}
+
+/**
+ * Question ids a parsed answer set leaves unanswered.
+ * @param questions - the questions the pending round asks.
+ * @param answers - the answers a parser resolved.
+ * @returns the ids that still lack an answer.
+ */
+export function missingAskAnswerIds(
+  questions: readonly AgentAskQuestion[],
+  answers: readonly AgentAskAnswer[],
+): readonly string[] {
+  const answered = new Set(answers.map((answer) => answer.id))
+  return questions.filter((question) => !answered.has(question.id)).map((question) => question.id)
+}

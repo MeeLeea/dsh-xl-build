@@ -41,6 +41,8 @@ import { executeDeterministicNode, resolveRunInputs } from './execute.ts'
 import { bodyClosure, edgeIn, nodeOf, upstreamIds } from './graph.ts'
 import { mergeJoinInputs } from './join.ts'
 import {
+  askSettledRecord,
+  askWaitingRecord,
   digestOf,
   edgeTransferRecord,
   nodeDeltaRecord,
@@ -216,6 +218,7 @@ class WorkflowRun<P> {
         workflowHash: digestOf(JSON.stringify(this.options.document)),
         ...this.options.selfNodeId !== undefined ? { selfNodeId: this.options.selfNodeId } : {},
         ...this.options.services.runRootSessionId !== undefined ? { sessionId: this.options.services.runRootSessionId } : {},
+        ...this.options.services.initiatorSessionId !== undefined ? { initiatorSessionId: this.options.services.initiatorSessionId } : {},
         ...this.memory !== '' ? { memoryBytes: Buffer.byteLength(this.memory, 'utf8') } : {},
         inputs: this.xlInputs(),
       }))
@@ -626,7 +629,7 @@ class WorkflowRun<P> {
       }
       // One interactive round: relay the questions, then re-run with the
       // answers appended so the child sees them as settled facts.
-      const answers = await this.relayAskRound(questions)
+      const answers = await this.relayAskRound(node, round, questions)
       task = task + '\n\n' + [
         '用户已答复上一轮 ask 的提问，以下是逐题答复；请据此直接继续并填充结果，不要再次询问相同问题:',
         askAnswersText(questions, answers),
@@ -636,21 +639,59 @@ class WorkflowRun<P> {
 
   /**
    * Relay one ask round to the run initiator's user and await the answers.
-   * Relay failures become node errors: an aborted run times the node out,
-   * a host with no answerer (headless) fails deterministic, and anything
-   * else is transient so the document retry policy decides.
+   * The round opens with an ask-waiting record and closes with an
+   * ask-settled one; both are mirrored into the initiating session, where
+   * they keep the questions visible and answerable after the connection-bound
+   * waterfall card is gone (chat reply or '/workflow answer', see the host
+   * ask port). Relay failures become node errors: an aborted run times the
+   * node out, a host with no answerer (headless) fails deterministic, and
+   * anything else is transient so the document retry policy decides.
    */
-  private async relayAskRound(questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> {
+  private async relayAskRound(
+    node: WorkflowNode,
+    round: number,
+    questions: readonly AgentAskQuestion[],
+  ): Promise<readonly AgentAskAnswer[]> {
     const askUser = this.options.services.askUser
     if (askUser === undefined) {
       throw new NodeExecutionError('deterministic', 'ask round relayed without an askUser port')
     }
+    await this.record(XL_EVENTS.askWaiting, askWaitingRecord({
+      runId: this.runId,
+      nodeId: node.id,
+      round,
+      questions,
+    }))
     // Every in-flight round counts: the scheduler holds new node starts while
     // any round waits for the user (interrupt semantics, see runGraph).
     this.pendingAsks += 1
     try {
-      return await askUser(questions, this.controller.signal)
+      const answers = await askUser(
+        { runId: this.runId, nodeId: node.id, round, questions },
+        this.controller.signal,
+      )
+      await this.record(XL_EVENTS.askSettled, askSettledRecord({
+        runId: this.runId,
+        nodeId: node.id,
+        round,
+        outcome: 'answered',
+        answers,
+      }))
+      return answers
     } catch (error) {
+      // The run can no longer use an answer; close the waiting state so the
+      // run card stops offering the round. Best-effort: the failure being
+      // rethrown below is the real error.
+      try {
+        await this.record(XL_EVENTS.askSettled, askSettledRecord({
+          runId: this.runId,
+          nodeId: node.id,
+          round,
+          outcome: 'aborted',
+        }))
+      } catch {
+        // Settlement is advisory.
+      }
       const message = error instanceof Error ? error.message : String(error)
       if (this.controller.signal.aborted) {
         throw new NodeExecutionError('timeout', 'ask round aborted: ' + message)
@@ -800,7 +841,7 @@ class WorkflowRun<P> {
       nodeId: node.id,
       text: askWaitingPreviewText(questions),
     }))
-    const answers = await this.relayAskRound(questions)
+    const answers = await this.relayAskRound(node, 0, questions)
     const text = askAnswersText(questions, answers)
     const selected: Record<string, string> = {}
     for (const answer of answers) {

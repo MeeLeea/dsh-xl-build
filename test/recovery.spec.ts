@@ -2,8 +2,9 @@
  * Orphaned-run recovery tests: a journal whose run never wrote a run-end —
  * the host restarted mid-run, or a provider request never returned — settles
  * as cancelled in the journal, mirrors the settlement into the run-root
- * session's stored log, and refreshes the projection-cache row through a
- * cold fold.
+ * session's stored log — and into the initiating session's mirrored copy
+ * when the run-start recorded it — refreshing each projection-cache row
+ * through a cold fold.
  */
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -24,7 +25,7 @@ function journalLine(name: string, payload: Record<string, unknown>): string {
 function writeJournal(
   runsDir: string,
   runId: string,
-  options: { readonly sessionId?: string, readonly openNode?: string, readonly settled?: boolean } = {},
+  options: { readonly sessionId?: string, readonly initiatorSessionId?: string, readonly openNode?: string, readonly settled?: boolean } = {},
 ): string {
   const journalPath = join(runsDir, runId, 'journal.jsonl')
   mkdirSync(join(runsDir, runId), { recursive: true })
@@ -36,6 +37,7 @@ function writeJournal(
       workflowHash: 'hash',
       inputs: {},
       ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+      ...(options.initiatorSessionId !== undefined ? { initiatorSessionId: options.initiatorSessionId } : {}),
     }),
     journalLine(XL_EVENTS.nodeStart, {
       version: 1,
@@ -89,7 +91,7 @@ function fakeSessions(initial: readonly SessionEvent[]): SessionPersistenceFace 
 describe('scanOrphanedRuns', () => {
   it('finds journals with a run-start but no run-end, skipping settled and live runs', async () => {
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
-    writeJournal(runsDir, 'orphan-1', { sessionId: 'sess-1' })
+    writeJournal(runsDir, 'orphan-1', { sessionId: 'sess-1', initiatorSessionId: 'init-1' })
     writeJournal(runsDir, 'settled-1', { settled: true })
     writeJournal(runsDir, 'live-1', {})
     mkdirSync(join(runsDir, 'no-journal'))
@@ -100,7 +102,12 @@ describe('scanOrphanedRuns', () => {
 
     const orphans = await scanOrphanedRuns(runsDir, { isLive: (runId) => runId === 'live-1' })
     expect(orphans).toEqual([
-      { runId: 'orphan-1', journalPath: join(runsDir, 'orphan-1', 'journal.jsonl'), sessionId: 'sess-1' },
+      {
+        runId: 'orphan-1',
+        journalPath: join(runsDir, 'orphan-1', 'journal.jsonl'),
+        sessionId: 'sess-1',
+        initiatorSessionId: 'init-1',
+      },
     ])
   })
 
@@ -113,7 +120,110 @@ describe('scanOrphanedRuns', () => {
   })
 })
 
+/** A persistence double over several per-id in-memory session logs. */
+function fakeSessionsById(
+  logs: Record<string, readonly SessionEvent[]>,
+  options: { readonly failOn?: string } = {},
+): SessionPersistenceFace & { appendedBy: Record<string, readonly SessionEvent[]> } {
+  const eventsById = new Map<string, SessionEvent[]>(
+    Object.entries(logs).map(([id, events]) => [id, [...events]]))
+  const appendedBy: Record<string, SessionEvent[]> = {}
+  return {
+    appendedBy,
+    async open(id): Promise<SessionPersistenceHandleFace> {
+      // SessionId brands a string in place, so the runtime value is the id itself.
+      const key = (typeof id === 'string' ? id : String(id)) as string
+      if (options.failOn === key) throw new Error('session log is gone')
+      const events = eventsById.get(key) ?? []
+      if (!eventsById.has(key)) eventsById.set(key, events)
+      const header = { version: 4, id: SessionId(key), createdAt: 0, isSeeded: false } as SessionHeader
+      return {
+        header,
+        inheritedEventCount: 0,
+        async read() { return { events: [...events] } },
+        async append(newEvents) { events.push(...newEvents); appendedBy[key] = [...(appendedBy[key] ?? []), ...newEvents] },
+        async flush() {},
+        async close() {},
+      }
+    },
+  }
+}
+
 describe('settleOrphanedRun', () => {
+  it('mirrors the settlement to the initiator session when the run-start recorded it', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    const journalPath = writeJournal(runsDir, 'orphan-init', {
+      sessionId: 'run-root-1', initiatorSessionId: 'initiator-1', openNode: 'builder',
+    })
+    const sessions = fakeSessionsById({ 'run-root-1': [storedRecord('orphan-init', 0)], 'initiator-1': [storedRecord('orphan-init', 0)] })
+    const coldFolds: readonly SessionEvent[][] = []
+    const projections: ProjectionCacheFace = {
+      coldSnapshot(_meta, _inheritedEventCount, events) { coldFolds.push([...events]) },
+    }
+
+    const settled = await settleOrphanedRun(
+      { runId: 'orphan-init', journalPath, sessionId: 'run-root-1', initiatorSessionId: 'initiator-1' },
+      { sessions, projections },
+    )
+    expect(settled).toBe('orphan-init')
+
+    for (const id of ['run-root-1', 'initiator-1']) {
+      expect(sessions.appendedBy[id]?.map((event) => event.type)).toEqual([XL_EVENTS.nodeEnd, XL_EVENTS.runEnd])
+      expect(sessions.appendedBy[id]?.every((event) => event.ignorable === true)).toBe(true)
+      expect(sessions.appendedBy[id]?.[0]?.seq).toBe(1)
+    }
+    expect(coldFolds).toHaveLength(2)
+    expect(coldFolds.every((fold) => fold.length === 3)).toBe(true)
+  })
+
+  it('settles only the run-root when no initiator was recorded', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    const journalPath = writeJournal(runsDir, 'orphan-noinit', { sessionId: 'run-root-2' })
+    const sessions = fakeSessionsById({ 'run-root-2': [] })
+    const coldFolds: readonly SessionEvent[][] = []
+    const projections: ProjectionCacheFace = {
+      coldSnapshot(_meta, _inheritedEventCount, events) { coldFolds.push([...events]) },
+    }
+
+    await settleOrphanedRun({ runId: 'orphan-noinit', journalPath, sessionId: 'run-root-2' }, { sessions, projections })
+    expect(Object.keys(sessions.appendedBy)).toEqual(['run-root-2'])
+    expect(coldFolds).toHaveLength(1)
+  })
+
+  it('does not mirror twice when the initiator is the run-root session', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    const journalPath = writeJournal(runsDir, 'orphan-same', { sessionId: 'sess-9', initiatorSessionId: 'sess-9' })
+    const sessions = fakeSessionsById({ 'sess-9': [] })
+    const coldFolds: readonly SessionEvent[][] = []
+    const projections: ProjectionCacheFace = {
+      coldSnapshot(_meta, _inheritedEventCount, events) { coldFolds.push([...events]) },
+    }
+
+    await settleOrphanedRun({ runId: 'orphan-same', journalPath, sessionId: 'sess-9', initiatorSessionId: 'sess-9' }, { sessions, projections })
+    expect(sessions.appendedBy['sess-9']?.map((event) => event.type)).toEqual([XL_EVENTS.nodeEnd, XL_EVENTS.runEnd])
+    expect(coldFolds).toHaveLength(1)
+  })
+
+  it('still settles the journal and run-root when the initiator mirror fails, and warns', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    const journalPath = writeJournal(runsDir, 'orphan-initfail', {
+      sessionId: 'run-root-3', initiatorSessionId: 'initiator-3',
+    })
+    const warnings: string[] = []
+    const sessions = fakeSessionsById({ 'run-root-3': [], 'initiator-3': [] }, { failOn: 'initiator-3' })
+
+    const settled = await settleOrphanedRun(
+      { runId: 'orphan-initfail', journalPath, sessionId: 'run-root-3', initiatorSessionId: 'initiator-3' },
+      { sessions, warn: (message) => warnings.push(message) },
+    )
+    expect(settled).toBe('orphan-initfail')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('mirroring to initiator session initiator-3 failed')
+    expect(warnings[0]).toContain('session log is gone')
+    expect(sessions.appendedBy['run-root-3']?.map((event) => event.type)).toEqual([XL_EVENTS.nodeEnd, XL_EVENTS.runEnd])
+    expect(readFileSync(journalPath, 'utf8')).toContain(XL_EVENTS.runEnd)
+  })
+
   it('appends cancelled records to the journal, mirrors them to the session log, and refreshes the cache', async () => {
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
     const journalPath = writeJournal(runsDir, 'orphan-1', { sessionId: 'sess-1', openNode: 'builder' })

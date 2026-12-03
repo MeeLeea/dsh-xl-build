@@ -12,6 +12,9 @@ import { z } from 'zod'
 import type { Config } from './config.ts'
 import {
   ArtifactRefSchema,
+  AskQuestionSchema,
+  AskSettledRecordSchema,
+  AskWaitingRecordSchema,
   CatalogAgentSchema,
   CatalogRecordSchema,
   CatalogWorkflowSchema,
@@ -60,6 +63,11 @@ const NodeStateSchema = z.object({
   artifacts: z.array(ArtifactRefSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageSchema.optional(),
+  /** Pending ask questions this node's activation relayed; present while an answer is awaited, cleared on settle. */
+  askWaiting: z.object({
+    round: z.number().int().nonnegative(),
+    questions: z.array(AskQuestionSchema),
+  }).optional(),
 })
 export type XlBuildNodeState = z.infer<typeof NodeStateSchema>
 
@@ -80,6 +88,8 @@ const RunStateSchema = z.object({
   selfNodeId: z.string().optional(),
   /** Run-root session id recorded at run start; absent on pre-upgrade records. */
   sessionId: z.string().optional(),
+  /** Initiating session id recorded at run start; absent on pre-upgrade records. */
+  initiatorSessionId: z.string().optional(),
   status: RunStatusSchema,
   nodes: z.record(z.string(), NodeStateSchema),
   edges: z.record(z.string(), EdgeStateSchema),
@@ -129,6 +139,11 @@ const NodeViewSchema = z.object({
   artifacts: z.array(ArtifactRefSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageSchema.optional(),
+  /** Pending ask questions this node's activation relayed; present while an answer is awaited. */
+  askWaiting: z.object({
+    round: z.number().int().nonnegative(),
+    questions: z.array(AskQuestionSchema),
+  }).optional(),
 })
 export type XlBuildNodeView = z.infer<typeof NodeViewSchema>
 
@@ -149,6 +164,8 @@ const RunViewSchema = z.object({
   selfNodeId: z.string().optional(),
   /** Run-root session id recorded at run start; absent on pre-upgrade records. */
   sessionId: z.string().optional(),
+  /** Initiating session id recorded at run start; absent on pre-upgrade records. */
+  initiatorSessionId: z.string().optional(),
   status: RunStatusSchema,
   nodes: z.array(NodeViewSchema),
   edges: z.array(EdgeViewSchema),
@@ -253,6 +270,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         artifacts: [],
         ...parsed.data.selfNodeId !== undefined ? { selfNodeId: parsed.data.selfNodeId } : {},
         ...parsed.data.sessionId !== undefined ? { sessionId: parsed.data.sessionId } : {},
+        ...parsed.data.initiatorSessionId !== undefined ? { initiatorSessionId: parsed.data.initiatorSessionId } : {},
         ...parsed.data.memoryBytes !== undefined ? { memoryBytes: parsed.data.memoryBytes } : {},
       }
       const existing = state.runs.findIndex((candidate) => candidate.runId === run.runId)
@@ -320,6 +338,23 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         status: 'failed',
         error: { class: parsed.data.class, message: parsed.data.message, attempt: parsed.data.attempt },
       })))
+    }
+    case XL_EVENTS.askWaiting: {
+      const parsed = AskWaitingRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      return withRun(state, parsed.data.runId, (run) => withNode(run, parsed.data.nodeId, (node) => ({
+        ...node,
+        askWaiting: { round: parsed.data.round, questions: parsed.data.questions },
+      })))
+    }
+    case XL_EVENTS.askSettled: {
+      const parsed = AskSettledRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      return withRun(state, parsed.data.runId, (run) => withNode(run, parsed.data.nodeId, (node) => (
+        node.askWaiting !== undefined && node.askWaiting.round === parsed.data.round
+          ? { ...node, askWaiting: undefined }
+          : node
+      )))
     }
     case XL_EVENTS.runEnd: {
       const parsed = RunEndRecordSchema.safeParse(event.data)
@@ -405,12 +440,14 @@ export function buildXlBuildView(
           ...node.error !== undefined ? { error: node.error } : {},
           ...node.durationMs !== undefined ? { durationMs: node.durationMs } : {},
           ...node.usage !== undefined ? { usage: node.usage } : {},
+          ...node.askWaiting !== undefined ? { askWaiting: node.askWaiting } : {},
         }
       }),
       edges: Object.values(run.edges),
       artifacts: run.artifacts,
       ...run.selfNodeId !== undefined ? { selfNodeId: run.selfNodeId } : {},
       ...run.sessionId !== undefined ? { sessionId: run.sessionId } : {},
+      ...run.initiatorSessionId !== undefined ? { initiatorSessionId: run.initiatorSessionId } : {},
       ...run.totalDurationMs !== undefined ? { totalDurationMs: run.totalDurationMs } : {},
       ...run.memoryBytes !== undefined ? { memoryBytes: run.memoryBytes } : {},
       ...run.memoryUpdated !== undefined ? { memoryUpdated: run.memoryUpdated } : {},
@@ -432,7 +469,7 @@ export function createXlBuildProjection(
   let cachedView: XlBuildProjectionView | undefined
   return {
     key: 'xlBuild',
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: XlBuildProjectionStateSchema,
     init: () => emptyXlBuildProjection(),
     apply: (state, event) => applyXlBuildRecord(state, event),

@@ -108,6 +108,11 @@ function artifactCountOf(run: XlBuildRunView): number {
   return seen.size
 }
 
+/** True when any node of the run is waiting on a relayed ask round. */
+function askWaitingOf(run: XlBuildRunView): boolean {
+  return run.nodes.some((node) => node.askWaiting !== undefined)
+}
+
 /**
  * Render the runs page.
  * @param props - shell props plus the selected run and topology controls.
@@ -141,7 +146,10 @@ export function RunsPage(props: RunsPageProps): ReactNode {
               onClick={() => { props.onSelectRun(candidate.runId) }}
             >
               <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
-              <span className={css.runCell}>{t(RUN_STATUS_KEYS[candidate.status])}</span>
+              <span className={css.runCell}>
+                {t(RUN_STATUS_KEYS[candidate.status])}
+                {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
+              </span>
               <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
               <span className={css.runCell}>
                 {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}

@@ -8,6 +8,8 @@ import {
 } from '../src/host/events.ts'
 
 const EXPECTED = [
+  'plugin:xl-build/ask-settled',
+  'plugin:xl-build/ask-waiting',
   'plugin:xl-build/catalog',
   'plugin:xl-build/edge-transfer',
   'plugin:xl-build/memory-updated',

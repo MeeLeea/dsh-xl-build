@@ -122,6 +122,30 @@ export const CatalogWorkflowSchema = z.object({
 })
 export type CatalogWorkflow = z.infer<typeof CatalogWorkflowSchema>
 
+/** One selectable answer of an ask question, as carried inside a durable record. */
+export const AskOptionSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+})
+export type AskOption = z.infer<typeof AskOptionSchema>
+
+/** One question an ask round asked the run initiator, as carried inside a durable record. */
+export const AskQuestionSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  header: z.string().optional(),
+  options: z.array(AskOptionSchema).optional(),
+})
+export type AskQuestion = z.infer<typeof AskQuestionSchema>
+
+/** One answer an ask round settled with, as carried inside a durable record. */
+export const AskAnswerSchema = z.object({
+  id: z.string(),
+  selected: z.array(z.string()),
+  custom: z.string().optional(),
+})
+export type AskAnswer = z.infer<typeof AskAnswerSchema>
+
 export const MentionResolvedRecordSchema = z.object({
   version: z.literal(1),
   agentIds: z.array(z.string()),
@@ -161,6 +185,14 @@ export const RunStartRecordSchema = z.object({
    * target. Absent on records written before the field existed.
    */
   sessionId: z.string().optional(),
+  /**
+   * Session id of the conversation that started the run (the initiator that
+   * receives the mirrored record stream); recorded so orphan recovery —
+   * which can only read the journal — can settle that session's mirror copy
+   * too, instead of leaving it folded on 'running' forever after the engine
+   * died mid-run. Absent on records written before the field existed.
+   */
+  initiatorSessionId: z.string().optional(),
   inputs: z.record(z.string(), XlJsonSchema),
   /** Bytes of the workflow memory injected at run start; absent when nothing was injected. */
   memoryBytes: z.number().int().nonnegative().optional(),
@@ -283,6 +315,39 @@ export const MemoryUpdatedRecordSchema = z.object({
 })
 export type MemoryUpdatedPayload = z.infer<typeof MemoryUpdatedRecordSchema>
 
+/**
+ * One ask round waiting for the run initiator's answer. Written when the
+ * engine relays questions and mirrored into the initiating session, so the
+ * run card folds a persistent "awaiting answer" state — the composer card the
+ * user-questions waterfall shows is connection-bound and disappears once the
+ * user switches sessions, while this record keeps the questions visible and
+ * answerable (chat reply or '/workflow answer') for as long as the round waits.
+ */
+export const AskWaitingRecordSchema = z.object({
+  version: z.literal(1),
+  runId: z.string(),
+  nodeId: z.string(),
+  /** Ask-round index within the node; ask nodes always use 0. */
+  round: z.number().int().nonnegative(),
+  questions: z.array(AskQuestionSchema),
+})
+export type AskWaitingPayload = z.infer<typeof AskWaitingRecordSchema>
+
+/**
+ * One ask round settled: answered (carrying the answers) or aborted (run
+ * cancelled, relay broken, or the run timed out). Closes the waiting state
+ * the matching ask-waiting record opened.
+ */
+export const AskSettledRecordSchema = z.object({
+  version: z.literal(1),
+  runId: z.string(),
+  nodeId: z.string(),
+  round: z.number().int().nonnegative(),
+  outcome: z.enum(['answered', 'aborted']),
+  answers: z.array(AskAnswerSchema).optional(),
+})
+export type AskSettledPayload = z.infer<typeof AskSettledRecordSchema>
+
 /** Record name of every durable xl-build event; reference these constants only. */
 export const XL_EVENTS = {
   mentionResolved: 'plugin:xl-build/mention-resolved',
@@ -295,6 +360,8 @@ export const XL_EVENTS = {
   edgeTransfer: 'plugin:xl-build/edge-transfer',
   nodeEnd: 'plugin:xl-build/node-end',
   nodeError: 'plugin:xl-build/node-error',
+  askWaiting: 'plugin:xl-build/ask-waiting',
+  askSettled: 'plugin:xl-build/ask-settled',
   runEnd: 'plugin:xl-build/run-end',
   memoryUpdated: 'plugin:xl-build/memory-updated',
 } as const
@@ -314,6 +381,8 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:xl-build/edge-transfer': EdgeTransferPayload
     'plugin:xl-build/node-end': NodeEndPayload
     'plugin:xl-build/node-error': NodeErrorPayload
+    'plugin:xl-build/ask-waiting': AskWaitingPayload
+    'plugin:xl-build/ask-settled': AskSettledPayload
     'plugin:xl-build/run-end': RunEndPayload
     'plugin:xl-build/memory-updated': MemoryUpdatedPayload
   }
@@ -335,6 +404,8 @@ export const XL_VERSIONED = {
   edgeTransfer: true,
   nodeEnd: true,
   nodeError: true,
+  askWaiting: true,
+  askSettled: true,
   runEnd: true,
   memoryUpdated: true,
 } satisfies {

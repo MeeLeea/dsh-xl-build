@@ -6,8 +6,11 @@
  * from `events.ts`, and the composition root appends these through
  * `appendPluginRecord`, which adds the `ignorable` envelope.
  */
+import type { AgentAskAnswer, AgentAskQuestion } from './ask-protocol.ts'
 import type {
   ArtifactRef,
+  AskSettledPayload,
+  AskWaitingPayload,
   EdgeFormat,
   EdgeTransferPayload,
   NodeDeltaPayload,
@@ -52,6 +55,11 @@ export function runStartRecord(input: {
    * can attribute the run to the session deletion must target.
    */
   sessionId?: string
+  /**
+   * Session id of the conversation that started the run; recorded so orphan
+   * recovery can settle the initiator's mirrored copy of the records.
+   */
+  initiatorSessionId?: string
   /** Byte length of the memory injected into this run; absent when nothing was injected. */
   memoryBytes?: number
   inputs: Record<string, XlJson>
@@ -64,6 +72,7 @@ export function runStartRecord(input: {
     inputs: input.inputs,
     ...input.selfNodeId !== undefined ? { selfNodeId: input.selfNodeId } : {},
     ...input.sessionId !== undefined ? { sessionId: input.sessionId } : {},
+    ...input.initiatorSessionId !== undefined ? { initiatorSessionId: input.initiatorSessionId } : {},
     ...input.memoryBytes !== undefined ? { memoryBytes: input.memoryBytes } : {},
   }
 }
@@ -168,6 +177,63 @@ export function nodeErrorRecord(input: {
     class: input.class,
     message: input.message,
     attempt: input.attempt,
+  }
+}
+
+/**
+ * Build the ask-waiting record; written when the engine relays one ask round.
+ *
+ * The engine carries its questions as the domain's readonly types; the record
+ * payload is plain JSON, so each entry is copied into a mutable shape here.
+ */
+export function askWaitingRecord(input: {
+  runId: string
+  nodeId: string
+  round: number
+  questions: readonly AgentAskQuestion[]
+}): AskWaitingPayload {
+  return {
+    version: 1,
+    runId: input.runId,
+    nodeId: input.nodeId,
+    round: input.round,
+    questions: input.questions.map((question) => ({
+      id: question.id,
+      question: question.question,
+      ...question.header !== undefined ? { header: question.header } : {},
+      ...question.options !== undefined
+        ? { options: question.options.map((option) => ({
+            label: option.label,
+            ...option.description !== undefined ? { description: option.description } : {},
+          })) }
+        : {},
+    })),
+  }
+}
+
+/** Build the ask-settled record; written when one ask round ends, answered or not. */
+export function askSettledRecord(input: {
+  runId: string
+  nodeId: string
+  round: number
+  outcome: 'answered' | 'aborted'
+  answers?: readonly AgentAskAnswer[]
+}): AskSettledPayload {
+  return {
+    version: 1,
+    runId: input.runId,
+    nodeId: input.nodeId,
+    round: input.round,
+    outcome: input.outcome,
+    ...input.answers !== undefined
+      ? {
+        answers: input.answers.map((answer) => ({
+          id: answer.id,
+          selected: [...answer.selected],
+          ...answer.custom !== undefined ? { custom: answer.custom } : {},
+        })),
+      }
+      : {},
   }
 }
 

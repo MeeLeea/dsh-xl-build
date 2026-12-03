@@ -15,17 +15,18 @@ import { resolveRunInputs } from '../workflow/execute.ts'
 import { loadWorkflowFile } from '../workflow/loaders.ts'
 import { toMermaid } from '../workflow/mermaid.ts'
 import { validateWorkflow } from '../workflow/validate.ts'
-import type { WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
+import type { WorkflowAnswerResult, WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
 
 /** Command name registered on `ctx.commands`. */
 export const WORKFLOW_COMMAND_NAME = 'workflow'
 
 /** Usage text returned for an unknown subcommand, a missing argument, or a bad flag. */
 export const WORKFLOW_USAGE = 'usage: /workflow run <id> ["<target>"] [--input k=v]... [--self <nodeId>] '
-  + '| /workflow list | /workflow validate <file> | /workflow export <id> --mermaid | /workflow stop <runId>'
+  + '| /workflow list | /workflow validate <file> | /workflow export <id> --mermaid | /workflow stop <runId> '
+  + '| /workflow answer <runId> "<answer tokens>"'
 
 /** Grammar half of the advertised input hint; the saved ids are appended per registration. */
-const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId>'
+const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | answer <runId> "<answers>"'
 
 /** One parsed `/workflow` invocation. */
 export type WorkflowCommand =
@@ -41,6 +42,7 @@ export type WorkflowCommand =
   | { readonly kind: 'validate', readonly file: string }
   | { readonly kind: 'export', readonly id: string, readonly format: 'mermaid' }
   | { readonly kind: 'stop', readonly runId: string }
+  | { readonly kind: 'answer', readonly runId: string, readonly answerTokens: readonly string[] }
   | { readonly kind: 'usage', readonly text: string }
 
 /** Build the usage answer for one rejection reason. */
@@ -136,6 +138,23 @@ function parseStop(tokens: readonly string[]): WorkflowCommand {
   return { kind: 'stop', runId }
 }
 
+/**
+ * Parse the `answer` subcommand: one run id (a unique prefix is fine) plus the
+ * answer tokens. Answer tokens keep the raw tokenization (quotes already
+ * stripped by `tokenize`); the engine's answer parser maps them onto the
+ * pending ask's questions. One bare token answers a single-choice question;
+ * pairs like `q1=A`, `question=选项`, or `2=beta` answer several. Pass tokens
+ * quoted when they contain whitespace, e.g.
+ * `/workflow answer 0a76 "q1=方案A" "q2=beta"`.
+ */
+function parseAnswer(tokens: readonly string[]): WorkflowCommand {
+  const [runId, ...rest] = tokens
+  if (runId === undefined || runId === '') return usage('answer requires a run id')
+  if (runId.startsWith('--')) return usage(`unknown option "${runId}" for answer`)
+  if (rest.length === 0) return usage('answer requires answer tokens (e.g. "q1=A" or "A")')
+  return { kind: 'answer', runId, answerTokens: rest }
+}
+
 /** Parse the `export` subcommand. */
 function parseExport(tokens: readonly string[]): WorkflowCommand {
   const [id, format, ...extra] = tokens
@@ -165,6 +184,8 @@ export function parseCommand(rawInput: string): WorkflowCommand {
       return parseExport(rest)
     case 'stop':
       return parseStop(rest)
+    case 'answer':
+      return parseAnswer(rest)
     case undefined:
       return usage('missing subcommand')
     default:
@@ -367,6 +388,35 @@ export async function runWorkflowCommand(
       }
       return { kind: 'success', text: `started run ${runId} for ${command.id}` }
     }
+    case 'answer': {
+      if (options.runtime === undefined) {
+        return {
+          kind: 'error',
+          text: `/${WORKFLOW_COMMAND_NAME} answer is not available yet; the workflow engine milestone implements it.`,
+        }
+      }
+      let result: WorkflowAnswerResult
+      try {
+        result = await options.runtime.answerAsk({ runId: command.runId, answers: [...command.answerTokens] })
+      } catch (error) {
+        // The answer path is designed to answer rather than throw, but the
+        // handler stays defensive; it answers, never throws.
+        return { kind: 'error', text: `answering run "${command.runId}" failed: ${(error as Error).message}` }
+      }
+      switch (result.kind) {
+        case 'answered':
+          return { kind: 'success', text: `answered run ${result.runId}; the run resumes with the answers` }
+        case 'incomplete':
+          return {
+            kind: 'error',
+            text: `answer for run ${result.runId} is incomplete — missing: ${result.missing.join(', ')}; add one token per pending question (e.g. "q1=A")`,
+          }
+        case 'ambiguous':
+          return { kind: 'error', text: `run id prefix is ambiguous: ${result.candidates.join(', ')}` }
+        case 'missing':
+          return { kind: 'error', text: `run "${command.runId}" has no ask waiting for an answer` }
+      }
+    }
     case 'export': {
       const document = findSavedWorkflow(options, command.id)
       if (document === undefined) {
@@ -412,7 +462,7 @@ export async function runWorkflowCommand(
 export function createWorkflowCommand(options: WorkflowCommandOptions): CommandDefinition {
   return {
     name: WORKFLOW_COMMAND_NAME,
-    description: 'List, validate, run, stop, or export saved xl-build workflows.',
+    description: 'List, validate, run, stop, answer, or export saved xl-build workflows.',
     input: { hint: workflowInputHint(options) },
     handler: async (invocation) => runWorkflowCommand(invocation.rawInput, options, invocation.agent),
   }

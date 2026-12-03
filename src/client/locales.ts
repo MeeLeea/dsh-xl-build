@@ -99,6 +99,9 @@ const zh = {
   deleteRunAria: '删除运行 {id} 的会话',
   deleteRunFailed: '删除失败：{reason}',
   deleteRunNoOwner: '找不到该运行的会话',
+  askWaitingBadge: '等待你的答复',
+  askWaitingTail: '· 等待答复',
+  askAnswerHint: '答复提示：/workflow answer <runId> {tokens}',
 } as const
 
 const en = {
@@ -195,6 +198,9 @@ const en = {
   deleteRunAria: 'Delete the session of run {id}',
   deleteRunFailed: 'Delete failed: {reason}',
   deleteRunNoOwner: 'No session found for this run',
+  askWaitingBadge: 'Waiting for your answers',
+  askWaitingTail: '· awaiting answers',
+  askAnswerHint: 'Answer hint: /workflow answer <runId> {tokens}',
 } as const
 
 /** Bilingual keys of the xl-build namespace. */

@@ -3,16 +3,17 @@
  *
  * A run whose engine died without writing a run-end record — the host
  * restarted mid-run, a provider request never returned, the run-root session
- * was archived — leaves both the journal and the run-root session's
- * projection fold stuck on "running" forever: the xlBuild projection only
- * settles a run when a run-end record lands, and no engine exists anymore to
- * write one. This module scans the runs directory for those orphans and
- * settles them durably as cancelled: one synthesized node-end record for
- * every node that started but never ended, then a run-end record, appended
- * to the journal (the durable truth) and to the run-root session's stored
- * log (what the projection folds), with the projection cache row refreshed
- * through a cold fold so the panel settles without waiting for the next
- * session open.
+ * was archived — leaves the journal, the run-root session's projection fold,
+ * AND the initiating conversation's mirrored copy stuck on "running" forever:
+ * the xlBuild projection only settles a run when a run-end record lands, and
+ * no engine exists anymore to write one. This module scans the runs directory
+ * for those orphans and settles them durably as cancelled: one synthesized
+ * node-end record for every node that started but never ended, then a run-end
+ * record, appended to the journal (the durable truth), to the run-root
+ * session's stored log, and to the initiating session's stored log when the
+ * run-start record tagged it (what each projection folds), with each
+ * projection cache row refreshed through a cold fold so the panel and the
+ * conversation card settle without waiting for the next session open.
  */
 
 import { appendFile, readdir, readFile } from 'node:fs/promises'
@@ -59,6 +60,8 @@ export interface OrphanedRun {
   readonly journalPath: string
   /** Run-root session id from the run-start record, when it was recorded. */
   readonly sessionId?: string
+  /** Initiating session id from the run-start record, when it was recorded. */
+  readonly initiatorSessionId?: string
 }
 
 /** One parsed journal line as written by the artifact store. */
@@ -67,6 +70,7 @@ interface JournalLine { name?: unknown, payload?: unknown }
 interface JournalDigest {
   readonly runId: string
   readonly sessionId?: string
+  readonly initiatorSessionId?: string
   readonly hasRunEnd: boolean
   readonly openNodes: readonly { readonly nodeId: string, readonly startedAt: number }[]
   readonly runStartedAt: number
@@ -83,6 +87,7 @@ const JOURNAL_FILE = 'journal.jsonl'
 function digestJournal(lines: readonly string[]): JournalDigest | undefined {
   let runId: string | undefined
   let sessionId: string | undefined
+  let initiatorSessionId: string | undefined
   let hasRunEnd = false
   let runStartedAt = 0
   const started = new Map<string, number>()
@@ -101,6 +106,7 @@ function digestJournal(lines: readonly string[]): JournalDigest | undefined {
       const body = payload as Record<string, unknown>
       if (typeof body.runId === 'string') runId = body.runId
       if (typeof body.sessionId === 'string') sessionId = body.sessionId
+      if (typeof body.initiatorSessionId === 'string') initiatorSessionId = body.initiatorSessionId
     } else if (name === XL_EVENTS.runEnd) {
       hasRunEnd = true
     } else if (name === XL_EVENTS.nodeStart) {
@@ -118,7 +124,14 @@ function digestJournal(lines: readonly string[]): JournalDigest | undefined {
   const openNodes = [...started.entries()]
     .filter(([nodeId]) => !ended.has(nodeId))
     .map(([nodeId, startedAt]) => ({ nodeId, startedAt }))
-  return { runId, hasRunEnd, openNodes, runStartedAt, ...(sessionId !== undefined ? { sessionId } : {}) }
+  return {
+    runId,
+    hasRunEnd,
+    openNodes,
+    runStartedAt,
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(initiatorSessionId !== undefined ? { initiatorSessionId } : {}),
+  }
 }
 
 /**
@@ -153,6 +166,7 @@ export async function scanOrphanedRuns(
       runId: digest.runId,
       journalPath,
       ...(digest.sessionId !== undefined ? { sessionId: digest.sessionId } : {}),
+      ...(digest.initiatorSessionId !== undefined ? { initiatorSessionId: digest.initiatorSessionId } : {}),
     })
   }
   return orphans
@@ -194,12 +208,13 @@ function toSessionEvent(name: XlEventType, payload: XlRecordPayload, seq: number
 }
 
 /**
- * Mirror the settlement records into the run-root session's stored log and
- * refresh the projection cache row through a cold fold. All failures are
+ * Mirror the settlement records into one session's stored log and refresh the
+ * projection cache row through a cold fold. Used for the run-root session and
+ * for the initiating session's mirrored copy alike. All failures are
  * contained by the caller; the journal remains the durable truth when this
  * pass cannot run.
  */
-async function mirrorToRunRootSession(
+async function mirrorToSession(
   sessionId: string,
   records: readonly { name: XlEventType, payload: XlRecordPayload }[],
   sessions: SessionPersistenceFace,
@@ -242,9 +257,25 @@ export async function settleOrphanedRun(
   await appendJournalRecords(orphan.journalPath, records)
   if (orphan.sessionId !== undefined && options.sessions !== undefined) {
     try {
-      await mirrorToRunRootSession(orphan.sessionId, records, options.sessions, options.projections)
+      await mirrorToSession(orphan.sessionId, records, options.sessions, options.projections)
     } catch (error) {
       options.warn?.(`xl-build recovery: run ${orphan.runId} settled in its journal, but mirroring to session ${orphan.sessionId} failed: ${describeRecoveryError(error)}`)
+    }
+  }
+  const initiatorSessionId = digest.initiatorSessionId
+  if (
+    options.sessions !== undefined
+    && initiatorSessionId !== undefined
+    && initiatorSessionId !== orphan.sessionId
+  ) {
+    // The engine mirrors every record to the initiating conversation live;
+    // settle that mirrored copy too so its fold cannot outlive the run. A
+    // run started without an initiating session — or by an engine too old to
+    // record it — carries no initiator id and is skipped.
+    try {
+      await mirrorToSession(initiatorSessionId, records, options.sessions, options.projections)
+    } catch (error) {
+      options.warn?.(`xl-build recovery: run ${orphan.runId} settled in its journal, but mirroring to initiator session ${initiatorSessionId} failed: ${describeRecoveryError(error)}`)
     }
   }
   return orphan.runId

@@ -457,7 +457,7 @@ describe('workflowInputHint', () => {
     writeFileSync(join(dir, 'two.yml'), TWO_PARAM_YAML)
 
     const hint = workflowInputHint({ workflowsDir: dir })
-    expect(hint).toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | ids: release, two')
+    expect(hint).toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | answer <runId> "<answers>" | ids: release, two')
   })
 
   it('keeps the bare grammar when nothing valid is saved', () => {
@@ -465,7 +465,7 @@ describe('workflowInputHint', () => {
     writeFileSync(join(dir, 'broken.yaml'), 'schemaVersion: 1\nid: broken\n')
 
     expect(workflowInputHint({ workflowsDir: dir }))
-      .toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId>')
+      .toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | answer <runId> "<answers>"')
   })
 
   it('deduplicates shipped ids and keeps a shadowed id once', () => {

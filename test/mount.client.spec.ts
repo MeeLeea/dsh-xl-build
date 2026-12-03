@@ -107,6 +107,48 @@ const LIST_WITH_TAGGED_MIRROR = {
   },
 }
 
+// An orphan-settled run: the run-root's fold settled to cancelled while the
+// initiating session's mirrored copy is still folded on running — and that
+// initiator is the more recently updated session, so a first-hit-wins dedupe
+// would let the stale mirror win the merged view.
+const SETTLED_RUN_ROOT_VIEW = {
+  catalog: { agents: [], workflows: [] },
+  runs: [{
+    runId: 'run-stale',
+    workflowId: 'wf',
+    workflowHash: '00000000',
+    sessionId: 'session-run-root',
+    status: 'cancelled',
+    nodes: [],
+    edges: [],
+    artifacts: [],
+    totalDurationMs: 1000,
+  }],
+}
+const RUNNING_INITIATOR_VIEW = {
+  catalog: { agents: [], workflows: [] },
+  runs: [{
+    runId: 'run-stale',
+    workflowId: 'wf',
+    workflowHash: '00000000',
+    sessionId: 'session-run-root',
+    status: 'running',
+    nodes: [],
+    edges: [],
+    artifacts: [],
+  }],
+}
+const LIST_WITH_STALE_MIRROR = {
+  ids: ['session-initiator', 'session-run-root'],
+  byId: { 'session-initiator': { updatedAt: 3, blank: false }, 'session-run-root': { updatedAt: 2, blank: false } },
+  phase: 'ready',
+  projectionsBySession: {
+    'session-initiator': { values: { xlBuild: RUNNING_INITIATOR_VIEW }, state: 'idle', error: null },
+    'session-run-root': { values: { xlBuild: SETTLED_RUN_ROOT_VIEW }, state: 'idle', error: null },
+  },
+}
+type ListState = typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN | typeof LIST_WITH_TAGGED_MIRROR | typeof LIST_WITH_STALE_MIRROR
+
 /** Minimal session wire face: one retained session whose `xlBuild` projection is published. */
 class FakeSessions extends Service {
   /** Live face subscription, recorded so the spec can tell reads from binding. */
@@ -134,10 +176,10 @@ class FakeSessions extends Service {
   }
 
   /** The list snapshot the wire source reads; specs swap it to simulate list refreshes. */
-  listState: typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN = LIST_STATE
+  listState: ListState = LIST_STATE
 
   get list(): {
-    getSnapshot(): typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN
+    getSnapshot(): ListState
     subscribe(listener: () => void): () => void
   } {
     const that = this
@@ -157,7 +199,7 @@ class FakeSessions extends Service {
   readonly listeners: (() => void)[] = []
 
   /** Swap the list snapshot and notify, like a refreshList landing. */
-  publishList(state: typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN): void {
+  publishList(state: ListState): void {
     this.listState = state
     for (const listener of [...this.listeners]) listener()
   }
@@ -459,6 +501,40 @@ it('attributes legacy runs to their unique carrier session and drops them once a
     // The panel face forwards the archive command with stopActivity.
     await face.archiveRunSession('session-run')
     expect(workspaces.archiveCalls).toEqual([{ sessionId: 'session-run', options: { stopActivity: true } }])
+  } finally {
+    await fiber.dispose()
+  }
+  await ctx.fiber.dispose()
+})
+
+it('prefers the settled copy of a run over a more recent running mirror', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  // The wire source reads the workspace archive set when merging session views.
+  new FakeWorkspaces(ctx)
+  const slots = new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeSidebarRight(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const panel = slots.entries('main').find((entry) => entry.component === WorkflowPanel)
+    const face = panel?.inject?.() as XlBuildInjected
+
+    // The initiating session (updatedAt 3) mirrors a run folded on running;
+    // the run-root session (updatedAt 2) folds the same run settled to
+    // cancelled. The merged view must carry the settlement, not the stale
+    // running copy the recency order would pick.
+    sessions.publishList(LIST_WITH_STALE_MIRROR)
+    const merged = face.wire.getSnapshot()
+    expect(merged.view?.runs).toHaveLength(1)
+    expect(merged.view?.runs[0]?.runId).toBe('run-stale')
+    expect(merged.view?.runs[0]?.status).toBe('cancelled')
+    expect(merged.view?.runs[0]?.totalDurationMs).toBe(1000)
+    // The recorded tag, not recency, still names the owner.
+    expect([...(merged.runOwners ?? [])]).toEqual([['run-stale', 'session-run-root']])
   } finally {
     await fiber.dispose()
   }
