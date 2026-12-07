@@ -1,10 +1,9 @@
 /**
  * Unit tests for the run artifact store's declared-artifact scanning: the
- * freshness bound that keeps a node's declarations to the files its own
- * execution could have written, and the unbounded fallback.
+ * pre-run baseline that keeps a node's declarations to the files its own
+ * execution created or rewrote, and the unbounded fallback.
  */
 import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -21,11 +20,8 @@ function ageFile(absPath: string): void {
   utimesSync(absPath, past, past)
 }
 
-/** Wait long enough that a later bound strictly postdates an earlier write. */
-const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 25))
-
 describe('createRunArtifactStore.scanArtifacts', () => {
-  it('resolves patterns to references without a freshness bound', async () => {
+  it('resolves patterns to references without a baseline', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
     mkdirSync(join(cwd, 'doc'))
     writeFileSync(join(cwd, 'doc', 'a.md'), 'a')
@@ -38,43 +34,46 @@ describe('createRunArtifactStore.scanArtifacts', () => {
     expect(refs[1]?.path).toBe('dsh-resource://file/session/sess-1/doc/b.md')
   })
 
-  it('drops leftovers whose mtime and birth time both predate the bound', async () => {
+  it('keeps only files created or rewritten after the baseline snapshot', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
     mkdirSync(join(cwd, 'doc'))
-    const stale = join(cwd, 'doc', 'stale.md')
-    writeFileSync(stale, 'old')
-    ageFile(stale)
-    await tick()
-    const since = Date.now()
-    writeFileSync(join(cwd, 'doc', 'fresh.md'), 'new')
+    writeFileSync(join(cwd, 'doc', 'untouched.md'), 'before')
+    writeFileSync(join(cwd, 'doc', 'rewritten.md'), 'before')
+    const store = storeOver(cwd)
+    const baseline = await store.snapshotArtifacts(['doc/*.md'])
 
-    const refs = await storeOver(cwd).scanArtifacts('n1', ['doc/*.md'], since)
-    expect(refs.map((ref) => ref.id)).toEqual(['doc/fresh.md'])
+    // The node's own writes: one new file and one rewrite of a left file.
+    writeFileSync(join(cwd, 'doc', 'fresh.md'), 'new')
+    writeFileSync(join(cwd, 'doc', 'rewritten.md'), 'rewritten content')
+
+    const refs = await store.scanArtifacts('n1', ['doc/*.md'], baseline)
+    expect(refs.map((ref) => ref.id)).toEqual(['doc/fresh.md', 'doc/rewritten.md'])
   })
 
-  it('keeps a copied-in file whose preserved mtime predates the bound', async () => {
+  it('keeps a copied-in file even when its preserved mtime predates the snapshot', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
     mkdirSync(join(cwd, 'doc'))
-    // Everything below happens after the bound; the copy then ages its mtime
-    // back, the way Copy-Item / `cp -p` preserve the source's timestamps.
-    const since = Date.now() - 60_000
+    const store = storeOver(cwd)
+    const baseline = await store.snapshotArtifacts(['doc/*.md'])
+
+    // The copy happens after the snapshot but carries the source's old mtime,
+    // the way Copy-Item / `cp -p` preserve timestamps.
     const copied = join(cwd, 'doc', 'copied.md')
     writeFileSync(copied, 'copied')
     ageFile(copied)
-    // The keep side relies on a real birth time, so expect the file exactly
-    // when the filesystem reports one distinct from the aged mtime.
-    const info = await stat(copied)
-    const birthIsReal = info.birthtimeMs > info.mtimeMs
 
-    const refs = await storeOver(cwd).scanArtifacts('n1', ['doc/*.md'], since)
-    expect(refs.some((ref) => ref.id === 'doc/copied.md')).toBe(birthIsReal)
+    const refs = await store.scanArtifacts('n1', ['doc/*.md'], baseline)
+    expect(refs.map((ref) => ref.id)).toEqual(['doc/copied.md'])
   })
 
   it('returns nothing without patterns or a cwd', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
     writeFileSync(join(cwd, 'a.md'), 'a')
-    expect(await storeOver(cwd).scanArtifacts('n1', [])).toEqual([])
+    const store = storeOver(cwd)
+    expect(await store.snapshotArtifacts([])).toEqual(new Map())
+    expect(await store.scanArtifacts('n1', [])).toEqual([])
     const rootless = createRunArtifactStore({ runsDir: '', runId: 'r', persistRuns: false, sessionId: 's', cwd: undefined })
+    expect(await rootless.snapshotArtifacts(['*.md'])).toEqual(new Map())
     expect(await rootless.scanArtifacts('n1', ['*.md'])).toEqual([])
   })
 })

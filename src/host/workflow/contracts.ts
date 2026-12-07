@@ -47,6 +47,22 @@ export interface ToolExecutor {
   }): Promise<unknown>
 }
 
+/** What a declared-artifact baseline remembers about one pre-existing file. */
+export interface ArtifactBaselineEntry {
+  /** Modification time at snapshot time. */
+  readonly mtimeMs: number
+  /** Byte size at snapshot time. */
+  readonly size: number
+}
+
+/**
+ * Pre-run snapshot of the files a node's declarations already matched, keyed
+ * by absolute path. The run cwd is shared with earlier runs, so comparing the
+ * post-run scan against this snapshot is what separates this node's writes
+ * from their leftovers.
+ */
+export type ArtifactBaseline = ReadonlyMap<string, ArtifactBaselineEntry>
+
 /**
  * Persisted artifacts and journal for one run.
  *
@@ -64,13 +80,19 @@ export interface RunArtifactStore {
   /** Write one node artifact; returns its reference, or undefined when runs are not persisted. */
   writeArtifact(nodeId: string, filename: string, content: string): ArtifactRef | undefined
   /**
-   * Resolve a node's declared artifact patterns against the run cwd into
-   * file references. `writtenSince` (epoch ms, the node's start) drops files
-   * whose modification and birth times both predate it: the run cwd is shared
-   * with earlier runs, and their leftovers match the same patterns without
-   * being this node's output.
+   * Snapshot the current matches of a node's declared patterns, taken before
+   * the node runs so {@link scanArtifacts} can exclude files the node did not
+   * create or rewrite.
    */
-  scanArtifacts(nodeId: string, patterns: readonly string[], writtenSince?: number): Promise<readonly ArtifactRef[]>
+  snapshotArtifacts(patterns: readonly string[]): Promise<ArtifactBaseline>
+  /**
+   * Resolve a node's declared artifact patterns against the run cwd into file
+   * references. With a `baseline`, only files absent from it or whose size or
+   * modification time changed since the snapshot are kept: earlier runs share
+   * the cwd, and their leftovers match the same patterns without being this
+   * node's output. Without one every match counts.
+   */
+  scanArtifacts(nodeId: string, patterns: readonly string[], baseline?: ArtifactBaseline): Promise<readonly ArtifactRef[]>
 }
 
 /** Host services one workflow run needs. */

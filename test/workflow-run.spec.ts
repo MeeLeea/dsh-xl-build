@@ -3,7 +3,7 @@
  * chain, the run journals durable records, writes artifacts, and settles the
  * summary the command runtime forwards to the initiating session.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -255,14 +255,10 @@ describe('startWorkflowRun', () => {
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
     const workDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-work-'))
     mkdirSync(join(workDir, 'doc'))
-    // An earlier run left files behind in the shared working directory; age
-    // them well back, then let the clock move on so the node start below
-    // strictly postdates their creation.
+    // An earlier run left a matching file behind in the shared working
+    // directory; the pre-run baseline keeps it out of this node's output.
     const stale = join(workDir, 'doc', 'old.design.md')
     writeFileSync(stale, 'old')
-    const past = new Date(Date.now() - 86_400_000)
-    utimesSync(stale, past, past)
-    await new Promise((resolve) => setTimeout(resolve, 25))
     const declared = parseWorkflowDocument({
       schemaVersion: 1,
       id: 'leftover-chain',

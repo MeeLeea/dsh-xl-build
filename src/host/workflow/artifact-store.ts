@@ -12,7 +12,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import type { ArtifactRef } from '../events.ts'
 import { artifactRef, runDir } from '../paths.ts'
 import { matchArtifactFiles } from './artifacts.ts'
-import type { RunArtifactStore } from './contracts.ts'
+import type { ArtifactBaselineEntry, RunArtifactStore } from './contracts.ts'
 
 /** Inputs the artifact store needs: its directory, its addressing session, and persistence. */
 export interface RunArtifactStoreOptions {
@@ -68,7 +68,22 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
         bytes: Buffer.byteLength(content, 'utf8'),
       })
     },
-    async scanArtifacts(nodeId, patterns, writtenSince) {
+    async snapshotArtifacts(patterns) {
+      const cwd = options.cwd
+      const baseline = new Map<string, ArtifactBaselineEntry>()
+      if (cwd === undefined || patterns.length === 0) return baseline
+      for (const absPath of await matchArtifactFiles(cwd, patterns)) {
+        try {
+          const info = await stat(absPath)
+          baseline.set(absPath, { mtimeMs: info.mtimeMs, size: info.size })
+        } catch {
+          // A file vanishing mid-snapshot is simply not baselined; the
+          // post-run scan decides whether it reappeared.
+        }
+      }
+      return baseline
+    },
+    async scanArtifacts(nodeId, patterns, baseline) {
       const cwd = options.cwd
       if (cwd === undefined || patterns.length === 0) return []
       const refs: ArtifactRef[] = []
@@ -76,13 +91,15 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
         let bytes: number | undefined
         try {
           const info = await stat(absPath)
-          // The run cwd is shared with earlier runs, whose leftovers match
-          // the same patterns. A file counts as this node's output when it
-          // was modified since the node started, or created since then: a
-          // copy with a preserved mtime (Copy-Item, `cp -p`, archive
-          // extraction) still shows a fresh birth time, so either timestamp
-          // proves it. Without a bound every match still counts.
-          if (writtenSince !== undefined && info.mtimeMs < writtenSince && info.birthtimeMs < writtenSince) continue
+          // The run cwd is shared with earlier runs, whose leftovers match the
+          // same patterns. The baseline remembers what already matched before
+          // this node started, so an untouched left file stays out while a
+          // file the node created or rewrote counts. Timestamps are compared
+          // to the baseline rather than to the wall clock: filesystem clocks
+          // can lag or round against `Date.now()`, and that comparison made a
+          // node's own first writes look like leftovers.
+          const before = baseline?.get(absPath)
+          if (before !== undefined && before.mtimeMs === info.mtimeMs && before.size === info.size) continue
           bytes = info.size
         } catch {
           // A file vanishing mid-scan keeps its link but loses its size.

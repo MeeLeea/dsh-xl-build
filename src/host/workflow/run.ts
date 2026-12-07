@@ -33,7 +33,7 @@ import { AGENT_ASK_PROTOCOL_TEXT, agentAskQuestions, askAnswersText, textAskQues
 import type { AgentAskAnswer, AgentAskQuestion } from './ask-protocol.ts'
 import { renderedArtifactPatterns } from './artifacts.ts'
 import { NodeExecutionError } from './contracts.ts'
-import type { RunSummary, WorkflowRunHandle, WorkflowRunOptions, XlRecordPayload } from './contracts.ts'
+import type { ArtifactBaseline, RunSummary, WorkflowRunHandle, WorkflowRunOptions, XlRecordPayload } from './contracts.ts'
 import type { WorkflowDocument, WorkflowEdge, WorkflowNode } from './domain.ts'
 import { decideLoopRound, settleRun } from './engine-policy.ts'
 import type { RunOutcome } from './engine-policy.ts'
@@ -435,12 +435,15 @@ class WorkflowRun<P> {
       text: composed.text,
     }))
     const cap = attemptCap(undefined, this.options.document.defaults.maxAttempts)
+    // Snapshot the declared patterns before any attempt runs: earlier attempts'
+    // and earlier runs' leftovers must not be mistaken for this node's output.
+    const baseline = await this.artifactBaseline(node, frame)
     // One sink per node: every attempt's and ask round's activations fold into
     // a single usage figure the node-end record carries.
     const usageSink = createNodeUsageSink()
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const outcome = await this.runKind(scope, node, frame, composed.text, inbound, usageSink, startedAt)
+        const outcome = await this.runKind(scope, node, frame, composed.text, inbound, usageSink, baseline)
         scope.outputs.set(node.id, outcome.output)
         scope.statuses.set(node.id, 'completed')
         for (const artifact of outcome.artifacts) {
@@ -520,7 +523,7 @@ class WorkflowRun<P> {
     composedText: string,
     inbound: readonly NodeInbound[],
     usageSink: NodeUsageSink,
-    startedAt: number,
+    baseline: ArtifactBaseline | undefined,
   ): Promise<{ readonly output: unknown, readonly artifacts: readonly ArtifactRef[], readonly nextNode?: string }> {
     switch (node.kind) {
       case 'input':
@@ -554,9 +557,9 @@ class WorkflowRun<P> {
         return { output: composedText, artifacts: [], nextNode: outcome.nextNode }
       }
       case 'agent':
-        return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: await this.declaredArtifacts(node, frame, startedAt) }
+        return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: await this.declaredArtifacts(node, frame, baseline) }
       case 'script':
-        return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame, startedAt) }
+        return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame, baseline) }
       case 'tool':
         return { output: await this.runToolNode(node, frame), artifacts: [] }
       case 'join':
@@ -569,18 +572,35 @@ class WorkflowRun<P> {
   }
 
   /**
-   * Resolve one node's declared artifacts against the run cwd, keeping only
-   * files written since the node started: the cwd is shared with earlier
-   * runs, whose leftovers match the same patterns without being this node's
-   * output. A failed scan is a missing link, never a failed node: the
-   * declarations describe files the node was asked to leave behind, and
-   * their absence is information.
+   * Snapshot what a node's declarations already match before it runs, so the
+   * post-run scan can tell this node's writes from earlier runs' leftovers.
+   * Only agent and script nodes declare artifacts; a failed snapshot degrades
+   * to no baseline, in which case every match counts.
    */
-  private async declaredArtifacts(node: WorkflowNode, frame: TemplateFrame, startedAt: number): Promise<readonly ArtifactRef[]> {
+  private async artifactBaseline(node: WorkflowNode, frame: TemplateFrame): Promise<ArtifactBaseline | undefined> {
+    if (node.kind !== 'agent' && node.kind !== 'script') return undefined
+    const patterns = renderedArtifactPatterns(node, frame)
+    if (patterns.length === 0) return undefined
+    try {
+      return await this.options.services.artifacts.snapshotArtifacts(patterns)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Resolve one node's declared artifacts against the run cwd, keeping only
+   * files the node created or rewrote since the baseline snapshot: the cwd is
+   * shared with earlier runs, whose leftovers match the same patterns without
+   * being this node's output. A failed scan is a missing link, never a failed
+   * node: the declarations describe files the node was asked to leave behind,
+   * and their absence is information.
+   */
+  private async declaredArtifacts(node: WorkflowNode, frame: TemplateFrame, baseline: ArtifactBaseline | undefined): Promise<readonly ArtifactRef[]> {
     const patterns = renderedArtifactPatterns(node, frame)
     if (patterns.length === 0) return []
     try {
-      return await this.options.services.artifacts.scanArtifacts(node.id, patterns, startedAt)
+      return await this.options.services.artifacts.scanArtifacts(node.id, patterns, baseline)
     } catch {
       return []
     }
