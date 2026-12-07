@@ -373,19 +373,24 @@ function readCatalog(ctx: ClientContext, sessionId: SessionId): unknown {
 }
 
 /**
- * Register the run card's ask-answer submitter: one queued prompt into the
- * session whose conversation shows the card (usually the initiating session,
- * which also carries the mirrored records). The retained binding exists
- * exactly while that session is live in the client, so a detached session
- * resolves false and the card falls back to its command hint.
+ * Register the run card's ask-answer submitter: one slash-command admission
+ * into the session whose conversation shows the card (usually the initiating
+ * session, which also carries the mirrored records). The composed
+ * `/workflow answer` line runs through the command channel, not the chat
+ * pipeline, so answering an ask never starts an LLM turn: the host executes
+ * the command and the engine resolves the pending round directly. The retained
+ * binding exists exactly while that session is live in the client, so a
+ * detached session resolves false and the card falls back to its command
+ * hint. An unmatched line (a host without the command registered) also
+ * resolves false for the same fallback.
  * @param ctx - browser services.
  */
 function registerAskSubmit(ctx: ClientContext): void {
   const submit = async (sessionId: SessionId, text: string): Promise<boolean> => {
     const binding = ctx.sessions.binding(sessionId)
     if (binding === undefined) return false
-    const result = await binding.session.prompt([{ type: 'text', text }], 'queue')
-    return result.ok
+    const result = await binding.session.command(text)
+    return result.ok && result.value.matched
   }
   registerAskSubmitter(submit)
   ctx.effect(() => () => unregisterAskSubmitter(submit), 'client-ui-xl-build: ask submitter')

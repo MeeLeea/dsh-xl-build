@@ -1,6 +1,7 @@
 /** The xl-build client surfaces — dictionaries, the `@` source, panel slots — follow plugin disposal. */
 import { Context, Service } from '@deepseek-ai/cordis'
 import { expect, it, vi } from 'vitest'
+import { submitAskText } from '../src/client/ask-submit.ts'
 import { apply as mountClient, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
@@ -154,15 +155,32 @@ class FakeSessions extends Service {
   /** Live face subscription, recorded so the spec can tell reads from binding. */
   readonly faceSubscribe = vi.fn<() => () => void>(() => () => {})
 
+  /** Command lines admitted through the session's command channel. */
+  readonly commandCalls: string[] = []
+
+  /** Whether the next command admission matches a registered command. */
+  commandMatched = true
+
+  /**
+   * Chat prompts seen on the fake face: the ask submitter must never use
+   * them (a chat prompt costs a full LLM turn), so specs assert emptiness.
+   */
+  readonly promptCalls: { parts: unknown, mode: string }[] = []
+
   constructor(ctx: Context) {
     super(ctx, 'sessions')
   }
 
   binding(sessionId: string): {
-    session: { projections: { faceOf: (key: string) => { getSnapshot: () => unknown, subscribe: () => () => void } } }
+    session: {
+      projections: { faceOf: (key: string) => { getSnapshot: () => unknown, subscribe: () => () => void } }
+      command: (line: string) => Promise<{ ok: boolean, value: { matched: boolean } }>
+      prompt: (parts: unknown, mode: string) => Promise<{ ok: boolean }>
+    }
   } | undefined {
     if (sessionId !== 'session-1') return undefined
     const subscribe = this.faceSubscribe
+    const that = this
     return {
       session: {
         projections: {
@@ -170,6 +188,14 @@ class FakeSessions extends Service {
             getSnapshot: () => (key === 'xlBuild' ? CATALOG : undefined),
             subscribe,
           }),
+        },
+        command: async (line: string) => {
+          that.commandCalls.push(line)
+          return { ok: true, value: { matched: that.commandMatched } }
+        },
+        prompt: async (parts: unknown, mode: string) => {
+          that.promptCalls.push({ parts, mode })
+          return { ok: true }
         },
       },
     }
@@ -538,6 +564,42 @@ it('prefers the settled copy of a run over a more recent running mirror', async 
   } finally {
     await fiber.dispose()
   }
+  await ctx.fiber.dispose()
+})
+
+it('answers asks through the session command channel, never the chat prompt', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
+  new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeSidebarRight(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const line = '/workflow answer run-1 "q1=方案A"'
+    // The mounted submitter admits the composed line through the session's
+    // command channel: pure admission semantics, no LLM turn.
+    expect(await submitAskText('session-1', line)).toBe(true)
+    expect(sessions.commandCalls).toEqual([line])
+    expect(sessions.promptCalls).toEqual([])
+
+    // An unmatched line (a host without the command registered) resolves
+    // false so the card falls back to its copyable command hint.
+    sessions.commandMatched = false
+    expect(await submitAskText('session-1', line)).toBe(false)
+    expect(sessions.promptCalls).toEqual([])
+
+    // A detached session has no live binding to carry the admission.
+    expect(await submitAskText('session-other', line)).toBe(false)
+  } finally {
+    await fiber.dispose()
+  }
+
+  // Disposal withdraws the submitter: no transport remains.
+  expect(await submitAskText('session-1', '/workflow answer run-1 "q1=方案A"')).toBe(false)
   await ctx.fiber.dispose()
 })
 

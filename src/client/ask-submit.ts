@@ -3,8 +3,10 @@
  * pending ask's questions as clickable option chips and text inputs, then
  * submits one `/workflow answer` command into the session whose conversation
  * shows the card. The submitter closure is registered by the client mount
- * (which owns the sessions service); the component imports only this module,
- * so no plugin-to-plugin value import enters the bundle.
+ * (which owns the sessions service) and admits the line through the session's
+ * command channel — pure admission semantics, no LLM turn; the component
+ * imports only this module, so no plugin-to-plugin value import enters the
+ * bundle.
  */
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { XlBuildRunCardAskQuestion } from './run-card/definition.ts'
@@ -15,10 +17,11 @@ export type XlBuildAskDraftAnswer =
   | { readonly kind: 'text', readonly text: string }
 
 /**
- * Submit one chat message into a session through the retained binding.
+ * Submit one `/workflow answer` command into a session through the retained
+ * binding, via the session's command channel (no chat prompt, no LLM turn).
  * @returns false when no submitter is mounted, the session has no live
- * binding, or the host rejects the prompt — the card then falls back to the
- * copyable command hint.
+ * binding, or the host does not match the command — the card then falls back
+ * to the copyable command hint.
  */
 export type XlBuildAskSubmitter = (sessionId: SessionId, text: string) => Promise<boolean>
 
@@ -43,11 +46,11 @@ export function unregisterAskSubmitter(fn: XlBuildAskSubmitter): void {
 }
 
 /**
- * Submit one chat message into a session; transport failures resolve false
- * instead of rejecting so the card can show its fallback hint.
+ * Submit one `/workflow answer` command into a session; transport failures
+ * resolve false instead of rejecting so the card can show its fallback hint.
  * @param sessionId - the session whose conversation carries the card.
- * @param text - the message text (the composed `/workflow answer` command).
- * @returns whether the host admitted the prompt.
+ * @param text - the command line (the composed `/workflow answer` command).
+ * @returns whether the host admitted and matched the command.
  */
 export async function submitAskText(sessionId: SessionId, text: string): Promise<boolean> {
   const fn = submitter
