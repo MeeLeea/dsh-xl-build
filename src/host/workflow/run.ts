@@ -440,7 +440,7 @@ class WorkflowRun<P> {
     const usageSink = createNodeUsageSink()
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const outcome = await this.runKind(scope, node, frame, composed.text, inbound, usageSink)
+        const outcome = await this.runKind(scope, node, frame, composed.text, inbound, usageSink, startedAt)
         scope.outputs.set(node.id, outcome.output)
         scope.statuses.set(node.id, 'completed')
         for (const artifact of outcome.artifacts) {
@@ -520,6 +520,7 @@ class WorkflowRun<P> {
     composedText: string,
     inbound: readonly NodeInbound[],
     usageSink: NodeUsageSink,
+    startedAt: number,
   ): Promise<{ readonly output: unknown, readonly artifacts: readonly ArtifactRef[], readonly nextNode?: string }> {
     switch (node.kind) {
       case 'input':
@@ -553,9 +554,9 @@ class WorkflowRun<P> {
         return { output: composedText, artifacts: [], nextNode: outcome.nextNode }
       }
       case 'agent':
-        return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: await this.declaredArtifacts(node, frame) }
+        return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: await this.declaredArtifacts(node, frame, startedAt) }
       case 'script':
-        return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame) }
+        return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame, startedAt) }
       case 'tool':
         return { output: await this.runToolNode(node, frame), artifacts: [] }
       case 'join':
@@ -568,15 +569,18 @@ class WorkflowRun<P> {
   }
 
   /**
-   * Resolve one node's declared artifacts against the run cwd. A failed scan
-   * is a missing link, never a failed node: the declarations describe files
-   * the node was asked to leave behind, and their absence is information.
+   * Resolve one node's declared artifacts against the run cwd, keeping only
+   * files written since the node started: the cwd is shared with earlier
+   * runs, whose leftovers match the same patterns without being this node's
+   * output. A failed scan is a missing link, never a failed node: the
+   * declarations describe files the node was asked to leave behind, and
+   * their absence is information.
    */
-  private async declaredArtifacts(node: WorkflowNode, frame: TemplateFrame): Promise<readonly ArtifactRef[]> {
+  private async declaredArtifacts(node: WorkflowNode, frame: TemplateFrame, startedAt: number): Promise<readonly ArtifactRef[]> {
     const patterns = renderedArtifactPatterns(node, frame)
     if (patterns.length === 0) return []
     try {
-      return await this.options.services.artifacts.scanArtifacts(node.id, patterns)
+      return await this.options.services.artifacts.scanArtifacts(node.id, patterns, startedAt)
     } catch {
       return []
     }

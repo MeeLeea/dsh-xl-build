@@ -102,6 +102,11 @@ const zh = {
   askWaitingBadge: '等待你的答复',
   askWaitingTail: '· 等待答复',
   askAnswerHint: '答复提示：/workflow answer <runId> {tokens}',
+  askInputPlaceholder: '输入答复…',
+  askSubmit: '提交答复',
+  askSubmitting: '提交中…',
+  askSubmitted: '已提交，运行将继续',
+  askSubmitFailed: '提交失败，可重试或用命令作答',
 } as const
 
 const en = {
@@ -201,6 +206,11 @@ const en = {
   askWaitingBadge: 'Waiting for your answers',
   askWaitingTail: '· awaiting answers',
   askAnswerHint: 'Answer hint: /workflow answer <runId> {tokens}',
+  askInputPlaceholder: 'Type your answer…',
+  askSubmit: 'Submit answers',
+  askSubmitting: 'Submitting…',
+  askSubmitted: 'Submitted; the run continues',
+  askSubmitFailed: 'Submission failed; retry or answer via the command',
 } as const
 
 /** Bilingual keys of the xl-build namespace. */

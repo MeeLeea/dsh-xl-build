@@ -23,7 +23,8 @@ nodes:
       为目标芯粒的 SystemC CModel 开发产出设计文档（只读检查，不写生成文件）。
       目标芯粒与需求：{{input.requirement}}。
       只读检查工作目录已有的工程目录（inc/、src/、json_config/、CMakeLists.txt 与已有依赖）；尚无工程目录时以需求为准。
-      任何会改变生成文件、接口、构建行为或默认参数的未决项（含 resourcesRoot、need_driver、pack、芯粒名等）都必须按 ask 提问规范经 ask.questions 向用户提问；
+      按 cmodel-designer brief 的 ask 触发规则执行：facts 四项无法从需求与工程推断 → ask，可推断 → 直接填入 facts；
+      接口/行为级自由决策（TLM payload 编码与位宽、量化/钳位/外推等数值行为、cfg 协议字段、激励波形）需求未明示且无用户确认记录 → 一律经 ask.questions 向用户提问，工程先例只能作推荐默认值，不得替代提问；
       未决项不得只写进设计文档或待确认清单，只有全部确定后才输出 status: "done"；
       任务尾部出现「用户已答复上一轮 ask 的提问」块时逐题采用答复填入 facts 并输出 status: "done"，不要重复提问。
     context: { from: memory }

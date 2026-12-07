@@ -3,7 +3,7 @@
  * chain, the run journals durable records, writes artifacts, and settles the
  * summary the command runtime forwards to the initiating session.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -144,6 +144,7 @@ describe('startWorkflowRun', () => {
     const notice = runNoticeText(summary, runsDir)
     expect(notice).toContain(runId)
     expect(notice).toContain('Output: ' + join(runsDir, runId, 'artifacts', 'done', 'output.md'))
+    expect(notice).toContain('Automated notification')
   })
 
   it('records the task an agent actually starts with, dropping inbound its context ignores', async () => {
@@ -194,8 +195,6 @@ describe('startWorkflowRun', () => {
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
     const workDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-work-'))
     mkdirSync(join(workDir, 'doc'))
-    writeFileSync(join(workDir, 'doc', 'design.md'), '# design')
-    writeFileSync(join(workDir, 'notes.md'), 'notes')
     const declared = parseWorkflowDocument({
       schemaVersion: 1,
       id: 'declared-chain',
@@ -212,7 +211,17 @@ describe('startWorkflowRun', () => {
         { id: 'e2', from: 'worker', to: 'done', kind: 'flow' },
       ],
     })
-    const { services, records } = testHarness(stubRunner(completedResult('worked')), 'run-scan', runsDir, workDir)
+    // The worker writes its declared files while it runs, the way a real
+    // agent node leaves its deliverables behind.
+    const writerRunner: AgentRunner<Agent> = {
+      start: async () => {
+        writeFileSync(join(workDir, 'doc', 'design.md'), '# design')
+        writeFileSync(join(workDir, 'notes.md'), 'notes')
+        return { childId: 'child-1', result: Promise.resolve(completedResult('worked')), dispose: async () => {} }
+      },
+      disposeAll: async () => {},
+    }
+    const { services, records } = testHarness(writerRunner, 'run-scan', runsDir, workDir)
     const summary = await startWorkflowRun<Agent>({
       document: declared,
       inputs: { topic: 'notes' },
@@ -237,8 +246,62 @@ describe('startWorkflowRun', () => {
     expect(workerEnd?.artifacts.map((artifact) => artifact.path)).toContain('dsh-resource://file/session/run-root-session/doc/design.md')
 
     const notice = runNoticeText(summary, runsDir)
-    expect(notice).toContain('Files: doc/design.md, notes.md')
+    // Declared node files are the run card's job; the notice never enumerates them.
+    expect(notice).not.toContain('Files:')
     expect(notice).toContain('Output: ' + join(runsDir, 'run-scan', 'artifacts', 'done', 'output.md'))
+  })
+
+  it('skips leftover files from earlier runs when declaring node artifacts', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const workDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-work-'))
+    mkdirSync(join(workDir, 'doc'))
+    // An earlier run left files behind in the shared working directory; age
+    // them well back, then let the clock move on so the node start below
+    // strictly postdates their creation.
+    const stale = join(workDir, 'doc', 'old.design.md')
+    writeFileSync(stale, 'old')
+    const past = new Date(Date.now() - 86_400_000)
+    utimesSync(stale, past, past)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    const declared = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'leftover-chain',
+      name: 'Leftover Chain',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [{ name: 'topic', required: true }] },
+        { kind: 'agent', id: 'worker', agent: 'researcher', task: 'Work {{input.topic}}', artifacts: ['doc/*.md'] },
+        { kind: 'output', id: 'done', value: '{{nodes.worker}}' },
+      ],
+      outputs: { result: '{{nodes.done}}' },
+      edges: [
+        { id: 'e1', from: 'start', to: 'worker', kind: 'flow' },
+        { id: 'e2', from: 'worker', to: 'done', kind: 'flow' },
+      ],
+    })
+    const writerRunner: AgentRunner<Agent> = {
+      start: async () => {
+        writeFileSync(join(workDir, 'doc', 'fresh.design.md'), 'fresh')
+        return { childId: 'child-1', result: Promise.resolve(completedResult('worked')), dispose: async () => {} }
+      },
+      disposeAll: async () => {},
+    }
+    const { services } = testHarness(writerRunner, 'run-leftover', runsDir, workDir)
+    const summary = await startWorkflowRun<Agent>({
+      document: declared,
+      inputs: { topic: 'demo' },
+      runId: 'run-leftover',
+      limits: LIMITS,
+      services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    const scanned = summary.artifacts.filter((artifact) => artifact.nodeId === 'worker')
+    expect(scanned.map((artifact) => artifact.id)).toEqual(['doc/fresh.design.md'])
+    const notice = runNoticeText(summary, runsDir)
+    // No Files: enumeration means leftovers cannot leak into the notice either.
+    expect(notice).not.toContain('Files:')
+    expect(notice).not.toContain('old.design.md')
   })
 
   it('fails the run when the agent ends with an error and reports the failure', async () => {

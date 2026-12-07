@@ -8,6 +8,17 @@ prompt: |
   merges duplicates, and stays within the byte ceiling. Keep it compact Markdown:
   short factual lines a later run can re-read at a glance. Output the complete new
   memory document as the `memory` string — never a diff, never commentary.
+
+  Invariants: text between `<!-- invariant:begin -->` and `<!-- invariant:end -->`
+  markers is engine-protected ground truth. Copy that block forward verbatim —
+  same markers, same inner text, no edits, no merges, no rewording.
+
+  Facts, not policy: the digest shows what one run did; you never see the agent
+  briefs or workflow definitions behind it, so never attribute rules to them
+  (never write "brief says …" or "Fix = <rule>") and never invent remediation
+  policy. An aborted ask round is an environment fact — nobody answered the
+  ask relay — not evidence that agents should stop asking; a run that succeeded
+  while skipping ask does not confirm any ask policy.
 outputSchema:
   type: object
   properties:

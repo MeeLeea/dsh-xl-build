@@ -130,6 +130,51 @@ describe('xlBuildRunDefinition', () => {
     expect(data.members[0]?.status).toBe('interrupted')
   })
 
+  it('folds ask-waiting into the card data and clears it on ask-settled', () => {
+    const waiting = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/node-start', { version: 1, runId: 'run-1', nodeId: 'designer', kind: 'agent', attempt: 1, frame: { id: 'f1' }, startedAt: 1, inputsDigest: 'd' }),
+      at(3, 'plugin:xl-build/ask-waiting', {
+        version: 1, runId: 'run-1', nodeId: 'designer', round: 0,
+        questions: [
+          { id: 'name', question: '芯粒命名用哪个？', header: '命名', options: [{ label: '方案A', description: '第一个方案' }, { label: '方案B' }] },
+          { id: 'pack', question: '完成后要打包吗？' },
+        ],
+      }),
+    ])
+    expect(waiting.data.askWaiting).toEqual({
+      nodeId: 'designer', round: 0,
+      questions: [
+        { id: 'name', question: '芯粒命名用哪个？', header: '命名', options: [{ label: '方案A', description: '第一个方案' }, { label: '方案B' }] },
+        { id: 'pack', question: '完成后要打包吗？' },
+      ],
+    })
+
+    const settled = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, questions: [{ id: 'name', question: '芯粒命名？' }] }),
+      at(3, 'plugin:xl-build/ask-settled', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, outcome: 'answered', answers: [{ id: 'name', selected: ['方案A'] }] }),
+    ])
+    expect(settled.data.askWaiting).toBeUndefined()
+  })
+
+  it('keeps the ask waiting when the settled record misses the node or round', () => {
+    const base = [
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 1, questions: [{ id: 'name', question: '芯粒命名？' }] }),
+    ]
+    expect(fold([...base, at(3, 'plugin:xl-build/ask-settled', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, outcome: 'aborted' })]).data.askWaiting).toBeDefined()
+    expect(fold([...base, at(3, 'plugin:xl-build/ask-settled', { version: 1, runId: 'run-1', nodeId: 'builder', round: 1, outcome: 'aborted' })]).data.askWaiting).toBeDefined()
+  })
+
+  it('ignores an ask-waiting record whose questions are malformed', () => {
+    const { data } = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, questions: [{ question: '缺少 id' }] }),
+    ])
+    expect(data.askWaiting).toBeUndefined()
+  })
+
   it('ignores high-frequency records and records without a runId', () => {
     expect(xlBuildRunDefinition.match(at(1, 'plugin:xl-build/node-input', { version: 1, runId: 'run-1', text: '', edges: [] }))).toBeNull()
     expect(xlBuildRunDefinition.match(at(2, 'plugin:xl-build/edge-transfer', { version: 1, runId: 'run-1', edgeId: 'e', from: 'a', to: 'b', kind: 'flow', format: 'text', bytes: 3 }))).toBeNull()
@@ -161,6 +206,62 @@ describe('XlBuildRunCard render', () => {
     expect(markup).toContain(zh.cardAttempt.replace('{attempt}', '2'))
     expect(markup).toContain(zh.memoryKept.replace('{reason}', 'invalid memory payload'))
     expect(markup).toContain(zh['cardStatus.skipped'])
+  })
+
+  it('renders the interactive ask panel with chips, inputs, and the submit button', () => {
+    const node = {
+      key: 'run-1', kind: 'xl-build-run', id: 'run-1', target: 'chat',
+      anchorSeq: 1, location: { kind: 'session' }, visibility: 'visible',
+      data: {
+        name: 'chain',
+        status: 'running',
+        askWaiting: {
+          nodeId: 'designer',
+          round: 0,
+          questions: [
+            { id: 'name', question: '芯粒命名用哪个？', header: '命名', options: [{ label: '方案A', description: '第一个方案' }, { label: '方案B' }] },
+            { id: 'note', question: '补充说明？' },
+          ],
+        },
+        members: [
+          { seq: 2, label: 'designer', kind: 'agent', attempt: 1, status: 'running' },
+        ],
+      },
+    }
+    const props = { node, t }
+    const markup = renderToStaticMarkup(<XlBuildRunCard {...(props as never)} />)
+    expect(markup).toContain(zh.askWaitingBadge)
+    expect(markup).toContain('芯粒命名用哪个？')
+    expect(markup).toContain('方案A')
+    expect(markup).toContain('方案B')
+    expect(markup).toContain(zh.askInputPlaceholder)
+    expect(markup).toContain(zh.askSubmit)
+    // the hint template's <runId> is HTML-escaped in static markup; assert its stable parts
+    expect(markup).toContain('答复提示：/workflow answer')
+    expect(markup).toContain('q1=方案A q2=答案')
+    expect(markup).toContain(zh.askWaitingTail)
+    // option chips are buttons (option A carries its description tooltip); the free-text question is an input
+    expect(markup).toContain('<button')
+    expect(markup).toContain('title="第一个方案"')
+    expect(markup).toContain('<input')
+  })
+
+  it('renders no ask panel once the ask settled', () => {
+    const node = {
+      key: 'run-1', kind: 'xl-build-run', id: 'run-1', target: 'chat',
+      anchorSeq: 1, location: { kind: 'session' }, visibility: 'visible',
+      data: {
+        name: 'chain',
+        status: 'running',
+        members: [
+          { seq: 2, label: 'designer', kind: 'agent', attempt: 1, status: 'running' },
+        ],
+      },
+    }
+    const props = { node, t }
+    const markup = renderToStaticMarkup(<XlBuildRunCard {...(props as never)} />)
+    expect(markup).not.toContain(zh.askWaitingBadge)
+    expect(markup).not.toContain(zh.askSubmit)
   })
 })
 

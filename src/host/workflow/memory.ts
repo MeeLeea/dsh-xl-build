@@ -6,6 +6,10 @@
  * `context: { from: 'memory' }` preamble; after the run ends one curation activation
  * rewrites it wholesale. A missing file or a disabled switch yields the empty string
  * so workflows stay portable across deployments.
+ *
+ * Text between the invariant markers survives every curation verbatim: the engine
+ * re-asserts the previous block over the curator's rewrite, because the curator
+ * rewrites wholesale and once mis-derived a "no-ask rule" from an unattended abort.
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -109,6 +113,47 @@ function structuredMemory(structured: unknown): string | undefined {
 }
 
 /**
+ * Markers around the engine-preserved invariant block. Keep the marker strings in
+ * sync with the memory-curator prompt, which instructs the curator to copy the
+ * block forward verbatim; the engine enforces it regardless of what it does.
+ */
+export const INVARIANT_BEGIN = '<!-- invariant:begin -->'
+export const INVARIANT_END = '<!-- invariant:end -->'
+
+const INVARIANT_SPAN = /<!--\s*invariant:begin\s*-->[\s\S]*?<!--\s*invariant:end\s*-->/
+
+/**
+ * Extract the invariant block (markers included) from a memory document.
+ * @param memory - the document that may carry one invariant block.
+ * @returns the first marked span verbatim, or '' when the document has none.
+ */
+export function extractInvariantBlock(memory: string): string {
+  const match = INVARIANT_SPAN.exec(memory)
+  return match === null ? '' : match[0]
+}
+
+/**
+ * Re-assert the previous invariant block over the curator's rewrite. The rewrite
+ * is kept as-is when it already carries the block verbatim; otherwise any block
+ * the rewrite did carry is stripped and the authoritative one appended, with the
+ * rewrite trimmed so the combined document stays within the byte ceiling.
+ * @param curated - the curator's rewritten memory.
+ * @param block - the previous invariant block, markers included ('' when none).
+ * @param maxBytes - the memory byte ceiling.
+ * @returns the memory text to persist.
+ */
+export function enforceInvariantBlock(curated: string, block: string, maxBytes: number): string {
+  if (block === '' || curated.includes(block)) return curated
+  const blockBytes = Buffer.byteLength(block, 'utf8')
+  const head = curated.replace(INVARIANT_SPAN, '').trimEnd()
+  if (head === '') return blockBytes > maxBytes ? cutToBytes(block, maxBytes) : block
+  const room = maxBytes - blockBytes - 2 // the joining blank line
+  const trimmed = room <= 0 ? '' : cutToBytes(head, room).trimEnd()
+  if (trimmed === '') return blockBytes > maxBytes ? cutToBytes(block, maxBytes) : block
+  return trimmed + '\n\n' + block
+}
+
+/**
  * Create the memory curation queue.
  * @param options - the shared agent runner, the curator config slice, and the
  *   memory directory and ceiling.
@@ -170,13 +215,16 @@ export function createMemoryCurator<P>(options: {
       await emit('kept', { reason: `curated memory is ${bytes} bytes, over the ${options.memoryMaxBytes}-byte ceiling` })
       return
     }
+    // The invariant block is engine ground truth: whatever the rewrite did to
+    // it is undone here so no curation can drop or reword it.
+    const final = enforceInvariantBlock(memory, extractInvariantBlock(previousMemory), options.memoryMaxBytes)
     try {
-      await writeMemoryFile(options.memoryDir, input.workflowId, memory)
+      await writeMemoryFile(options.memoryDir, input.workflowId, final)
     } catch (error) {
       await emit('kept', { reason: `memory write failed: ${(error as Error).message}` })
       return
     }
-    await emit('updated', { bytes })
+    await emit('updated', { bytes: Buffer.byteLength(final, 'utf8') })
   }
   return {
     curate: (input) => {

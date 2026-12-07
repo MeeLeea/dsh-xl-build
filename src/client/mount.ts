@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { XlBuildIcon } from './XlBuildIcon.tsx'
+import { registerAskSubmitter, unregisterAskSubmitter } from './ask-submit.ts'
 import { NS, en, zh, type XlBuildKey } from './locales.ts'
 import { CATALOG_PROJECTION_KEY, catalogAgentsFromProjection, createMentionSource } from './mention.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -372,10 +373,30 @@ function readCatalog(ctx: ClientContext, sessionId: SessionId): unknown {
 }
 
 /**
+ * Register the run card's ask-answer submitter: one queued prompt into the
+ * session whose conversation shows the card (usually the initiating session,
+ * which also carries the mirrored records). The retained binding exists
+ * exactly while that session is live in the client, so a detached session
+ * resolves false and the card falls back to its command hint.
+ * @param ctx - browser services.
+ */
+function registerAskSubmit(ctx: ClientContext): void {
+  const submit = async (sessionId: SessionId, text: string): Promise<boolean> => {
+    const binding = ctx.sessions.binding(sessionId)
+    if (binding === undefined) return false
+    const result = await binding.session.prompt([{ type: 'text', text }], 'queue')
+    return result.ok
+  }
+  registerAskSubmitter(submit)
+  ctx.effect(() => () => unregisterAskSubmitter(submit), 'client-ui-xl-build: ask submitter')
+}
+
+/**
  * Register the localized xl-build surfaces.
  * @param ctx - browser services.
  */
 function registerUi(ctx: ClientContext): void {
+  registerAskSubmit(ctx)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'client-ui-xl-build: dictionaries')
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.inputTriggers.registerSource(createMentionSource({

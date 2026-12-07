@@ -68,14 +68,22 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
         bytes: Buffer.byteLength(content, 'utf8'),
       })
     },
-    async scanArtifacts(nodeId, patterns) {
+    async scanArtifacts(nodeId, patterns, writtenSince) {
       const cwd = options.cwd
       if (cwd === undefined || patterns.length === 0) return []
       const refs: ArtifactRef[] = []
       for (const absPath of await matchArtifactFiles(cwd, patterns)) {
         let bytes: number | undefined
         try {
-          bytes = (await stat(absPath)).size
+          const info = await stat(absPath)
+          // The run cwd is shared with earlier runs, whose leftovers match
+          // the same patterns. A file counts as this node's output when it
+          // was modified since the node started, or created since then: a
+          // copy with a preserved mtime (Copy-Item, `cp -p`, archive
+          // extraction) still shows a fresh birth time, so either timestamp
+          // proves it. Without a bound every match still counts.
+          if (writtenSince !== undefined && info.mtimeMs < writtenSince && info.birthtimeMs < writtenSince) continue
+          bytes = info.size
         } catch {
           // A file vanishing mid-scan keeps its link but loses its size.
         }

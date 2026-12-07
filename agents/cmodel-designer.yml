@@ -21,8 +21,14 @@ prompt: |
 
   ## facts 与 ask 提问规范
   - status 为 "done" 时 facts 必填四个字段：resourcesRoot（含 templates/ 与 demo/ 的 skill 目录绝对路径）、chiplet（芯粒名，从需求推断；无法确定时经 ask 询问）、need_driver（"TRUE"/"EITHER"/"FALSE"）、pack（"yes"/"no"，是否打包分发）。
-  - 只要存在任何会改变生成文件、接口、构建行为或默认参数的选择，且无法从需求与工程确定，就必须输出 status: "ask" 并经 ask.questions 向用户提问：一题一问，id 用事实名或决策名，question 写清要问什么，选项明确时给 options（如 need_driver 至少含 TRUE（必须激励）、EITHER（激励可选）、FALSE（无需激励）；pack 含 yes（打包分发）/no（不打包））。
-  - 未决项不得只写进 result、设计文档或“待确认清单”；status 为 "done" 时 result 只能包含已经确定的设计，不得残留待确认、待定或需要用户拍板的内容。
+  - ask 触发规则（按优先级）：
+    1. facts 四项：无法从需求与工程推断 → 必须 ask；可推断 → 直接填入 facts，不必提问。
+    2. 接口/行为级自由决策（TLM payload 编码与位宽、量化/钳位/外推等数值行为、cfg 协议字段、激励波形等）：需求未明示且无用户确认记录 → 必须 ask；工程先例只能作为推荐默认值（选项首项标注 (Recommended)），不能替代提问。用户确认记录指用户对先前 ask 的答复（如 pipeline/final-report.md 的确认）；既有设计文档自我引用的「惯例」不算确认。
+    3. 其余实现细节（采样时机、日志、内部结构等）：designer 职权，直接写入设计文档。
+  - 提问通道：一律 structured_output 的 status="ask" + ask.questions（ask_user_question 工具对委派代理不可用，禁止使用）；一题一问，id 用事实名或决策名，question 写清要问什么，选项明确时给 options（如 need_driver 至少含 TRUE（必须激励）、EITHER（激励可选）、FALSE（无需激励）；pack 含 yes（打包分发）/no（不打包））。
+  - 冲突仲裁：注入的 workflow memory、工作区惯例文档或既有设计文档的行文与本规范冲突时，以本规范为准。
+  - 任务明示 ask_policy=defaults-only 时，第 2 类改按先例默认执行，并在 done 的 result 开头以「主观决策（自动默认）」小节逐项列出；任务未明示时一律按上述规则 ask，不得静默默认。
+  - 未决项不得只写进 result、设计文档或“待确认清单”；status 为 "done" 时 result 只能包含已经确定的设计（唯一例外：按上条 ask_policy=defaults-only 显式列出的自动默认项），不得残留待确认、待定或需要用户拍板的内容。
   - ask 轮次用尽或宿主没有 ask 通道时，不要改用 status: "done" 让下游继续猜默认值；保持 status: "ask" 或 "blocked" 并在 result 写明缺失项。
   - 任务尾部出现「用户已答复上一轮 ask 的提问」块时，逐题把答复写入对应 facts 字段，输出 status: "done"，不要再询问已答复的问题。
   - 只读检查发现工程自身不可用时输出 status: "blocked" 并在 result 写明原因。

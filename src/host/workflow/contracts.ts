@@ -63,8 +63,14 @@ export interface RunArtifactStore {
   appendJournal(name: XlEventType, payload: XlRecordPayload): Promise<void>
   /** Write one node artifact; returns its reference, or undefined when runs are not persisted. */
   writeArtifact(nodeId: string, filename: string, content: string): ArtifactRef | undefined
-  /** Resolve a node's declared artifact patterns against the run cwd into file references. */
-  scanArtifacts(nodeId: string, patterns: readonly string[]): Promise<readonly ArtifactRef[]>
+  /**
+   * Resolve a node's declared artifact patterns against the run cwd into
+   * file references. `writtenSince` (epoch ms, the node's start) drops files
+   * whose modification and birth times both predate it: the run cwd is shared
+   * with earlier runs, and their leftovers match the same patterns without
+   * being this node's output.
+   */
+  scanArtifacts(nodeId: string, patterns: readonly string[], writtenSince?: number): Promise<readonly ArtifactRef[]>
 }
 
 /** Host services one workflow run needs. */

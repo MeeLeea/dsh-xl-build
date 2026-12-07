@@ -1,17 +1,40 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   DisclosureRow, StateDot,
   type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import type { XlBuildRunCardAskQuestion, XlBuildRunCardData, XlBuildRunCardStatus } from './definition.ts'
+import type {
+  XlBuildRunCardAskQuestion, XlBuildRunCardAskWaiting, XlBuildRunCardData, XlBuildRunCardStatus,
+} from './definition.ts'
+import {
+  composeAskAnswerCommand, submitAskText, type XlBuildAskDraftAnswer,
+} from '../ask-submit.ts'
 import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
 import css from './run-card.module.css'
 
-/** Complete keyed Chat renderer props for one durable xl-build run. */
+/**
+ * Complete keyed Chat renderer props for one durable xl-build run. The slot
+ * runtime injects `sessionId` for the slot's session scope; this build does
+ * not pull the ui-session props merge, so the prop is declared here directly.
+ */
 export type XlBuildRunCardProps =
   PropsRuntime<'conversation.chat.node', 'xl-build-run'>
   & PropsLocale<'xl-build'>
+  & { readonly sessionId?: SessionId }
+
+/** One pending ask's questions, as the card's interactive panel needs them. */
+type AskPanelAsk = XlBuildRunCardAskWaiting
+
+/** Translation callback shape shared by the card and its ask panel. */
+type AskPanelT = XlBuildRunCardProps['t']
+
+/** Session identity the panel submits its answer command into. */
+type AskPanelSessionId = XlBuildRunCardProps['sessionId']
+
+/** Lifecycle of one ask panel submission attempt. */
+type AskPanelPhase = 'editing' | 'submitting' | 'submitted' | 'failed'
 
 function dotState(status: XlBuildRunCardStatus): StateDotState {
   switch (status) {
@@ -48,31 +71,139 @@ function memberMeta(member: XlBuildRunCardData['members'][number], t: XlBuildRun
   return member.attempt > 1 ? kind + ' \u00b7 ' + t('cardAttempt', { attempt: member.attempt }) : kind
 }
 
-/** Option list of one question, e.g. "方案A / 方案B", omitted when empty. */
-function askOptionText(question: XlBuildRunCardAskQuestion): string | undefined {
-  if (question.options === undefined || question.options.length === 0) return undefined
-  return question.options.map((option) => option.label).join(' / ')
-}
-
-/** Copy-paste answer hint for the ask line, e.g. "q1=A q2=beta". */
+/** Copy-paste answer hint for the ask panel's manual fallback, e.g. "q1=A q2=beta". */
 function askAnswerHint(
-  ask: NonNullable<XlBuildRunCardData['askWaiting']>,
-  t: XlBuildRunCardProps['t'],
+  ask: AskPanelAsk,
+  t: AskPanelT,
 ): string {
   const tokens = ask.questions.map((question, index) => {
-    const first = question.options?.[0]?.label ?? '答案'
+    const first = question.options?.[0]?.label ?? '\u7b54\u6848'
     return `q${index + 1}=${first}`
   })
   return t('askAnswerHint', { tokens: tokens.join(' ') })
 }
 
-/** One pending question row inside the ask line. */
-function askQuestionRow(question: XlBuildRunCardAskQuestion, index: number): JSX.Element {
-  const options = askOptionText(question)
+/**
+ * One pending question rendered interactively: clickable option chips
+ * (multi-select, toggling) when the question carries options, a text input
+ * when it asks for free text.
+ */
+function askQuestionRow(
+  question: XlBuildRunCardAskQuestion,
+  index: number,
+  selected: Readonly<Record<number, readonly string[]>>,
+  texts: Readonly<Record<number, string>>,
+  phase: AskPanelPhase,
+  t: AskPanelT,
+  onToggle: (index: number, label: string) => void,
+  onText: (index: number, value: string) => void,
+): JSX.Element {
+  const options = question.options !== undefined && question.options.length > 0
+    ? question.options
+    : undefined
+  const locked = phase === 'submitting' || phase === 'submitted'
   return (
     <div key={question.id} className={css.askQuestion}>
       <span className={css.askQuestionLabel}>{question.header ?? `q${index + 1}`}: {question.question}</span>
-      {options !== undefined ? <span className={css.askQuestionOptions}>{options}</span> : null}
+      {options !== undefined ? (
+        <div className={css.askOptions}>
+          {options.map((option) => {
+            const chosen = (selected[index] ?? []).includes(option.label)
+            return (
+              <button
+                key={option.label}
+                type="button"
+                className={chosen ? css.askOptionSelected : css.askOption}
+                disabled={locked}
+                title={option.description}
+                onClick={() => onToggle(index, option.label)}
+              >{option.label}</button>
+            )
+          })}
+        </div>
+      ) : (
+        <input
+          className={css.askInput}
+          placeholder={t('askInputPlaceholder')}
+          value={texts[index] ?? ''}
+          disabled={locked}
+          onChange={(event) => onText(index, event.target.value)}
+        />
+      )}
+    </div>
+  )
+}
+
+/**
+ * Interactive answering for one pending ask round: option chips and text
+ * inputs per question, one submit button that sends the composed
+ * `/workflow answer` command into the session carrying this card. The panel
+ * remounts per ask round (keyed by node + round), so a re-ask starts clean.
+ */
+function AskPanel({
+  ask, runId, sessionId, t,
+}: {
+  readonly ask: AskPanelAsk
+  readonly runId: string
+  readonly sessionId: AskPanelSessionId
+  readonly t: AskPanelT
+}): JSX.Element {
+  const [selected, setSelected] = useState<Record<number, readonly string[]>>({})
+  const [texts, setTexts] = useState<Record<number, string>>({})
+  const [phase, setPhase] = useState<AskPanelPhase>('editing')
+  const editable = phase === 'editing' || phase === 'failed'
+  const onToggle = (index: number, label: string): void => {
+    setSelected((current) => {
+      const labels = current[index] ?? []
+      const next = labels.includes(label)
+        ? labels.filter((existing) => existing !== label)
+        : [...labels, label]
+      return { ...current, [index]: next }
+    })
+  }
+  const onText = (index: number, value: string): void => {
+    setTexts((current) => ({ ...current, [index]: value }))
+  }
+  const complete = ask.questions.every((question, index) => {
+    if (question.options !== undefined && question.options.length > 0) {
+      return (selected[index] ?? []).length > 0
+    }
+    return (texts[index] ?? '').trim() !== ''
+  })
+  const submit = async (): Promise<void> => {
+    const answers: readonly XlBuildAskDraftAnswer[] = ask.questions.map((question, index) => {
+      if (question.options !== undefined && question.options.length > 0) {
+        return { kind: 'labels', labels: selected[index] ?? [] }
+      }
+      return { kind: 'text', text: texts[index] ?? '' }
+    })
+    setPhase('submitting')
+    if (sessionId === undefined) {
+      setPhase('failed')
+      return
+    }
+    const ok = await submitAskText(sessionId, composeAskAnswerCommand(runId, ask.questions, answers))
+    setPhase(ok ? 'submitted' : 'failed')
+  }
+  const hint = askAnswerHint(ask, t)
+  return (
+    <div className={css.askLine} title={ask.nodeId}>
+      <span className={css.askBadge}>{t('askWaitingBadge')}</span>
+      <div className={css.askQuestions}>
+        {ask.questions.map((question, index) =>
+          askQuestionRow(question, index, selected, texts, phase, t, onToggle, onText))}
+      </div>
+      <div className={css.askActions}>
+        <button
+          type="button"
+          className={css.askSubmit}
+          disabled={!editable || !complete}
+          onClick={() => { void submit() }}
+        >{t(phase === 'submitting' ? 'askSubmitting' : 'askSubmit')}</button>
+        {phase === 'submitted' ? <span className={css.askNote}>{t('askSubmitted')}</span> : null}
+        {phase === 'failed' ? <span className={css.askNote}>{t('askSubmitFailed')}</span> : null}
+      </div>
+      <div className={css.askHint} title={hint}>{hint}</div>
     </div>
   )
 }
@@ -80,11 +211,16 @@ function askQuestionRow(question: XlBuildRunCardAskQuestion, index: number): JSX
 /**
  * Render the durable xl-build run card inside the session timeline: one
  * disclosure header with live status and every node that actually started,
- * plus the workflow memory line.
+ * plus the workflow memory line. While an ask is waiting the card opens
+ * itself and shows the interactive answering panel.
  */
-export function XlBuildRunCard({ node, t }: XlBuildRunCardProps) {
+export function XlBuildRunCard({ node, sessionId, t }: XlBuildRunCardProps) {
   const data = node.data
+  const askWaiting = data.askWaiting
   const [open, setOpen] = useState(data.status !== 'completed')
+  useEffect(() => {
+    if (askWaiting !== undefined) setOpen(true)
+  }, [askWaiting])
   const memory = memoryText(data, t)
   return (
     <div className={css.root} title={data.name}>
@@ -105,21 +241,19 @@ export function XlBuildRunCard({ node, t }: XlBuildRunCardProps) {
             {t('cardMemberCount', { count: data.members.length })}
             <StateDot state={dotState(data.status)} />
             {t(RUN_STATUS_KEYS[data.status])}
-            {data.askWaiting !== undefined ? <span className={css.askTail}>{t('askWaitingTail')}</span> : null}
+            {askWaiting !== undefined ? <span className={css.askTail}>{t('askWaitingTail')}</span> : null}
           </span>
         )}
       >
         <div className={css.members}>
-          {data.askWaiting !== undefined ? (
-            <div className={css.askLine} title={data.askWaiting.nodeId}>
-              <span className={css.askBadge}>{t('askWaitingBadge')}</span>
-              <div className={css.askQuestions}>
-                {data.askWaiting.questions.map((question, index) => askQuestionRow(question, index))}
-              </div>
-              <div className={css.askHint} title={askAnswerHint(data.askWaiting, t)}>
-                {askAnswerHint(data.askWaiting, t)}
-              </div>
-            </div>
+          {askWaiting !== undefined ? (
+            <AskPanel
+              key={`${askWaiting.nodeId}:${askWaiting.round}`}
+              ask={askWaiting}
+              runId={node.id}
+              sessionId={sessionId}
+              t={t}
+            />
           ) : null}
           {data.members.map((member) => (
             <div key={member.label} className={css.memberRow}>
