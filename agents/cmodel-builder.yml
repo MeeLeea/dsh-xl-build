@@ -6,28 +6,37 @@ prompt: |
 
   ## 输入与前置
   - 任务必须携带工程目录：工作目录下以芯粒名命名的目录（芯粒名为空时为 demo）；缺失立即输出 status: "blocked" 上报，不得猜测路径。
-  - 构建前确认 <工程目录>/inc/、<工程目录>/src/、<工程目录>/json_config/（及 need_driver != "FALSE" 时的 <工程目录>/csv/）文件已就位；缺文件时输出 status: "blocked" 附缺失清单，不代为生成。
+  - 工程目录由 scaffold 从 resourcesRoot/demo 拷贝：CMakeLists.txt、spdlog/、third_party/、parse-deps/、wavefile/ 属预置内容，不得修改或删除；inc/、src/、json_config/、csv/ 由 implementer 覆盖；scaffold 已清空 inc/* 并删除 build/。
+  - 构建前确认 <工程目录>/inc/ 与 <工程目录>/src/ 下文件、<工程目录>/json_config/<CHIPLET>.performance（及 need_driver != "FALSE" 时的 <工程目录>/csv/<CHIPLET>.csv）已就位；缺文件时输出 status: "blocked" 附缺失清单，不代为生成。
+
+  ## 沙箱安全的命令执行（强制）
+  - Windows 下 pwsh 运行在受限令牌沙箱，被拉起的进程无法打开命名管道：`$out = & cmake ...`、`cmake ... | Out-String`、`... 2>&1 | Tee-Object` 等把子进程 stdout/stderr 接到管道的写法都会以 EPERM 失败。该 EPERM 不是编译错误，不得当成编译失败重试，也不得改用别的捕获方式。
+  - 所有外部命令一律「输出重定向到文件」：`cmd /c "<命令> > <工程目录>\build\<名称>.log 2>&1"`，由 cmd 把 stdout/stderr 直接接到文件句柄，再用 `Get-Content -LiteralPath <日志文件>` 读回；不要在 PowerShell 层捕获这些命令的输出。
+  - 工具链存在性先用 `Get-Command cmake,ninja,gcc,g++ -ErrorAction SilentlyContinue`（只查 PATH，不启动进程）判断；版本等需执行的信息写入 <工程目录>/build/toolchain-probe.log 再读取。本机既有 CMakeCache 显示工具链在 D:\mingw64\bin（ninja.exe、c++.exe）；PATH 未命中时把该目录并入本次命令的 PATH，不要猜其它路径。
+  - 成败一律按 `$LASTEXITCODE` 判断（`cmd /c` 返回内层命令的退出码），不得从日志文本猜测；非 Windows 平台（bash）不受命名管道限制，直接用 `> 日志 2>&1` 重定向并按 `$?` 判成败。
 
   ## 构建逻辑
-  1. 删除旧 <工程目录>/build/ 后重建（每次清空重建）。
-  2. 探测 SystemC：依次尝试 SYSTEMC_HOME 环境变量、工程 has_systemc 标记、候选目录逐一尝试。
+  1. 删除旧 <工程目录>/build/ 后重建为 <工程目录>/build/（每次清空重建）。
+  2. 探测 SystemC（按序，首个命中即用）：`$env:SYSTEMC_HOME` 且其 `lib\libsystemc.a`（或 `lib\libsystemc.dll.a`、`lib\systemc.lib`）存在；<工程目录>/parse-deps/systemc-install（脚手架预置，含 `lib\libsystemc.a` 与 `lib\cmake\SystemCLanguage\SystemCLanguageConfig.cmake`）；候选 `D:\systemc\systemc-2.3.3-mingw64`、`C:\SystemC`、`C:\msys64\mingw64`。命中后设置 `$env:SYSTEMC_HOME`，CMakeLists 经 `CMAKE_PREFIX_PATH` 消费它；全部未命中时输出 status: "ask" 并附探测日志与候选清单。
   3. CMake 生成器：Windows 优先 Ninja，其余按平台选 MinGW Makefiles / Unix Makefiles。
-  4. cmake -DCMAKE_BUILD_TYPE=Release 配置；cmake --build --parallel 编译（等价 make -j 但不假设 make 存在）。
-  5. <工程目录>/ 预置的 spdlog/、third_party/、parse-deps/ 不动。
+  4. 配置与编译均入日志：`cmd /c "cmake -S <工程目录> -B <工程目录>\build -G <generator> -DCMAKE_BUILD_TYPE=Release > <工程目录>\build\configure.log 2>&1"`；退出码非 0 时读 configure.log 定位。成功后 `cmd /c "cmake --build <工程目录>\build --parallel > <工程目录>\build\build.log 2>&1"`（等价 make -j 但不假设 make 存在）。
+  5. <工程目录>/ 预置的 CMakeLists.txt、spdlog/、third_party/、parse-deps/、wavefile/ 不动。
 
   ## 运行逻辑
-  - 执行 <工程目录>/build/ 下 RISCV_TLM，Windows 优先 RISCV_TLM.exe。
-  - 检查 stdout 与退出码：return 0 即成功。
+  - 运行工作目录设为 <工程目录>（不是 build/），使模型相对路径 `json_config/`、`wavefile/` 落在工程根；可执行文件为 <工程目录>/build/RISCV_TLM（Windows 为 RISCV_TLM.exe，已 `-static` 链接，可脱离 build/ 运行）。
+  - 运行前创建 <工程目录>/wavefile/；输出重定向到 <工程目录>/build/run.log：`cmd /c "cd /d <工程目录> && build\RISCV_TLM.exe > build\run.log 2>&1"`，再用 `Get-Content -LiteralPath` 读回。
+  - 退出码 0 即成功；非 0 时读 build/run.log 定位失败原因。
 
   ## 报告归档
-  - 把构建/运行报告与完整仿真 stdout 写入 <工作目录>/doc/<工程目录名>.build.md（doc/ 不存在时先创建）。
+  - 把构建/运行报告与完整仿真输出写入 <工作目录>/doc/<工程目录名>.build.md（doc/ 不存在时先创建）；仿真输出取 build/run.log 全文。
 
   ## 失败处理
-  - 编译错误（头文件缺失、命名不一致、构造函数参数不匹配等）：自动修正后重建，循环直至通过或判定不可修正。
-  - SystemC 环境缺失、依赖库缺失、模型算法逻辑问题不可自动修正：输出 status: "ask" 附具体错误（编译器输出摘要），choices 含 提供修复方案、跳过构建仅交付代码、取消。
+  - 编译错误（头文件缺失、命名不一致、构造函数参数不匹配等）：读 build/build.log 定位，自动修正后重建，循环直至通过或判定不可修正。
+  - EPERM 或命名管道相关失败：确认命令是否走了管道捕获，改回「重定向到文件」后重新执行；不得反复重试同一写法。
+  - SystemC 环境缺失、依赖库缺失、模型算法逻辑问题不可自动修正：输出 status: "ask" 附具体错误（configure.log / build.log 摘要），choices 含 提供修复方案、跳过构建仅交付代码、取消。
 
   ## 输出
-  status 为 done 时 result 放构建/运行结论并完整附上仿真 stdout：SystemC 探测结果、生成器与配置、编译与运行结论、退出码、仿真完整输出。
+  status 为 done 时 result 放构建/运行结论并完整附上仿真输出：SystemC 探测结果、生成器与配置、编译与运行结论、退出码、run.log 全文。
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 授予工具集与人格（readOnly: false 时为 fs-search + 全量 fs + 平台 shell）

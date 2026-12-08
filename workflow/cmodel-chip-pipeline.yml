@@ -82,9 +82,11 @@ nodes:
     kind: agent
     agent: cmodel-builder
     task: |
-      构建并运行工程目录中的 CModel 工程：清理重建 <工程目录>/build/，探测 SystemC，cmake -DCMAKE_BUILD_TYPE=Release 配置后 cmake --build --parallel，运行 RISCV_TLM 检查 stdout 与退出码；可自动修正的编译错误修正后重建。
+      构建并运行工程目录中的 CModel 工程：删除旧 <工程目录>/build/ 后重建，探测 SystemC，cmake -DCMAKE_BUILD_TYPE=Release 配置后 cmake --build --parallel，运行 RISCV_TLM 检查退出码与 build/run.log；可自动修正的编译错误修正后重建。
+      沙箱约束：Windows 受限令牌下 cmake/ninja/gcc 无法经 piped stdio 捕获输出（EPERM）；所有外部命令用 cmd /c 把 stdout/stderr 重定向到 <工程目录>/build/<名称>.log，再用 Get-Content 读回，按 $LASTEXITCODE 判成败。
+      SystemC 线索：$env:SYSTEMC_HOME，或工程目录预置的 parse-deps/systemc-install（lib/libsystemc.a 与 lib/cmake/SystemCLanguage/SystemCLanguageConfig.cmake）。
       工程目录：工作目录下 {{nodes.designer.facts.chiplet}}（为空时为 demo）。
-      把构建/运行报告与完整仿真 stdout 写入 <工作目录>/doc/<工程目录名>.build.md；result 放结论并完整附上仿真 stdout。
+      把构建/运行报告与完整仿真输出（build/run.log 全文）写入 <工作目录>/doc/<工程目录名>.build.md；result 放结论并完整附上仿真输出。
       实现产物清单见入边载荷；确认文件就位后再构建，缺文件时 status: "blocked" 附缺失清单。
     context: { lastMessages: 1 }
     artifacts:

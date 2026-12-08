@@ -112,10 +112,11 @@
 | `timeoutMs` | `1800000` |
 | `outputSchema` | §2.1 封装(构建/运行报告放 `result`;不可自动修正的失败经 `ask` 上报) |
 
-继承(文件落位已归 implementer,本角色不再拷贝部署,只确认文件就位后构建;构建/运行报告与完整仿真 stdout 写 `<工作目录>/doc/<工程目录名>.build.md`,result 附结论与完整仿真输出):
+继承(文件落位已归 implementer,本角色不再拷贝部署,只确认文件就位后构建;构建/运行报告与完整仿真输出(`<工程目录>/build/run.log` 全文)写 `<工作目录>/doc/<工程目录名>.build.md`,result 附结论与完整仿真输出):
 
-- 构建逻辑(build.sh 完整语义):删除旧 `<工程目录>/build/` 后重建;探测 SystemC(`SYSTEMC_HOME` 环境变量、`has_systemc`、候选目录逐一尝试);Windows 优先 Ninja 生成器,其余按平台选 MinGW Makefiles / Unix Makefiles;`cmake -DCMAKE_BUILD_TYPE=Release` 配置;`cmake --build --parallel` 编译(等价 `make -j` 但不假设 make 存在)。
-- 运行逻辑(run.sh 完整语义):执行 `<工程目录>/build/` 下的 RISCV_TLM,Windows 优先 `RISCV_TLM.exe`;检查 stdout 与退出码,`return 0` 为成功(L293-296)。
+- 沙箱安全命令执行:win32 的 `standard` preset shell 是受限令牌下的 pwsh,被拉起进程无法打开命名管道,`$out = & cmake ...`、`| Out-String`、`2>&1 | Tee-Object` 等捕获写法必然 EPERM。全部外部命令改走 `cmd /c "<命令> > <工程目录>\build\<名称>.log 2>&1"`,再用 `Get-Content` 读回;工具链存在性用 `Get-Command`(不启动进程)判断,成败按 `$LASTEXITCODE`,不得把 EPERM 当编译错误重试。
+- 构建逻辑(build.sh 完整语义):删除旧 `<工程目录>/build/` 后重建;探测 SystemC:优先 `$env:SYSTEMC_HOME` 且其 `lib/libsystemc.a`(或 `lib/libsystemc.dll.a`、`lib/systemc.lib`)存在,其次脚手架预置的 `<工程目录>/parse-deps/systemc-install`(含 `lib/libsystemc.a` 与 `lib/cmake/SystemCLanguage/SystemCLanguageConfig.cmake`),再试 `D:\systemc\systemc-2.3.3-mingw64`、`C:\SystemC`、`C:\msys64\mingw64`;命中后设 `$env:SYSTEMC_HOME`,CMakeLists 经 `CMAKE_PREFIX_PATH` 消费。Windows 优先 Ninja(本机既有构建的工具链在 `D:\mingw64\bin`),其余按平台选 MinGW Makefiles / Unix Makefiles;`cmake -DCMAKE_BUILD_TYPE=Release` 配置;`cmake --build --parallel` 编译(等价 `make -j` 但不假设 make 存在)。
+- 运行逻辑(run.sh 完整语义):工作目录设为 `<工程目录>` 而非 `build/`,使模型相对路径 `json_config/`、`wavefile/` 落在工程根;运行前创建 `wavefile/`,执行 `build/RISCV_TLM`(Windows 为 `RISCV_TLM.exe`,已 `-static` 链接),输出重定向到 `build/run.log` 后读回;退出码 0 为成功(L293-296)。
 - 编译错误自动修正循环(L295-309):头文件缺失、命名不一致、构造函数参数不匹配等自动修正后重建;SystemC 环境、依赖缺失、模型算法逻辑不可自动修正时经 `ask` 上报具体错误。
 
 ### 3.5 `cmodel-reviewer`(评审)
