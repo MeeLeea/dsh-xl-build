@@ -8,6 +8,7 @@ import {
   nodeInputRecord,
   nodeStartRecord,
   runEndRecord,
+  runRetriedRecord,
   runStartRecord,
 } from '../src/host/workflow/journal.ts'
 
@@ -74,6 +75,39 @@ describe('journal builders', () => {
     expect(nodeEndRecord({
       runId: 'r1', nodeId: 'n1', status: 'completed', durationMs: 7, artifacts: [], output: undefined,
     }).outputDigest).toBe(digestOf('null'))
+  })
+
+  it('builds the run-retried record with a stamped retry time', () => {
+    const before = Date.now()
+    const record = runRetriedRecord({
+      runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: ['n1', 'n2'],
+    })
+    const after = Date.now()
+    expect(record).toEqual({
+      version: 1,
+      runId: 'r1',
+      workflowId: 'w1',
+      workflowHash: 'h1',
+      reusedNodeIds: ['n1', 'n2'],
+      retriedAt: expect.any(Number),
+    })
+    expect(record.retriedAt).toBeGreaterThanOrEqual(before)
+    expect(record.retriedAt).toBeLessThanOrEqual(after)
+    // The builder copies the list, so a later mutation cannot rewrite the record.
+    const ids: string[] = ['n1']
+    const copied = runRetriedRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: ids })
+    ids.push('n2')
+    expect(copied.reusedNodeIds).toEqual(['n1'])
+
+    expect(runRetriedRecord({
+      runId: 'r1', workflowId: 'w1', workflowHash: 'h1',
+      sessionId: 'run-root-1', initiatorSessionId: 'initiator-1', reusedNodeIds: [],
+    })).toMatchObject({ version: 1, sessionId: 'run-root-1', initiatorSessionId: 'initiator-1' })
+
+    expect(runRetriedRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: [] }))
+      .not.toHaveProperty('sessionId')
+    expect(runRetriedRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: [] }))
+      .not.toHaveProperty('initiatorSessionId')
   })
 
   it('carries node token usage through and omits it when unreported', () => {

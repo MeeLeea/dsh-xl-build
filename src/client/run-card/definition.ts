@@ -15,6 +15,7 @@ import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/c
 
 /** Protocol record names of the xl-build run family (mirrors src/host/events.ts). */
 const RUN_START = 'plugin:xl-build/run-start'
+const RUN_RETRIED = 'plugin:xl-build/run-retried'
 const NODE_START = 'plugin:xl-build/node-start'
 const NODE_END = 'plugin:xl-build/node-end'
 const NODE_ERROR = 'plugin:xl-build/node-error'
@@ -22,7 +23,7 @@ const RUN_END = 'plugin:xl-build/run-end'
 const MEMORY_UPDATED = 'plugin:xl-build/memory-updated'
 const ASK_WAITING = 'plugin:xl-build/ask-waiting'
 const ASK_SETTLED = 'plugin:xl-build/ask-settled'
-const UPDATE_TYPES = new Set([NODE_START, NODE_END, NODE_ERROR, RUN_END, MEMORY_UPDATED, ASK_WAITING, ASK_SETTLED])
+const UPDATE_TYPES = new Set([RUN_RETRIED, NODE_START, NODE_END, NODE_ERROR, RUN_END, MEMORY_UPDATED, ASK_WAITING, ASK_SETTLED])
 
 /** Status shown on the run card for the run itself and each member. */
 export type XlBuildRunCardStatus =
@@ -73,6 +74,10 @@ export interface XlBuildRunCardData {
   readonly memory?: XlBuildRunCardMemory
   /** Pending ask questions relayed to the user; present while an answer is awaited. */
   readonly askWaiting?: XlBuildRunCardAskWaiting
+  /** Present while a settled failed/cancelled run can be retried from its journal. */
+  readonly retryable?: true
+  /** Present once a run-retried record re-opened this run: the nodes whose outputs were reused. */
+  readonly retried?: { readonly reusedNodeIds: readonly string[] }
   readonly members: readonly XlBuildRunCardMember[]
 }
 
@@ -158,6 +163,8 @@ export interface RunState {
   readonly outcome?: 'completed' | 'failed' | 'cancelled'
   readonly memory?: XlBuildRunCardMemory
   readonly askWaiting?: XlBuildRunCardAskWaiting | undefined
+  /** Present once a run-retried record re-opened this run. */
+  readonly retried?: { readonly reusedNodeIds: readonly string[] }
 }
 
 function upsertMember(state: RunState, member: MemberState): RunState {
@@ -195,6 +202,8 @@ function projectRun(
 ): XlBuildRunCardData {
   const interrupted = state.outcome === undefined && turnAbandoned(location)
   const status: XlBuildRunCardStatus = state.outcome ?? (interrupted ? 'interrupted' : 'running')
+  const retryable = (state.outcome === 'failed' || state.outcome === 'cancelled')
+    && state.askWaiting === undefined
   const members = state.members.map((member): XlBuildRunCardMember => ({
     seq: member.seq,
     label: member.nodeId,
@@ -206,6 +215,8 @@ function projectRun(
     name: state.workflowId,
     status,
     members,
+    ...retryable ? { retryable: true as const } : {},
+    ...state.retried !== undefined ? { retried: state.retried } : {},
     ...state.memory !== undefined ? { memory: state.memory } : {},
     ...state.askWaiting !== undefined ? { askWaiting: state.askWaiting } : {},
   }
@@ -260,6 +271,23 @@ export const xlBuildRunDefinition: ConversationNodeDefinition<RunState> = {
       const nodeId = stringField(data, 'nodeId')
       if (nodeId === undefined) return state
       return withMemberStatus(state, nodeId, 'failed')
+    }
+    if (type === RUN_RETRIED) {
+      // The run re-opened at a breakpoint: the settled marks clear, the member
+      // list restarts from the retry attempt (every reused node re-records its
+      // start/end), and the memory keeps only what start injected.
+      const reused = fieldOf(data, 'reusedNodeIds')
+      const reusedNodeIds = Array.isArray(reused)
+        ? reused.filter((id): id is string => typeof id === 'string')
+        : []
+      const injectedBytes = state.memory?.injectedBytes
+      return {
+        workflowId: stringField(data, 'workflowId') ?? state.workflowId,
+        members: [],
+        askWaiting: undefined,
+        retried: { reusedNodeIds },
+        ...injectedBytes !== undefined ? { memory: { injectedBytes } satisfies XlBuildRunCardMemory } : {},
+      }
     }
     if (type === RUN_END) {
       const outcome = stringField(data, 'outcome')

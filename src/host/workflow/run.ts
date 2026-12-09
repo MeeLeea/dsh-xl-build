@@ -33,7 +33,14 @@ import { AGENT_ASK_PROTOCOL_TEXT, agentAskQuestions, askAnswersText, textAskQues
 import type { AgentAskAnswer, AgentAskQuestion } from './ask-protocol.ts'
 import { renderedArtifactPatterns } from './artifacts.ts'
 import { NodeExecutionError } from './contracts.ts'
-import type { ArtifactBaseline, RunSummary, WorkflowRunHandle, WorkflowRunOptions, XlRecordPayload } from './contracts.ts'
+import type {
+  ArtifactBaseline,
+  RunSummary,
+  WorkflowRunHandle,
+  WorkflowRunOptions,
+  WorkflowResumeSeed,
+  XlRecordPayload,
+} from './contracts.ts'
 import type { WorkflowDocument, WorkflowEdge, WorkflowNode } from './domain.ts'
 import { decideLoopRound, settleRun } from './engine-policy.ts'
 import type { RunOutcome } from './engine-policy.ts'
@@ -51,6 +58,7 @@ import {
   nodeInputRecord,
   nodeStartRecord,
   runEndRecord,
+  runRetriedRecord,
   runStartRecord,
 } from './journal.ts'
 import { composeNodeInput } from './node-input.ts'
@@ -212,16 +220,22 @@ class WorkflowRun<P> {
       this.memory = this.options.services.readMemory(this.options.document.id)
       await this.options.services.artifacts.init(this.options.document)
       this.resolveInputs()
-      await this.record(XL_EVENTS.runStart, runStartRecord({
-        runId: this.runId,
-        workflowId: this.options.document.id,
-        workflowHash: digestOf(JSON.stringify(this.options.document)),
-        ...this.options.selfNodeId !== undefined ? { selfNodeId: this.options.selfNodeId } : {},
-        ...this.options.services.runRootSessionId !== undefined ? { sessionId: this.options.services.runRootSessionId } : {},
-        ...this.options.services.initiatorSessionId !== undefined ? { initiatorSessionId: this.options.services.initiatorSessionId } : {},
-        ...this.memory !== '' ? { memoryBytes: Buffer.byteLength(this.memory, 'utf8') } : {},
-        inputs: this.xlInputs(),
-      }))
+      if (this.options.resume !== undefined) {
+        // A retry: seed from this run's own journal instead of starting fresh,
+        // writing the run-retried segment boundary in place of run-start.
+        await this.seedResume()
+      } else {
+        await this.record(XL_EVENTS.runStart, runStartRecord({
+          runId: this.runId,
+          workflowId: this.options.document.id,
+          workflowHash: digestOf(JSON.stringify(this.options.document)),
+          ...this.options.selfNodeId !== undefined ? { selfNodeId: this.options.selfNodeId } : {},
+          ...this.options.services.runRootSessionId !== undefined ? { sessionId: this.options.services.runRootSessionId } : {},
+          ...this.options.services.initiatorSessionId !== undefined ? { initiatorSessionId: this.options.services.initiatorSessionId } : {},
+          ...this.memory !== '' ? { memoryBytes: Buffer.byteLength(this.memory, 'utf8') } : {},
+          inputs: this.xlInputs(),
+        }))
+      }
       await this.runGraph(this.topScope())
       const settlement = settleRun(this.options.document, this.statuses)
       outcome = settlement.outcome ?? 'failed'
@@ -251,6 +265,77 @@ class WorkflowRun<P> {
       artifacts: [...this.artifacts],
       failures: [...this.failures],
       outputs: this.renderedOutputs(),
+    }
+  }
+
+  /**
+   * Seed a retry from this run's own journal: restore the completed nodes'
+   * outputs, artifacts, and router selections; re-record each restored node's
+   * settlement so the new segment's fold mirrors the full member list; replay
+   * the edge transfers so downstream nodes receive their inbound payloads;
+   * then let `runGraph` continue from the first node that never settled.
+   * Answered ask rounds replay inside `relayAskRound`. The loader dropped
+   * entries whose persisted output is missing or digest-mismatched, so every
+   * entry here is reused with confidence; unknown node ids are skipped
+   * defensively (the hash guard upstream already rejects changed documents).
+   */
+  private async seedResume(): Promise<void> {
+    const seed: WorkflowResumeSeed = this.options.resume!
+    const scope = this.topScope()
+    const nodeById = new Map(this.options.document.nodes.map((node) => [node.id, node]))
+    // Router selections restore first: branch gating must be answerable
+    // before the scheduler looks at any branch sibling.
+    for (const [routerId, target] of seed.selections) scope.selections.set(routerId, target)
+    for (const [nodeId, entry] of seed.completed) {
+      if (!nodeById.has(nodeId)) continue
+      this.outputs.set(nodeId, entry.output)
+      this.statuses.set(nodeId, 'completed')
+      for (const artifact of entry.artifacts) {
+        if (this.artifacts.some((existing) => existing.nodeId === artifact.nodeId && existing.id === artifact.id)) continue
+        this.artifacts.push(artifact)
+      }
+    }
+    const reusedIds = [...seed.completed.keys()].filter((nodeId) => nodeById.has(nodeId))
+    await this.record(XL_EVENTS.runRetried, runRetriedRecord({
+      runId: this.runId,
+      workflowId: this.options.document.id,
+      workflowHash: digestOf(JSON.stringify(this.options.document)),
+      ...this.options.services.runRootSessionId !== undefined ? { sessionId: this.options.services.runRootSessionId } : {},
+      ...this.options.services.initiatorSessionId !== undefined ? { initiatorSessionId: this.options.services.initiatorSessionId } : {},
+      reusedNodeIds: reusedIds,
+    }))
+    for (const [nodeId, entry] of seed.completed) {
+      const node = nodeById.get(nodeId)
+      if (node === undefined) continue
+      await this.record(XL_EVENTS.nodeStart, nodeStartRecord({
+        runId: this.runId,
+        nodeId,
+        kind: node.kind,
+        attempt: 1,
+        // The original frame identity is not worth reconstructing: this
+        // start/end pair marks a restored settlement, and `reused` says so.
+        frame: { reused: true },
+        startedAt: Date.now(),
+      }))
+      await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
+        runId: this.runId,
+        nodeId,
+        status: 'completed',
+        durationMs: 0,
+        artifacts: [...entry.artifacts],
+        output: entry.output ?? null,
+      }))
+      const preview = typeof entry.output === 'string' ? entry.output : JSON.stringify(entry.output) ?? 'null'
+      await this.record(XL_EVENTS.nodeDelta, nodeDeltaRecord({
+        runId: this.runId,
+        nodeId,
+        text: truncatePreview(preview, NODE_PREVIEW_BUDGET_BYTES).text,
+      }))
+      const selection = seed.selections.get(nodeId)
+      await this.transferOut(scope, node, {
+        output: entry.output,
+        ...selection !== undefined ? { nextNode: selection } : {},
+      })
     }
   }
 
@@ -434,7 +519,7 @@ class WorkflowRun<P> {
       edges: composed.edges,
       text: composed.text,
     }))
-    const cap = attemptCap(undefined, this.options.document.defaults.maxAttempts)
+    const cap = attemptCap(node.maxAttempts, this.options.document.defaults.maxAttempts)
     // Snapshot the declared patterns before any attempt runs: earlier attempts'
     // and earlier runs' leftovers must not be mistaken for this node's output.
     const baseline = await this.artifactBaseline(node, frame)
@@ -461,6 +546,9 @@ class WorkflowRun<P> {
           output: outcome.output ?? null,
           ...usage !== undefined ? { usage } : {},
         }))
+        // Persist the output payload so a later retry can restore it; a
+        // failed write degrades that retry to re-execution, never this run.
+        this.options.services.artifacts.saveNodeOutput(node.id, outcome.output)
         await this.transferOut(scope, node, outcome)
         return
       } catch (error) {
@@ -676,6 +764,27 @@ class WorkflowRun<P> {
     round: number,
     questions: readonly AgentAskQuestion[],
   ): Promise<readonly AgentAskAnswer[]> {
+    const seeded = this.options.resume?.askAnswers.get(`${node.id}:${round}`)
+    if (seeded !== undefined) {
+      // A retry already holds this round's answers: replay them without a
+      // live relay, recording the round pair so the new segment's fold keeps
+      // the questions and answers visible. The replay needs no askUser port —
+      // no one is being asked.
+      await this.record(XL_EVENTS.askWaiting, askWaitingRecord({
+        runId: this.runId,
+        nodeId: node.id,
+        round,
+        questions,
+      }))
+      await this.record(XL_EVENTS.askSettled, askSettledRecord({
+        runId: this.runId,
+        nodeId: node.id,
+        round,
+        outcome: 'answered',
+        answers: seeded,
+      }))
+      return seeded
+    }
     const askUser = this.options.services.askUser
     if (askUser === undefined) {
       throw new NodeExecutionError('deterministic', 'ask round relayed without an askUser port')
@@ -839,7 +948,10 @@ class WorkflowRun<P> {
    * routers branch on, and one readable text block templates forward.
    */
   private async runAskNode(node: WorkflowNode & { kind: 'ask' }, frame: TemplateFrame): Promise<unknown> {
-    if (this.options.services.askUser === undefined) {
+    // A retry that already holds this round's answers replays them without a
+    // live relay, so it needs no askUser port; only a round that must ask does.
+    const seeded = this.options.resume?.askAnswers.get(`${node.id}:0`)
+    if (this.options.services.askUser === undefined && seeded === undefined) {
       throw new NodeExecutionError(
         'deterministic',
         'ask node "' + node.id + '" has no ask channel: this host exposes no user question service',

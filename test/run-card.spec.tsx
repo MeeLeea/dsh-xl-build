@@ -107,6 +107,54 @@ describe('xlBuildRunDefinition', () => {
     expect(data.members.map((member) => member.label + ':' + member.status)).toEqual(['research:completed', 'done:completed'])
   })
 
+  it('marks a failed or cancelled run retryable once nothing waits for an answer', () => {
+    const failed = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'failed', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(failed.data.status).toBe('failed')
+    expect(failed.data.retryable).toBe(true)
+
+    const cancelled = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'cancelled', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(cancelled.data.retryable).toBe(true)
+
+    const completed = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'completed', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(completed.data.retryable).toBeUndefined()
+
+    // A run still waiting for an answer is not retryable from the card.
+    const waiting = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, questions: [{ id: 'name', question: '命名？' }] }),
+      at(3, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'failed', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(waiting.data.retryable).toBeUndefined()
+  })
+
+  it('folds run-retried into a fresh running card that keeps the reuse note', () => {
+    const { data } = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', memoryBytes: 120, inputs: {} }),
+      at(2, 'plugin:xl-build/node-start', { version: 1, runId: 'run-1', nodeId: 'research', kind: 'agent', attempt: 1, frame: { id: 'f1' }, startedAt: 1, inputsDigest: 'd' }),
+      at(3, 'plugin:xl-build/node-end', { version: 1, runId: 'run-1', nodeId: 'research', status: 'completed', durationMs: 5, artifacts: [], outputDigest: 'o' }),
+      at(4, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'failed', totalDurationMs: 9, artifacts: [] }),
+      at(5, 'plugin:xl-build/run-retried', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', reusedNodeIds: ['research'], retriedAt: 50 }),
+      at(6, 'plugin:xl-build/node-start', { version: 1, runId: 'run-1', nodeId: 'research', kind: 'agent', attempt: 1, frame: { reused: true }, startedAt: 60, inputsDigest: 'd' }),
+      at(7, 'plugin:xl-build/node-end', { version: 1, runId: 'run-1', nodeId: 'research', status: 'completed', durationMs: 0, artifacts: [], outputDigest: 'o' }),
+    ])
+    // The retry re-opens the card: running again, no outcome, only the reused
+    // member pair from the new segment, the injected memory survives.
+    expect(data.status).toBe('running')
+    expect(data.retried).toEqual({ reusedNodeIds: ['research'] })
+    expect(data.retryable).toBeUndefined()
+    expect(data.members.map((member) => member.label + ':' + member.status)).toEqual(['research:completed'])
+    expect(data.memory).toEqual({ injectedBytes: 120 })
+  })
+
   it('marks a member failed on node-error while the run keeps running', () => {
     const { data } = fold([
       at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),

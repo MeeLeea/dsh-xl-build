@@ -15,7 +15,7 @@ import { resolveRunInputs } from '../workflow/execute.ts'
 import { loadWorkflowFile } from '../workflow/loaders.ts'
 import { toMermaid } from '../workflow/mermaid.ts'
 import { validateWorkflow } from '../workflow/validate.ts'
-import type { WorkflowAnswerResult, WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
+import type { WorkflowAnswerResult, WorkflowRetryResult, WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
 
 /** Command name registered on `ctx.commands`. */
 export const WORKFLOW_COMMAND_NAME = 'workflow'
@@ -23,10 +23,10 @@ export const WORKFLOW_COMMAND_NAME = 'workflow'
 /** Usage text returned for an unknown subcommand, a missing argument, or a bad flag. */
 export const WORKFLOW_USAGE = 'usage: /workflow run <id> ["<target>"] [--input k=v]... [--self <nodeId>] '
   + '| /workflow list | /workflow validate <file> | /workflow export <id> --mermaid | /workflow stop <runId> '
-  + '| /workflow answer <runId> "<answer tokens>"'
+  + '| /workflow retry <runId> | /workflow answer <runId> "<answer tokens>"'
 
 /** Grammar half of the advertised input hint; the saved ids are appended per registration. */
-const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | answer <runId> "<answers>"'
+const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | retry <runId> | answer <runId> "<answers>"'
 
 /** One parsed `/workflow` invocation. */
 export type WorkflowCommand =
@@ -42,6 +42,7 @@ export type WorkflowCommand =
   | { readonly kind: 'validate', readonly file: string }
   | { readonly kind: 'export', readonly id: string, readonly format: 'mermaid' }
   | { readonly kind: 'stop', readonly runId: string }
+  | { readonly kind: 'retry', readonly runId: string }
   | { readonly kind: 'answer', readonly runId: string, readonly answerTokens: readonly string[] }
   | { readonly kind: 'usage', readonly text: string }
 
@@ -138,6 +139,15 @@ function parseStop(tokens: readonly string[]): WorkflowCommand {
   return { kind: 'stop', runId }
 }
 
+/** Parse the `retry` subcommand: exactly one run id (a unique prefix is fine). */
+function parseRetry(tokens: readonly string[]): WorkflowCommand {
+  const [runId, ...extra] = tokens
+  if (runId === undefined || runId === '') return usage('retry requires a run id')
+  if (runId.startsWith('--')) return usage(`unknown option "${runId}" for retry`)
+  if (extra.length > 0) return usage('retry expects one run id only')
+  return { kind: 'retry', runId }
+}
+
 /**
  * Parse the `answer` subcommand: one run id (a unique prefix is fine) plus the
  * answer tokens. Answer tokens keep the raw tokenization (quotes already
@@ -184,6 +194,8 @@ export function parseCommand(rawInput: string): WorkflowCommand {
       return parseExport(rest)
     case 'stop':
       return parseStop(rest)
+    case 'retry':
+      return parseRetry(rest)
     case 'answer':
       return parseAnswer(rest)
     case undefined:
@@ -417,6 +429,40 @@ export async function runWorkflowCommand(
           return { kind: 'error', text: `run "${command.runId}" has no ask waiting for an answer` }
       }
     }
+    case 'retry': {
+      if (options.runtime === undefined) {
+        return {
+          kind: 'error',
+          text: `/${WORKFLOW_COMMAND_NAME} retry is not available yet; the workflow engine milestone implements it.`,
+        }
+      }
+      if (initiator === undefined) {
+        return { kind: 'error', text: `/${WORKFLOW_COMMAND_NAME} retry needs a session to receive the completion notice.` }
+      }
+      let result: WorkflowRetryResult
+      try {
+        result = await options.runtime.retryRun({ runId: command.runId }, initiator)
+      } catch (error) {
+        // The retry path is designed to answer rather than throw, but the
+        // journal load touches the filesystem; the handler answers, never throws.
+        return { kind: 'error', text: `retrying run "${command.runId}" failed: ${(error as Error).message}` }
+      }
+      switch (result.kind) {
+        case 'retried':
+          return {
+            kind: 'success',
+            text: result.reusedNodeIds.length > 0
+              ? `retried run ${result.runId}; reusing ${result.reusedNodeIds.length} completed node(s), the rest re-execute`
+              : `retried run ${result.runId}; no completed nodes could be restored, every node re-executes`,
+          }
+        case 'rejected':
+          return { kind: 'error', text: `cannot retry: ${result.reason}` }
+        case 'ambiguous':
+          return { kind: 'error', text: `run id prefix is ambiguous: ${result.candidates.join(', ')}` }
+        case 'missing':
+          return { kind: 'error', text: `no journaled run matches "${command.runId}"` }
+      }
+    }
     case 'export': {
       const document = findSavedWorkflow(options, command.id)
       if (document === undefined) {
@@ -462,7 +508,7 @@ export async function runWorkflowCommand(
 export function createWorkflowCommand(options: WorkflowCommandOptions): CommandDefinition {
   return {
     name: WORKFLOW_COMMAND_NAME,
-    description: 'List, validate, run, stop, answer, or export saved xl-build workflows.',
+    description: 'List, validate, run, stop, retry, answer, or export saved xl-build workflows.',
     input: { hint: workflowInputHint(options) },
     handler: async (invocation) => runWorkflowCommand(invocation.rawInput, options, invocation.agent),
   }

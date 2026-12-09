@@ -1,8 +1,11 @@
 /**
- * Run-mirror acceptance: a keyless workflow run (input → output, no agent
- * node, no model call) mirrors its full `plugin:xl-build/*` record family
- * into the initiating session's journal, and the run's own journal survives
- * an initiator that is disposed mid-run (the mirror is best-effort).
+ * Run-mirror acceptance: a keyless workflow run (input → output, no model
+ * call) mirrors its full `plugin:xl-build/*` record family into the
+ * initiating session's journal, the run's own journal survives an
+ * initiator that is disposed mid-run (the mirror is best-effort), and the
+ * initiator's own projections learn the run: the catalog seed lands in its
+ * xlBuild fold and the engine's agent children are badged into its
+ * subagent catalog as `external` entries.
  *
  * Not gated on DEEPSEEK_API_KEY: the topology never calls the model, and
  * `commands.execute` runs the handler without a turn. The completion notice
@@ -97,6 +100,41 @@ function writeFixtures(workdir: string): void {
   }, null, 2))
 }
 
+/**
+ * One workflow whose middle node activates a real agent child under the
+ * run-root through the launch-time runner. The child's model turn fails
+ * contained without DEEPSEEK_API_KEY, but the activation itself — session
+ * creation, run-root catalog discovery, initiator badge mirror — has
+ * already run, which is exactly what this spec asserts.
+ */
+function writeAgentFixtures(workdir: string): void {
+  mkdirSync(join(workdir, 'agents'), { recursive: true })
+  mkdirSync(join(workdir, 'workflows'), { recursive: true })
+  writeFileSync(join(workdir, 'agents', 'researcher.yml'), [
+    'id: researcher',
+    'name: Researcher',
+    'description: Executes one self-contained instruction and answers with text only.',
+    'prompt: 收到任务后，严格按任务文本执行；只输出任务要求的文本，不要提问。',
+    '',
+  ].join('\n'))
+  writeFileSync(join(workdir, 'workflows', 'mirror-agent-e2e.json'), JSON.stringify({
+    schemaVersion: 1,
+    id: 'mirror-agent-e2e',
+    name: 'Mirror agent e2e',
+    entry: 'start',
+    nodes: [
+      { kind: 'input', id: 'start', params: [{ name: 'topic', required: true }] },
+      { kind: 'agent', id: 'research', agent: 'researcher', task: 'Summarize {{input.topic}} in one sentence.' },
+      { kind: 'output', id: 'done', value: '{{nodes.research}}' },
+    ],
+    edges: [
+      { id: 'start-to-research', from: 'start', to: 'research', kind: 'flow' },
+      { id: 'research-to-done', from: 'research', to: 'done', kind: 'flow' },
+    ],
+    outputs: { report: '{{nodes.done}}' },
+  }, null, 2))
+}
+
 /** The plugin records of one run, as the initiating session's journal holds them. */
 function runEventsOf(agent: Agent, runId: string): SessionEvent[] {
   return agent.session.snapshotEvents().filter((event) => {
@@ -117,10 +155,10 @@ function readJournal(workdir: string, runId: string): { name: string, payload: u
 }
 
 /** Start one run through the real command path and return its runId. */
-async function startRun(ctx: Context, initiator: Agent): Promise<string> {
+async function startRun(ctx: Context, initiator: Agent, workflow = 'mirror-e2e'): Promise<string> {
   const execution = await ctx.commands.execute(
     initiator,
-    '/workflow run mirror-e2e --input topic=Probe',
+    `/workflow run ${workflow} --input topic=Probe`,
     [],
     new AbortController().signal,
   )
@@ -209,5 +247,61 @@ describe('run mirror e2e: the initiating session watches the run', () => {
     expect((journal.at(-1)?.payload as RunEndPayload).outcome).toBe('completed')
     expect(journal.some((entry) => entry.name === XL_EVENTS.runStart)).toBe(true)
     expect(journal.some((entry) => entry.name === XL_EVENTS.nodeStart)).toBe(true)
+  })
+
+  it('badges engine-spawned agents into the initiator catalog', async () => {
+    const workdir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-mirror-'))
+    roots.push(workdir)
+    writeAgentFixtures(workdir)
+    const ctx = await mount()
+    apply(ctx, configFor(workdir))
+    const initiator = await ctx.agentLoop.create(
+      SessionId(randomUUID()),
+      { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+      { cwd: workdir },
+    )
+
+    // Capture every subagent-catalog append on the event bus: the run-root's
+    // real v1 record is only observable live, before the run settles and
+    // disposes the run-root session out of the registry.
+    const catalogEvents: { sessionId: string, data: unknown }[] = []
+    const disposeCatalogTap = ctx.on('session/event', (session, event) => {
+      if (event.type === 'subagent/catalog') {
+        catalogEvents.push({ sessionId: session.id, data: event.data })
+      }
+    })
+
+    const runId = await startRun(ctx, initiator, 'mirror-agent-e2e')
+
+    // The initiator's own xlBuild fold carries the catalog seed, so the
+    // composer's `@` popup and the run board list the deployment's agents
+    // in the very conversation that started the run.
+    expect(initiator.session.snapshotEvents()
+      .some((event) => event.type === XL_EVENTS.catalog)).toBe(true)
+
+    // The engine's activation under the run-root leaves one v2 `external`
+    // subagent-catalog entry in the initiator: the header badge counts it
+    // and the catalog menu lists it by label, without claiming a
+    // navigable parent-child relationship this conversation does not own.
+    const external = await vi.waitFor(() => {
+      const entry = initiator.session.snapshotEvents().find((event) =>
+        event.type === 'subagent/catalog'
+        && (event.data as { mode?: string }).mode === 'external')
+      expect(entry).toBeDefined()
+      return entry?.data as { childId?: string, label?: string }
+    }, { timeout: 20_000, interval: 100 })
+    expect(external.label).toBe('Researcher')
+    expect(typeof external.childId).toBe('string')
+
+    // The badge mirrors a genuine activation: the child it points at is
+    // the one the run-root registered in its own catalog — a v1 continuable
+    // record for the same child id, captured live on the event bus.
+    const rootEntry = catalogEvents.find(({ sessionId, data }) =>
+      sessionId !== initiator.session.id
+      && (data as { childId?: string }).childId === external.childId)
+    expect(rootEntry).toBeDefined()
+    expect((rootEntry?.data as { mode?: string }).mode).toBe('continuable')
+    expect((rootEntry?.data as { label?: string }).label).toBe('Researcher')
+    disposeCatalogTap()
   })
 })

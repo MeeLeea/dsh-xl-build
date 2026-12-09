@@ -9,7 +9,7 @@ import type {
   XlBuildRunCardAskQuestion, XlBuildRunCardAskWaiting, XlBuildRunCardData, XlBuildRunCardStatus,
 } from './definition.ts'
 import {
-  composeAskAnswerCommand, submitAskText, type XlBuildAskDraftAnswer,
+  composeAskAnswerCommand, composeRetryCommand, submitAskText, type XlBuildAskDraftAnswer,
 } from '../ask-submit.ts'
 import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
 import css from './run-card.module.css'
@@ -208,19 +208,63 @@ function AskPanel({
   )
 }
 
+/** Lifecycle of one retry submission attempt, mirroring the ask panel's. */
+type RetryPhase = 'editing' | 'submitting' | 'submitted' | 'failed'
+
+/**
+ * Interactive retry for one settled run: a single button that sends the
+ * composed `/workflow retry` command into the session carrying this card,
+ * through the same admission-only channel as the ask panel, with the same
+ * copyable-command fallback when the transport cannot take the line.
+ */
+function RetryAction({
+  runId, sessionId, t,
+}: {
+  readonly runId: string
+  readonly sessionId: AskPanelSessionId
+  readonly t: AskPanelT
+}): JSX.Element {
+  const [phase, setPhase] = useState<RetryPhase>('editing')
+  const submit = async (): Promise<void> => {
+    setPhase('submitting')
+    if (sessionId === undefined) {
+      setPhase('failed')
+      return
+    }
+    const ok = await submitAskText(sessionId, composeRetryCommand(runId))
+    setPhase(ok ? 'submitted' : 'failed')
+  }
+  const command = composeRetryCommand(runId)
+  return (
+    <div className={css.retryLine} title={runId}>
+      <button
+        type="button"
+        className={css.askSubmit}
+        disabled={phase === 'submitting' || phase === 'submitted'}
+        onClick={() => { void submit() }}
+      >{t(phase === 'submitting' ? 'retrySubmitting' : 'retryAction')}</button>
+      {phase === 'submitted' ? <span className={css.askNote}>{t('retrySubmitted')}</span> : null}
+      {phase === 'failed' ? <span className={css.askNote}>{t('retrySubmitFailed')}</span> : null}
+      <span className={css.askHint} title={command}>{t('retryHint', { command })}</span>
+    </div>
+  )
+}
+
 /**
  * Render the durable xl-build run card inside the session timeline: one
  * disclosure header with live status and every node that actually started,
  * plus the workflow memory line. While an ask is waiting the card opens
- * itself and shows the interactive answering panel.
+ * itself and shows the interactive answering panel; when a run settles as
+ * failed or cancelled it opens itself and offers the retry action.
  */
 export function XlBuildRunCard({ node, sessionId, t }: XlBuildRunCardProps) {
   const data = node.data
   const askWaiting = data.askWaiting
+  const retryable = data.retryable === true && askWaiting === undefined
   const [open, setOpen] = useState(data.status !== 'completed')
   useEffect(() => {
-    if (askWaiting !== undefined) setOpen(true)
-  }, [askWaiting])
+    if (askWaiting !== undefined || retryable) setOpen(true)
+  }, [askWaiting, retryable])
   const memory = memoryText(data, t)
   return (
     <div className={css.root} title={data.name}>
@@ -242,10 +286,21 @@ export function XlBuildRunCard({ node, sessionId, t }: XlBuildRunCardProps) {
             <StateDot state={dotState(data.status)} />
             {t(RUN_STATUS_KEYS[data.status])}
             {askWaiting !== undefined ? <span className={css.askTail}>{t('askWaitingTail')}</span> : null}
+            {retryable ? <span className={css.retryTail}>{t('retryableTail')}</span> : null}
           </span>
         )}
       >
         <div className={css.members}>
+          {retryable ? (
+            <RetryAction
+              runId={node.id}
+              sessionId={sessionId}
+              t={t}
+            />
+          ) : null}
+          {data.retried !== undefined && data.status === 'running' ? (
+            <div className={css.retriedNote}>{t('retryReusedNote', { count: data.retried.reusedNodeIds.length })}</div>
+          ) : null}
           {askWaiting !== undefined ? (
             <AskPanel
               key={`${askWaiting.nodeId}:${askWaiting.round}`}

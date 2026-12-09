@@ -93,6 +93,19 @@ export interface RunArtifactStore {
    * node's output. Without one every match counts.
    */
   scanArtifacts(nodeId: string, patterns: readonly string[], baseline?: ArtifactBaseline): Promise<readonly ArtifactRef[]>
+  /**
+   * Persist one node's output payload under `outputs/<nodeId>.json` so a
+   * retry can restore it without re-executing the node. Best-effort and
+   * synchronous, like `writeArtifact`: a failed write never fails the node —
+   * a later retry degrades to re-execution. A no-op when runs are not
+   * persisted.
+   */
+  saveNodeOutput(nodeId: string, output: unknown): void
+  /**
+   * Read one node's persisted output payload; undefined when runs are not
+   * persisted, the file is missing, or its content does not parse.
+   */
+  readNodeOutput(nodeId: string): unknown
 }
 
 /** Host services one workflow run needs. */
@@ -164,6 +177,28 @@ export interface AskRoundRequest {
   readonly questions: readonly AgentAskQuestion[]
 }
 
+/** One completed node a retry restores instead of re-executing. */
+export interface ResumedNode {
+  /** The node's recorded output payload. */
+  readonly output: unknown
+  /** The node's declared artifacts, replayed into the run's artifact list. */
+  readonly artifacts: readonly ArtifactRef[]
+}
+
+/**
+ * Journal-derived state a retry seeds a new engine with: the completed nodes
+ * to restore and the answered ask rounds to replay, both restored from the
+ * run's own journal (see retry-loader.ts).
+ */
+export interface WorkflowResumeSeed {
+  /** Completed nodes to restore, keyed by node id. */
+  readonly completed: ReadonlyMap<string, ResumedNode>
+  /** Answered ask rounds to replay, keyed by `${nodeId}:${round}`. */
+  readonly askAnswers: ReadonlyMap<string, readonly AgentAskAnswer[]>
+  /** Router selections to restore: router node id -> the branch target it chose. */
+  readonly selections: ReadonlyMap<string, string>
+}
+
 /** Run-level budgets the engine applies on top of the document's defaults. */
 export interface WorkflowRunLimits {
   readonly maxConcurrentNodes: number
@@ -198,6 +233,12 @@ export interface WorkflowRunOptions<P> {
   readonly services: WorkflowRunServices<P>
   /** External cancellation; the run's own timeout is separate. */
   readonly signal?: AbortSignal
+  /**
+   * Seed restored from this run's own journal by a retry. A seeded run skips
+   * the run-start record (writing run-retried instead), restores completed
+   * nodes and answered ask rounds, and continues under the same run identity.
+   */
+  readonly resume?: WorkflowResumeSeed
 }
 
 /**
@@ -226,6 +267,18 @@ export interface WorkflowRunRuntime {
    * @param input - the run id to stop; a unique prefix also resolves.
    * @returns what the stop did, or ambiguity/missing diagnostics.
    */
+  /**
+   * Retry one settled run (failed or cancelled): seed a new engine from the
+   * run's journal — completed node outputs and answered ask rounds — and
+   * continue under the same run identity, re-using the run directory. Live
+   * runs, successfully completed runs, and runs whose workflow definition
+   * hash no longer matches the saved catalog are rejected.
+   * @param input - the run id to retry; a unique prefix also resolves.
+   * @param initiator - the session agent that accepted the command; it
+   *   receives the completion follow-up and parents self-node activations.
+   * @returns what the retry did, or rejection/ambiguity diagnostics.
+   */
+  retryRun(input: { readonly runId: string }, initiator: Agent): Promise<WorkflowRetryResult>
   stopRun(input: { readonly runId: string }): Promise<WorkflowStopResult>
   /**
    * Abort every live run whose run-root session owns `sessionId`.
@@ -266,6 +319,38 @@ export interface WorkflowRunRuntime {
 export type WorkflowStopResult =
   | { readonly kind: 'aborted', readonly runId: string }
   | { readonly kind: 'recovered', readonly runId: string }
+  | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
+  | { readonly kind: 'missing' }
+
+/**
+ * Journal-derived state one retry needs beyond the seed the engine consumes:
+ * the run's identity, its recorded inputs, and the settled outcome being
+ * re-opened. Built by retry-loader.ts.
+ */
+export interface RetryPlan {
+  readonly runId: string
+  readonly workflowId: string
+  readonly workflowHash: string
+  /** The run's recorded inputs, restored for the input nodes to resolve. */
+  readonly inputs: Record<string, string>
+  /** The settled outcome being re-opened; a retry only re-opens failed/cancelled. */
+  readonly outcome: 'failed' | 'cancelled'
+  /** The engine seed: completed nodes, answered ask rounds, router selections. */
+  readonly seed: WorkflowResumeSeed
+  /** Nodes whose persisted output is missing or digest-mismatched; the retry re-executes them. */
+  readonly degradedNodeIds: readonly string[]
+}
+
+/** What loading one run's retry plan from its journal produced. */
+export type RetryLoadResult =
+  | { readonly kind: 'plan', readonly plan: RetryPlan }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'rejected', readonly reason: string }
+
+/** What '/workflow retry' did to the addressed run. */
+export type WorkflowRetryResult =
+  | { readonly kind: 'retried', readonly runId: string, readonly reusedNodeIds: readonly string[] }
+  | { readonly kind: 'rejected', readonly reason: string }
   | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
   | { readonly kind: 'missing' }
 

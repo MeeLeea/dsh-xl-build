@@ -16,7 +16,7 @@ import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import type { WorkflowDocument } from '../src/host/workflow/domain.ts'
 import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
 import type { AgentAskAnswer, AgentAskQuestion } from '../src/host/workflow/ask-protocol.ts'
-import type { AskRoundRequest, WorkflowRunLimits, WorkflowRunServices } from '../src/host/workflow/contracts.ts'
+import type { AskRoundRequest, WorkflowRunLimits, WorkflowRunServices, WorkflowResumeSeed } from '../src/host/workflow/contracts.ts'
 import type { NodeProgress } from '../src/host/workflow/preview.ts'
 import { startWorkflowRun } from '../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType, type NodeDeltaPayload, type NodeEndPayload, type NodeUsage } from '../src/host/events.ts'
@@ -634,6 +634,56 @@ describe('workflow engine execution', () => {
     const errored = records.find((record) => record.name === XL_EVENTS.nodeError
       && (record.payload as { nodeId: string }).nodeId === 'confirm')
     expect((errored?.payload as { message: string }).message).toContain('ask round failed: relay exploded')
+  })
+
+  it('replays a seeded ask answer on retry without an askUser port', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'ask-seeded-flow',
+      name: 'AskSeeded',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'ask', id: 'confirm', questions: [{ id: 'go', question: '继续吗?', options: [{ label: 'go' }, { label: 'stop' }] }] },
+        { kind: 'output', id: 'out', value: '{{nodes.confirm.text}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'confirm', kind: 'flow' },
+        { id: 'e2', from: 'confirm', to: 'out', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.out}}' },
+    })
+    // No askUser port in the services: only a round that must ask needs one.
+    const { services, records } = harness(recordingRunner([]))
+    const seed: WorkflowResumeSeed = {
+      completed: new Map(),
+      askAnswers: new Map([
+        ['confirm:0', [{ id: 'go', selected: ['go'] }]],
+      ]),
+      selections: new Map(),
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'ask-seeded', limits: LIMITS, services, resume: seed,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    expect(summary.outputs.result).toContain('go')
+    // The round pair is recorded so the new segment's fold keeps the questions
+    // and answers visible, with the seeded answers verbatim.
+    const waiting = records.find((record) => record.name === XL_EVENTS.askWaiting)?.payload as { nodeId: string, round: number }
+    expect(waiting).toMatchObject({ nodeId: 'confirm', round: 0 })
+    const settled = records.find((record) => record.name === XL_EVENTS.askSettled)?.payload as {
+      nodeId: string, round: number, outcome: string, answers: AgentAskAnswer[]
+    }
+    expect(settled).toMatchObject({ nodeId: 'confirm', round: 0, outcome: 'answered' })
+    expect(settled?.answers).toEqual([{ id: 'go', selected: ['go'] }])
+    const waitingIndex = records.findIndex((record) => record.name === XL_EVENTS.askWaiting)
+    const settledIndex = records.findIndex((record) => record.name === XL_EVENTS.askSettled)
+    expect(settledIndex).toBeGreaterThan(waitingIndex)
+    // The run still retried rather than started, and nothing failed.
+    expect(records.some((record) => record.name === XL_EVENTS.runRetried)).toBe(true)
+    expect(records.some((record) => record.name === XL_EVENTS.runStart)).toBe(false)
+    expect(records.some((record) => record.name === XL_EVENTS.nodeError)).toBe(false)
   })
 
   it('omits the text ask protocol when the host exposes no askUser port', async () => {

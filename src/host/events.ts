@@ -304,6 +304,28 @@ export const RunEndRecordSchema = z.object({
 })
 export type RunEndPayload = z.infer<typeof RunEndRecordSchema>
 
+/**
+ * A settled run re-opened by `/workflow retry`: the engine seeded itself from
+ * the run's journal — completed node outputs and answered ask rounds — and
+ * continues from the interruption point. Replaces the run-start record of a
+ * fresh run; the original segment's records stay in the journal, so a fold or
+ * recovery scan treats this boundary as the newest segment.
+ */
+export const RunRetriedRecordSchema = z.object({
+  version: z.literal(1),
+  runId: z.string(),
+  workflowId: z.string(),
+  workflowHash: z.string(),
+  /** The new run-root session driving the retry. */
+  sessionId: z.string().optional(),
+  /** The session that accepted the retry command. */
+  initiatorSessionId: z.string().optional(),
+  /** Nodes whose completed outputs were restored from disk. */
+  reusedNodeIds: z.array(z.string()),
+  retriedAt: z.number().int().nonnegative(),
+})
+export type RunRetriedPayload = z.infer<typeof RunRetriedRecordSchema>
+
 export const MemoryUpdatedRecordSchema = z.object({
   version: z.literal(1),
   runId: z.string(),
@@ -363,6 +385,7 @@ export const XL_EVENTS = {
   askWaiting: 'plugin:xl-build/ask-waiting',
   askSettled: 'plugin:xl-build/ask-settled',
   runEnd: 'plugin:xl-build/run-end',
+  runRetried: 'plugin:xl-build/run-retried',
   memoryUpdated: 'plugin:xl-build/memory-updated',
 } as const
 
@@ -384,6 +407,7 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:xl-build/ask-waiting': AskWaitingPayload
     'plugin:xl-build/ask-settled': AskSettledPayload
     'plugin:xl-build/run-end': RunEndPayload
+    'plugin:xl-build/run-retried': RunRetriedPayload
     'plugin:xl-build/memory-updated': MemoryUpdatedPayload
   }
 }
@@ -407,6 +431,7 @@ export const XL_VERSIONED = {
   askWaiting: true,
   askSettled: true,
   runEnd: true,
+  runRetried: true,
   memoryUpdated: true,
 } satisfies {
   [K in keyof typeof XL_EVENTS]: import('@deepseek-ai/dsh-session/types').PluginRecordMap[(typeof XL_EVENTS)[K]] extends { version: 1 }

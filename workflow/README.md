@@ -1,6 +1,6 @@
 # 工作流定义参考
 
-`dsh-xl-build` 的图式编排：拓扑是磁盘上的声明式文档，`/workflow` 命令负责 `list` / `validate` / `run` / `export`，引擎按节点执行，每次 Run 的 journal、产物和长期记忆各自落盘。
+`dsh-xl-build` 的图式编排：拓扑是磁盘上的声明式文档，`/workflow` 命令负责 `list` / `validate` / `run` / `retry` / `export`，引擎按节点执行，每次 Run 的 journal、产物和长期记忆各自落盘。
 
 **目录名注意**：用户目录 `workflowsDir` 默认 `workflows/`（复数，相对 `dsh` 进程工作目录）。本目录（插件包的 `workflow/`）存放这份参考文档和示例工作流 `xl-build-pipeline`（`.yml` / `.json` / `.py` 三种格式，见「示例工作流的调用命令」），并作为**内置工作流目录**随包加载：`run` / `export` / `list` 先查用户目录、再回落内置目录，用户目录中同 id 的有效文档覆盖内置文档；`.md` 不在扫描范围，所以即使用户把本目录设为 `workflowsDir` 也不会误读本文。
 
@@ -253,6 +253,7 @@ JSON 与 YAML 等价，同一文档两种写法都会被接受。
 - Run 级预算：`runTimeoutMs`（默认 1800000 ms）与 `maxSteps`（默认 200，跨帧累计）。
 - `agent` / `script` 节点可声明 `artifacts` glob（见「节点字段」）：节点完成后在 Run 工作目录扫描命中文件（仅统计该节点新增或改写的文件，往次 Run 的遗留不混入），作为节点产物进入 journal 与 Run summary；侧栏节点详情给出可点开的 `dsh-resource://` 文件链接（完成通知不枚举产物清单，以 run 卡片为准）。
 - 重试：仅 `transient`/`timeout` 类失败可重试，上限 `defaults.maxAttempts`；`deterministic` 与 `auth` 永不重试；工具错误码还需在 `retryableToolErrors` 白名单里（默认空 = 不重试）。
+- 断点重试（Run 级）：`/workflow retry <runId>`（run id 可用唯一前缀）。仅 `failed` / `cancelled` 且没有 ask 轮在等答复的已结算 Run 可重试。引擎从该 Run 的 journal 播种：已完成且 `outputs/<nodeId>.json` 摘要匹配的节点直接复用（`run-retried` 记录带 `reusedNodeIds`，复用节点不重跑；时间线卡片对可重试的失败 Run 显示「重试」按钮与「· 可重试」角标，重试后显示「已重试 · 复用 N 个已完成节点」）；已答复的 ask 轮直接回放不再提问；其余节点重执行，`inputs` 复用 journal 记录值（v1 不支持 `--input` 覆盖）。重试沿用同一 runId，journal 在原段之后追加新段（`run-retried` 为段边界，孤儿恢复按最后一段判活）。workflow 定义变更（hash 不匹配）拒绝重试；旧 Run 缺 outputs 文件时对应节点降级重执行；`persistRuns: false` 无 journal，本来就无恢复语义。
 - 长期记忆：Run 启动时读入 `<memoryDir>/<workflowId>.md`（默认 `.dsh/xl-build/memory/`），只经 `{{memory}}` 与 `context: { "from": "memory" }` 进入模型；Run 结算后由 `memoryCurator`（默认内置 `memory-curator`）策展一次并写回。`memoryEnabled: false` 时整条链路跳过。
 
 ## Python DSL
@@ -327,6 +328,7 @@ schema 接受、但引擎当前不消费或直接失败的字段/路径，写工
 | `/workflow validate <插件目录>/workflow/xl-build-pipeline.yml` | 校验一个文档文件；通过回答 `Valid: xl-build-pipeline (7 nodes, 7 edges)`，失败逐条列出 `V<n>: <原因>`。`.json` 产物同理 |
 | `/workflow run xl-build-pipeline "<目标>"` | 按文档 `id` 运行；位置参数填进第一个未提供的必填输入（这里等价 `--input goal=<目标>`），其余输入用 `--input k=v`。命令立即返回 `started run <runId> for <id>`，结束时向发起会话发 follow-up |
 | `/workflow run xl-build-pipeline "<目标>" --self plan` | 加 `--self <nodeId>` 后该节点挂在发起会话执行，用户可继续对话 |
+| `/workflow retry <runId>` | 断点重试一个已失败的 Run（run id 可用唯一前缀）：从 journal 播种已完成节点与已答复的 ask 轮，其余节点重执行，完成后仍向发起会话发 follow-up。回答 `retried run <runId>; reusing N completed node(s), the rest re-execute`（无可复用节点时 `no completed nodes could be restored, every node re-executes`）；Run 仍在运行、已成功完成、定义已变更或前缀歧义时拒绝并说明原因 |
 | `/workflow list` | 列出 `workflowsDir` 下全部文档（`- <id>: <name> (n nodes, m edges)`）；坏文件显示 `invalid — <错误>`，不影响其它文件 |
 | `/workflow export xl-build-pipeline --mermaid` | 输出该工作流的 mermaid 拓扑 |
 | `python py/xl_build build workflow/xl-build-pipeline.py -o workflow/xl-build-pipeline.py.json` | 把 `.py` DSL 源码编译成插件可读的 JSON；改过源码后重跑，再对产物执行 `validate` |

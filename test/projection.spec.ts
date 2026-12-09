@@ -196,6 +196,7 @@ describe('xlBuild projection fold', () => {
     expect(applyXlBuildRecord(state, { type: 'agent-multi/run-start', seq: 2, data: {} })).toBe(state)
     expect(applyXlBuildRecord(state, { type: XL_EVENTS.nodeDelta, seq: 2, data: { version: 2 } })).toBe(state)
     expect(applyXlBuildRecord(state, { type: XL_EVENTS.nodeEnd, seq: 2, data: { version: 1, runId: 'missing' } })).toBe(state)
+    expect(applyXlBuildRecord(state, { type: XL_EVENTS.runRetried, seq: 2, data: { version: 1 } })).toBe(state)
   })
 
   it('marks a failed attempt and keeps its error', () => {
@@ -212,6 +213,74 @@ describe('xlBuild projection fold', () => {
       status: 'failed',
       error: { class: 'timeout', message: 'took too long', attempt: 1 },
     })
+  })
+
+  it('re-opens a settled run at run-retried with the reuse note and fresh node state', () => {
+    const state = fold([
+      { ...RUN_START('r1', 1), data: { ...RUN_START('r1', 1).data, memoryBytes: 120 } },
+      NODE_START('r1', 'n1', 2),
+      NODE_END('r1', 'n1', 3),
+      { type: XL_EVENTS.runEnd, seq: 4, data: { version: 1, runId: 'r1', outcome: 'failed', totalDurationMs: 900, artifacts: [] } },
+      {
+        type: XL_EVENTS.runRetried,
+        seq: 5,
+        data: {
+          version: 1,
+          runId: 'r1',
+          workflowId: 'release',
+          workflowHash: 'abc123',
+          sessionId: 'run-root-9',
+          reusedNodeIds: ['n1'],
+          retriedAt: 50,
+        },
+      },
+      NODE_START('r1', 'n1', 6),
+      NODE_END('r1', 'n1', 7),
+    ])
+
+    const view = buildXlBuildView(state, OPTIONS)
+    expect(view.runs).toHaveLength(1)
+    expect(view.runs[0]).toMatchObject({
+      runId: 'r1',
+      workflowId: 'release',
+      status: 'running',
+      sessionId: 'run-root-9',
+      memoryBytes: 120,
+      retried: { reusedNodeIds: ['n1'], retriedAt: 50 },
+      nodes: [{ nodeId: 'n1', status: 'completed' }],
+    })
+    // Settled marks from the failed attempt are dropped with the re-open.
+    expect(view.runs[0]).not.toHaveProperty('totalDurationMs')
+  })
+
+  it('creates a run from a run-retried record alone', () => {
+    const state = fold([
+      {
+        type: XL_EVENTS.runRetried,
+        seq: 1,
+        data: {
+          version: 1,
+          runId: 'r1',
+          workflowId: 'release',
+          workflowHash: 'abc123',
+          initiatorSessionId: 'init-2',
+          reusedNodeIds: [],
+          retriedAt: 5,
+        },
+      },
+      NODE_START('r1', 'n1', 2),
+    ])
+
+    const view = buildXlBuildView(state, OPTIONS)
+    expect(view.runs[0]).toMatchObject({
+      runId: 'r1',
+      workflowId: 'release',
+      workflowHash: 'abc123',
+      status: 'running',
+      initiatorSessionId: 'init-2',
+      nodes: [{ nodeId: 'n1', status: 'running' }],
+    })
+    expect(view.runs[0]).not.toHaveProperty('sessionId')
   })
 
   it('keeps active runs and only the most recent settled runs', () => {
@@ -278,7 +347,7 @@ describe('xlBuild projection unit', () => {
   it('starts empty and declares its key', () => {
     const definition = createXlBuildProjection(OPTIONS)
     expect(definition.key).toBe('xlBuild')
-    expect(definition.stateVersion).toBe(2)
+    expect(definition.stateVersion).toBe(3)
     const state = definition.init({} as never, 0)
     expect(buildXlBuildView(state, OPTIONS)).toEqual({ catalog: { agents: [], workflows: [] }, runs: [] })
   })

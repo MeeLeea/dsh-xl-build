@@ -388,6 +388,25 @@
   list-style: none;
 }
 
+/* Sliding window: caps the run table's height so the boards below stay
+   reachable without scrolling past every row. The sticky header pins to
+   the window's own scrollport and rows slide under it; shorter lists just
+   size to content, so few-run views are unchanged. */
+.runWindow {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  max-height: min(384px, 40vh);
+  overflow-y: auto;
+}
+
+/* One-line count under the window, so a bounded list reads as bounded. */
+.runWindowCaption {
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-dimmed);
+}
+
 /* The row wraps its full-width button; it must be allowed to shrink so the
    button's minmax(0, …) tracks can truncate instead of forcing overflow. */
 .runRow {

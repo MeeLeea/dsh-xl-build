@@ -3,8 +3,9 @@
  * workflow topology, and the durable run engine.
  */
 import { randomUUID } from 'node:crypto'
+import { existsSync, readdirSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
 import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
@@ -30,8 +31,11 @@ import { createRunArtifactStore } from './workflow/artifact-store.ts'
 import type { AgentAskAnswer } from './workflow/ask-protocol.ts'
 import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workflow/ask-protocol.ts'
 import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
-import type { AskRoundRequest, WorkflowAnswerResult, WorkflowRunHandle, WorkflowRunLimits, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
+import type { WorkflowDocument } from './workflow/domain.ts'
+import type { AskRoundRequest, WorkflowAnswerResult, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
+import { digestOf } from './workflow/journal.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
+import { loadRetryPlan } from './workflow/retry-loader.ts'
 import { runNoticeText } from './workflow/notice.ts'
 import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleOrphanedRun } from './workflow/recovery.ts'
 import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
@@ -169,10 +173,25 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     }
     return { kind: 'missing' }
   }
-  return {
-    startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => {
-      const runId = randomUUID()
-      const nodeEvents: string[] = []
+  /**
+   * Launch one engine run under a fresh or re-opened run identity: create the
+   * dormant run-root, wire the services, start the engine, and own the
+   * post-run continuation. `/workflow run` starts fresh; `/workflow retry`
+   * re-enters here with the journal-loaded seed under the same run id, so the
+   * engine re-uses the run directory and continues the same journal.
+   */
+  const launchRun = async (
+    initiator: Agent,
+    request: {
+      readonly document: WorkflowDocument
+      readonly inputs: Record<string, string>
+      readonly selfNodeId?: string
+      readonly runId: string
+      readonly resume?: WorkflowResumeSeed
+    },
+  ): Promise<{ readonly runId: string }> => {
+    const runId = request.runId
+    const nodeEvents: string[] = []
       // The run-root is the delegation parent of every workflow child, and a
       // dormant agent never runs a step, so children inherit `runRoot.options`
       // verbatim (there is no request header to read). It must therefore carry
@@ -247,6 +266,22 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         appendPluginRecord(runRoot.session, XL_EVENTS.catalog, payload)
       })
       await ctx.sessions.flush(runRoot.session)
+      // Seed the same catalog into the initiating session, best-effort. The
+      // initiator's own `xlBuild` fold only ever sees the mirrored run
+      // records — never a catalog record — so the composer's `@` popup and
+      // the run board's agent list come up blank in the very conversation
+      // that started the run until its next model step re-seeds one. Going
+      // through `catalog.ensure` (rather than the record mirror) also keys
+      // the publisher's per-session fingerprint, so a later pre-step ensure
+      // for the same session cannot append a duplicate record.
+      try {
+        catalog.ensure(initiator.session, (payload) => {
+          appendPluginRecord(initiator.session, XL_EVENTS.catalog, payload)
+        })
+        await ctx.sessions.flush(initiator.session)
+      } catch (error) {
+        ctx.logger.warn(`xl-build run ${runId}: initiator catalog seed failed: ${describe(error)}`)
+      }
       // Attach the run-root to the workspace owning its cwd so it sits
       // beside the initiating session in the sidebar, the way an ordinary
       // chat session is grouped. Attachment is best-effort: no registry,
@@ -277,8 +312,41 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           ctx.logger.warn(`xl-build run ${runId}: initiator mirror failed: ${describe(error)}`)
         }
       }
+      // The engine parents every workflow child to the dormant run-root, so
+      // the `subagent/catalog` discovery facts the subagent manager appends
+      // land in the run-root's log and the initiating session's own catalog
+      // stays empty: its header badge and catalog menu never learn the run's
+      // agents. Wrap the shared runner for this run so every activation the
+      // engine starts under the run-root is also appended to the initiator
+      // as a v2 `external` catalog entry — the badge counts it, the menu
+      // lists it by label, and the entry deliberately claims no navigable
+      // parent-child relationship, because the engine (not this
+      // conversation) owns the child. Self-node activations run under the
+      // initiator itself and already carry a real catalog entry, so they are
+      // skipped. Best-effort, like every initiator write.
+      const mirroringRunner: AgentRunner<Agent> = {
+        start: async (input) => {
+          const execution = await runner.start(input)
+          if (input.parent === runRoot) {
+            try {
+              initiator.session.append('subagent/catalog', {
+                version: 2,
+                childId: SessionId(execution.childId),
+                childCreatedAt: Date.now(),
+                mode: 'external',
+                label: input.spec.name,
+              })
+              await ctx.sessions.flush(initiator.session)
+            } catch (error) {
+              ctx.logger.warn(`xl-build run ${runId}: initiator catalog entry failed: ${describe(error)}`)
+            }
+          }
+          return execution
+        },
+        disposeAll: () => runner.disposeAll(),
+      }
       const services: WorkflowRunServices<Agent> = {
-        runner,
+        runner: mirroringRunner,
         parent: runRoot,
         initiatorParent: initiator,
         // Tagged onto the run-start record: the panel maps runId -> this
@@ -431,10 +499,11 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         } : {}),
       }
       const handle = startWorkflowRun<Agent>({
-        document,
-        inputs: runInputs,
+        document: request.document,
+        inputs: request.inputs,
         runId,
-        ...(selfNodeId !== undefined ? { selfNodeId } : {}),
+        ...(request.selfNodeId !== undefined ? { selfNodeId: request.selfNodeId } : {}),
+        ...(request.resume !== undefined ? { resume: request.resume } : {}),
         limits,
         services,
       })
@@ -482,6 +551,62 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       }
       void settle()
       return { runId: handle.runId }
+  }
+  return {
+    startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => launchRun(initiator, {
+      document,
+      inputs: runInputs,
+      ...(selfNodeId !== undefined ? { selfNodeId } : {}),
+      runId: randomUUID(),
+    }),
+    retryRun: async ({ runId }, initiator): Promise<WorkflowRetryResult> => {
+      /** Resolve the addressed run: exact id, then a unique prefix across every journaled run. */
+      const resolveRun = (): { readonly kind: 'resolved', readonly runId: string }
+        | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
+        | { readonly kind: 'missing' } => {
+        const journaled = (id: string): boolean => existsSync(join(runsDir, id, 'journal.jsonl'))
+        if (liveRuns.has(runId) || journaled(runId)) return { kind: 'resolved', runId }
+        let dirs: readonly string[] = []
+        try {
+          dirs = readdirSync(runsDir)
+        } catch {
+          return { kind: 'missing' }
+        }
+        const candidates = dirs.filter((dir) => dir.startsWith(runId) && journaled(dir))
+        if (candidates.length === 0) return { kind: 'missing' }
+        if (candidates.length > 1) return { kind: 'ambiguous', candidates }
+        return { kind: 'resolved', runId: candidates[0]! }
+      }
+      const resolved = resolveRun()
+      if (resolved.kind === 'ambiguous') return { kind: 'ambiguous', candidates: resolved.candidates }
+      if (resolved.kind === 'missing') return { kind: 'missing' }
+      if (liveRuns.has(resolved.runId)) {
+        return { kind: 'rejected', reason: `run "${resolved.runId}" is still live; stop it before retrying` }
+      }
+      const loaded = loadRetryPlan({ runsDir, runId: resolved.runId })
+      if (loaded.kind === 'missing') return { kind: 'missing' }
+      if (loaded.kind === 'rejected') return { kind: 'rejected', reason: loaded.reason }
+      const plan = loaded.plan
+      // The saved catalog must still hold the workflow the run executed, byte
+      // for byte: a changed definition cannot merge with restored state.
+      const { entries } = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflowsDir)
+      const found = entries.find(
+        (candidate) => candidate.status === 'valid' && candidate.document.id === plan.workflowId,
+      )
+      if (found?.status !== 'valid') {
+        return { kind: 'rejected', reason: `workflow "${plan.workflowId}" is not saved in ${workflowsDir}` }
+      }
+      const document = found.document
+      if (digestOf(JSON.stringify(document)) !== plan.workflowHash) {
+        return { kind: 'rejected', reason: `workflow "${plan.workflowId}" changed since run "${resolved.runId}"; start a fresh run instead` }
+      }
+      const launched = await launchRun(initiator, {
+        document,
+        inputs: plan.inputs,
+        runId: resolved.runId,
+        resume: plan.seed,
+      })
+      return { kind: 'retried', runId: launched.runId, reusedNodeIds: [...plan.seed.completed.keys()] }
     },
     stopRun: async ({ runId }): Promise<WorkflowStopResult> => {
       const target = await resolveStopTarget(runId)

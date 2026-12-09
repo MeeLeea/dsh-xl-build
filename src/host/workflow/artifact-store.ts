@@ -6,7 +6,7 @@
  * the executor runs the same code path with and without persistence. Declared
  * artifact scanning stays read-only in both modes.
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { appendFile, mkdir, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { ArtifactRef } from '../events.ts'
@@ -114,6 +114,31 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
         }))
       }
       return refs
+    },
+    saveNodeOutput(nodeId, output) {
+      if (!persistRuns) return
+      try {
+        mkdirSync(join(directory, 'outputs'), { recursive: true })
+        writeFileSync(
+          join(directory, 'outputs', `${nodeId}.json`),
+          JSON.stringify({ version: 1, output: output === undefined ? null : output }) + '\n',
+          'utf8',
+        )
+      } catch {
+        // Best-effort persistence: the journal keeps the digest, and a later
+        // retry without this file degrades to re-executing the node.
+      }
+    },
+    readNodeOutput(nodeId) {
+      if (!persistRuns) return undefined
+      try {
+        const raw = readFileSync(join(directory, 'outputs', `${nodeId}.json`), 'utf8')
+        const parsed: unknown = JSON.parse(raw)
+        if (parsed === null || typeof parsed !== 'object' || !('output' in parsed)) return undefined
+        return (parsed as { output: unknown }).output
+      } catch {
+        return undefined
+      }
     },
   }
 }

@@ -1,8 +1,10 @@
 /**
  * Runs page: the run history table — one row per run, click to select —
- * above the selected run's topology window and node detail. The Mermaid
- * export stays on this page, bound to the catalog entry of the selected
- * run's workflow.
+ * above the selected run's topology window and node detail. The table sits
+ * in a bounded sliding window (height-capped, scrolling inside itself with
+ * the header pinned), so long histories never push the boards below out of
+ * reach. The Mermaid export stays on this page, bound to the catalog entry
+ * of the selected run's workflow.
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -127,41 +129,44 @@ export function RunsPage(props: RunsPageProps): ReactNode {
   const layout = layoutWorkflow(graphNodesOf(props.catalogWorkflow, run), graphEdgesOf(props.catalogWorkflow, run))
   return (
     <>
-      <div className={css.runHead}>
-        <span>{t('catalogWorkflowsHeading')}</span>
-        <span>{t('detailKeyStatus')}</span>
-        <span>{t('detailKeyId')}</span>
-        <span>{t('detailKeyDuration')}</span>
-        <span>{t('colMemory')}</span>
-        <span>{t('artifactsHeading')}</span>
+      <div className={css.runWindow}>
+        <div className={css.runHead}>
+          <span>{t('catalogWorkflowsHeading')}</span>
+          <span>{t('detailKeyStatus')}</span>
+          <span>{t('detailKeyId')}</span>
+          <span>{t('detailKeyDuration')}</span>
+          <span>{t('colMemory')}</span>
+          <span>{t('artifactsHeading')}</span>
+        </div>
+        <ul className={css.runList} aria-label={t('runsListAria')}>
+          {view.runs.map((candidate) => (
+            <li key={candidate.runId} className={css.runRow}>
+              <button
+                type="button"
+                className={candidate.runId === run.runId ? `${css.runRowButton} ${css.runRowActive}` : css.runRowButton}
+                aria-current={candidate.runId === run.runId ? 'true' : undefined}
+                aria-label={t('runRowAria', { id: candidate.runId.slice(0, 8) })}
+                onClick={() => { props.onSelectRun(candidate.runId) }}
+              >
+                <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
+                <span className={css.runCell}>
+                  {t(RUN_STATUS_KEYS[candidate.status])}
+                  {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
+                </span>
+                <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
+                <span className={css.runCell}>
+                  {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
+                </span>
+                <span className={css.runCell}>
+                  {candidate.memoryBytes !== undefined ? t('byteSize', { bytes: candidate.memoryBytes }) : '—'}
+                </span>
+                <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
       </div>
-      <ul className={css.runList} aria-label={t('runsListAria')}>
-        {view.runs.map((candidate) => (
-          <li key={candidate.runId} className={css.runRow}>
-            <button
-              type="button"
-              className={candidate.runId === run.runId ? `${css.runRowButton} ${css.runRowActive}` : css.runRowButton}
-              aria-current={candidate.runId === run.runId ? 'true' : undefined}
-              aria-label={t('runRowAria', { id: candidate.runId.slice(0, 8) })}
-              onClick={() => { props.onSelectRun(candidate.runId) }}
-            >
-              <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
-              <span className={css.runCell}>
-                {t(RUN_STATUS_KEYS[candidate.status])}
-                {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
-              </span>
-              <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
-              <span className={css.runCell}>
-                {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
-              </span>
-              <span className={css.runCell}>
-                {candidate.memoryBytes !== undefined ? t('byteSize', { bytes: candidate.memoryBytes }) : '—'}
-              </span>
-              <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <div className={css.runWindowCaption}>{t('runCountCaption', { count: view.runs.length })}</div>
 
       <div className={css.headingRow}>
         <div className={css.heading}>{t('topologyHeading')}</div>

@@ -22,6 +22,7 @@ import type {
   NodeStatus,
   NodeUsage,
   RunEndPayload,
+  RunRetriedPayload,
   RunStartPayload,
   XlJson,
 } from '../events.ts'
@@ -250,5 +251,26 @@ export function runEndRecord(input: {
     outcome: input.outcome,
     totalDurationMs: input.totalDurationMs,
     artifacts: input.artifacts,
+  }
+}
+
+/** Build the run-retried record (see `RunRetriedRecordSchema`). */
+export function runRetriedRecord(input: {
+  runId: string
+  workflowId: string
+  workflowHash: string
+  sessionId?: string
+  initiatorSessionId?: string
+  reusedNodeIds: readonly string[]
+}): RunRetriedPayload {
+  return {
+    version: 1,
+    runId: input.runId,
+    workflowId: input.workflowId,
+    workflowHash: input.workflowHash,
+    reusedNodeIds: [...input.reusedNodeIds],
+    retriedAt: Date.now(),
+    ...input.sessionId !== undefined ? { sessionId: input.sessionId } : {},
+    ...input.initiatorSessionId !== undefined ? { initiatorSessionId: input.initiatorSessionId } : {},
   }
 }

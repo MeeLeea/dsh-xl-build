@@ -21,6 +21,7 @@ const EXPECTED = [
   'plugin:xl-build/node-input',
   'plugin:xl-build/node-start',
   'plugin:xl-build/run-end',
+  'plugin:xl-build/run-retried',
   'plugin:xl-build/run-start',
 ]
 

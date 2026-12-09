@@ -118,6 +118,58 @@ describe('scanOrphanedRuns', () => {
     writeFileSync(join(runsDir, 'torn', 'journal.jsonl'), '{"name":"plugin:xl-build/run-start","payload":{"ver')
     expect(await scanOrphanedRuns(runsDir)).toEqual([])
   })
+
+  it('judges settlement against the last retry segment and reports its session ids', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    // A first attempt that settled, then a retry segment that crashed open:
+    // the earlier run-end must not make the journal look settled, and the
+    // identity must come from the run-retried boundary.
+    const retriedPath = join(runsDir, 'retried-crash', 'journal.jsonl')
+    mkdirSync(join(runsDir, 'retried-crash'), { recursive: true })
+    writeFileSync(retriedPath, [
+      journalLine(XL_EVENTS.runStart, {
+        version: 1, runId: 'retried-crash', workflowId: 'wf', workflowHash: 'hash', inputs: {},
+        sessionId: 'run-root-1', initiatorSessionId: 'init-1',
+      }),
+      journalLine(XL_EVENTS.nodeStart, {
+        version: 1, runId: 'retried-crash', nodeId: 'n1', kind: 'agent', attempt: 1, frame: {}, startedAt: 1000, inputsDigest: 'd',
+      }),
+      journalLine(XL_EVENTS.nodeEnd, {
+        version: 1, runId: 'retried-crash', nodeId: 'n1', status: 'completed', durationMs: 5, artifacts: [], outputDigest: 'o',
+      }),
+      journalLine(XL_EVENTS.runEnd, { version: 1, runId: 'retried-crash', outcome: 'failed', totalDurationMs: 5, artifacts: [] }),
+      journalLine(XL_EVENTS.runRetried, {
+        version: 1, runId: 'retried-crash', workflowId: 'wf', workflowHash: 'hash',
+        sessionId: 'run-root-2', initiatorSessionId: 'init-2', reusedNodeIds: ['n1'], retriedAt: 2000,
+      }),
+      journalLine(XL_EVENTS.nodeStart, {
+        version: 1, runId: 'retried-crash', nodeId: 'n2', kind: 'agent', attempt: 1, frame: {}, startedAt: 3000, inputsDigest: 'd',
+      }),
+    ].join(''), 'utf8')
+    // A retry that already wrote its own run-end is settled, not orphaned.
+    mkdirSync(join(runsDir, 'retried-settled'), { recursive: true })
+    writeFileSync(join(runsDir, 'retried-settled', 'journal.jsonl'), [
+      journalLine(XL_EVENTS.runStart, {
+        version: 1, runId: 'retried-settled', workflowId: 'wf', workflowHash: 'hash', inputs: {}, sessionId: 'run-root-1',
+      }),
+      journalLine(XL_EVENTS.runEnd, { version: 1, runId: 'retried-settled', outcome: 'failed', totalDurationMs: 5, artifacts: [] }),
+      journalLine(XL_EVENTS.runRetried, {
+        version: 1, runId: 'retried-settled', workflowId: 'wf', workflowHash: 'hash', sessionId: 'run-root-3', reusedNodeIds: [], retriedAt: 2000,
+      }),
+      journalLine(XL_EVENTS.nodeEnd, { version: 1, runId: 'retried-settled', nodeId: 'n2', status: 'completed', durationMs: 1, artifacts: [], outputDigest: 'o' }),
+      journalLine(XL_EVENTS.runEnd, { version: 1, runId: 'retried-settled', outcome: 'completed', totalDurationMs: 5, artifacts: [] }),
+    ].join(''), 'utf8')
+
+    const orphans = await scanOrphanedRuns(runsDir)
+    expect(orphans).toEqual([
+      {
+        runId: 'retried-crash',
+        journalPath: retriedPath,
+        sessionId: 'run-root-2',
+        initiatorSessionId: 'init-2',
+      },
+    ])
+  })
 })
 
 /** A persistence double over several per-id in-memory session logs. */
@@ -174,6 +226,55 @@ describe('settleOrphanedRun', () => {
     }
     expect(coldFolds).toHaveLength(2)
     expect(coldFolds.every((fold) => fold.length === 3)).toBe(true)
+  })
+
+  it('settles only the retry segment: a reused attempt node stays closed', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    const journalPath = join(runsDir, 'retry-orphan', 'journal.jsonl')
+    mkdirSync(join(runsDir, 'retry-orphan'), { recursive: true })
+    writeFileSync(journalPath, [
+      journalLine(XL_EVENTS.runStart, {
+        version: 1, runId: 'retry-orphan', workflowId: 'wf', workflowHash: 'hash', inputs: {},
+        sessionId: 'run-root-1', initiatorSessionId: 'initiator-1',
+      }),
+      journalLine(XL_EVENTS.nodeStart, {
+        version: 1, runId: 'retry-orphan', nodeId: 'n1', kind: 'agent', attempt: 1, frame: {}, startedAt: 1000, inputsDigest: 'd',
+      }),
+      journalLine(XL_EVENTS.nodeEnd, {
+        version: 1, runId: 'retry-orphan', nodeId: 'n1', status: 'completed', durationMs: 5, artifacts: [], outputDigest: 'o',
+      }),
+      journalLine(XL_EVENTS.runEnd, { version: 1, runId: 'retry-orphan', outcome: 'failed', totalDurationMs: 5, artifacts: [] }),
+      journalLine(XL_EVENTS.runRetried, {
+        version: 1, runId: 'retry-orphan', workflowId: 'wf', workflowHash: 'hash',
+        sessionId: 'run-root-9', initiatorSessionId: 'initiator-9', reusedNodeIds: ['n1'], retriedAt: 2000,
+      }),
+      journalLine(XL_EVENTS.nodeStart, {
+        version: 1, runId: 'retry-orphan', nodeId: 'n2', kind: 'agent', attempt: 1, frame: {}, startedAt: 3000, inputsDigest: 'd',
+      }),
+    ].join(''), 'utf8')
+    const sessions = fakeSessionsById({ 'run-root-9': [], 'initiator-9': [] })
+    const coldFolds: readonly SessionEvent[][] = []
+    const projections: ProjectionCacheFace = {
+      coldSnapshot(_meta, _inheritedEventCount, events) { coldFolds.push([...events]) },
+    }
+
+    const settled = await settleOrphanedRun(
+      { runId: 'retry-orphan', journalPath, sessionId: 'run-root-9', initiatorSessionId: 'initiator-9' },
+      { sessions, projections },
+    )
+    expect(settled).toBe('retry-orphan')
+
+    // Only the retry segment's open node is synthesized as cancelled; the
+    // reused node n1 from the settled first attempt is left alone.
+    for (const id of ['run-root-9', 'initiator-9']) {
+      const appended = sessions.appendedBy[id] ?? []
+      expect(appended.map((event) => event.type)).toEqual([XL_EVENTS.nodeEnd, XL_EVENTS.runEnd])
+      expect((appended[0]?.data as Record<string, unknown>)?.nodeId).toBe('n2')
+      expect((appended[0]?.data as Record<string, unknown>)?.status).toBe('cancelled')
+    }
+    expect(coldFolds).toHaveLength(2)
+    expect(readFileSync(journalPath, 'utf8')).toContain('"nodeId":"n2"')
+    expect(readFileSync(journalPath, 'utf8')).not.toContain('"nodeId":"n1","status":"cancelled"')
   })
 
   it('settles only the run-root when no initiator was recorded', async () => {

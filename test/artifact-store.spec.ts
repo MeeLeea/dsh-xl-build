@@ -3,7 +3,7 @@
  * pre-run baseline that keeps a node's declarations to the files its own
  * execution created or rewrote, and the unbounded fallback.
  */
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -19,6 +19,53 @@ function ageFile(absPath: string): void {
   const past = new Date(Date.now() - 86_400_000)
   utimesSync(absPath, past, past)
 }
+
+/** A persisted store over a fresh runs directory: outputs land on disk. */
+function persistedStore(runsDir: string, runId: string): ReturnType<typeof createRunArtifactStore> {
+  return createRunArtifactStore({ runsDir, runId, persistRuns: true, sessionId: 'sess-1', cwd: undefined })
+}
+
+describe('createRunArtifactStore node output persistence', () => {
+  it('round-trips one node output through outputs/<nodeId>.json', () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
+    const store = persistedStore(runsDir, 'run-out')
+
+    store.saveNodeOutput('n1', { answer: 42, nested: ['a', 'b'] })
+    store.saveNodeOutput('n2', 'plain text')
+    // An absent output persists as the explicit null the digest contract uses.
+    store.saveNodeOutput('n3', undefined)
+
+    expect(store.readNodeOutput('n1')).toEqual({ answer: 42, nested: ['a', 'b'] })
+    expect(store.readNodeOutput('n2')).toBe('plain text')
+    expect(store.readNodeOutput('n3')).toBeNull()
+    expect(store.readNodeOutput('never-written')).toBeUndefined()
+
+    // The wrapper envelope is stable for the retry loader's digest check.
+    const raw = JSON.parse(readFileSync(join(runsDir, 'run-out', 'outputs', 'n1.json'), 'utf8'))
+    expect(raw).toEqual({ version: 1, output: { answer: 42, nested: ['a', 'b'] } })
+  })
+
+  it('returns undefined for a torn output file instead of throwing', () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
+    const store = persistedStore(runsDir, 'run-torn')
+    mkdirSync(join(runsDir, 'run-torn', 'outputs'), { recursive: true })
+    writeFileSync(join(runsDir, 'run-torn', 'outputs', 'n1.json'), '{"version": 1, "outp')
+    writeFileSync(join(runsDir, 'run-torn', 'outputs', 'n2.json'), '"just a string"')
+    writeFileSync(join(runsDir, 'run-torn', 'outputs', 'n3.json'), '{"noversion": true}')
+
+    expect(store.readNodeOutput('n1')).toBeUndefined()
+    expect(store.readNodeOutput('n2')).toBeUndefined()
+    expect(store.readNodeOutput('n3')).toBeUndefined()
+  })
+
+  it('is a silent no-op without run persistence', () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
+    const store = storeOver(runsDir)
+    store.saveNodeOutput('n1', 'value')
+    expect(store.readNodeOutput('n1')).toBeUndefined()
+    expect(existsSync(join(runsDir, 'run-scan', 'outputs'))).toBe(false)
+  })
+})
 
 describe('createRunArtifactStore.scanArtifacts', () => {
   it('resolves patterns to references without a baseline', async () => {

@@ -30,6 +30,7 @@ import {
   NodeUsageSchema,
   MemoryUpdatedRecordSchema,
   RunEndRecordSchema,
+  RunRetriedRecordSchema,
   RunStartRecordSchema,
   XL_EVENTS,
   isXlEventType,
@@ -97,6 +98,11 @@ const RunStateSchema = z.object({
   totalDurationMs: z.number().nonnegative().optional(),
   /** Seq of the `run-end` record; orders settled runs without reading the clock. */
   settledSeq: z.number().int().optional(),
+  /** Present once a `run-retried` record re-opened this run: the nodes whose outputs were reused. */
+  retried: z.object({
+    reusedNodeIds: z.array(z.string()),
+    retriedAt: z.number().int().nonnegative(),
+  }).optional(),
   /** Bytes of workflow memory injected at run start (absent when memory is disabled). */
   memoryBytes: z.number().int().nonnegative().optional(),
   /** Curator verdict after run end; absent while the run is active or memory is disabled. */
@@ -171,6 +177,11 @@ const RunViewSchema = z.object({
   edges: z.array(EdgeViewSchema),
   artifacts: z.array(ArtifactRefSchema),
   totalDurationMs: z.number().nonnegative().optional(),
+  /** Present once a `run-retried` record re-opened this run: the nodes whose outputs were reused. */
+  retried: z.object({
+    reusedNodeIds: z.array(z.string()),
+    retriedAt: z.number().int().nonnegative(),
+  }).optional(),
   /** Bytes of workflow memory injected at run start (absent when memory is disabled). */
   memoryBytes: z.number().int().nonnegative().optional(),
   /** Curator verdict after run end; absent while the run is active or memory is disabled. */
@@ -277,6 +288,47 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       if (existing < 0) return { ...state, runs: [...state.runs, run] }
       const runs = state.runs.slice()
       runs[existing] = run
+      return { ...state, runs }
+    }
+    case XL_EVENTS.runRetried: {
+      const parsed = RunRetriedRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const retry: Pick<XlBuildRunState, 'status' | 'nodes' | 'edges' | 'artifacts' | 'retried'> = {
+        status: 'running',
+        retried: { reusedNodeIds: parsed.data.reusedNodeIds, retriedAt: parsed.data.retriedAt },
+        nodes: {},
+        edges: {},
+        artifacts: [],
+      }
+      // The retried run-root session starts from this record (no run-start of
+      // its own), so an absent run is created here; a run known from the
+      // original attempt is re-opened with its settled marks cleared.
+      const existing = state.runs.findIndex((candidate) => candidate.runId === parsed.data.runId)
+      if (existing < 0) {
+        const run: XlBuildRunState = {
+          runId: parsed.data.runId,
+          workflowId: parsed.data.workflowId,
+          workflowHash: parsed.data.workflowHash,
+          ...retry,
+          ...parsed.data.sessionId !== undefined ? { sessionId: parsed.data.sessionId } : {},
+          ...parsed.data.initiatorSessionId !== undefined ? { initiatorSessionId: parsed.data.initiatorSessionId } : {},
+        }
+        return { ...state, runs: [...state.runs, run] }
+      }
+      const runs = state.runs.slice()
+      const prior = runs[existing] as XlBuildRunState
+      // Rebuild rather than spread: the settled attempt's duration, settle
+      // order, and curator verdict belong to the attempt that just ended.
+      runs[existing] = {
+        runId: prior.runId,
+        workflowId: parsed.data.workflowId,
+        workflowHash: parsed.data.workflowHash,
+        ...retry,
+        ...prior.selfNodeId !== undefined ? { selfNodeId: prior.selfNodeId } : {},
+        ...prior.memoryBytes !== undefined ? { memoryBytes: prior.memoryBytes } : {},
+        ...parsed.data.sessionId !== undefined ? { sessionId: parsed.data.sessionId } : {},
+        ...parsed.data.initiatorSessionId !== undefined ? { initiatorSessionId: parsed.data.initiatorSessionId } : {},
+      }
       return { ...state, runs }
     }
     case XL_EVENTS.nodeStart: {
@@ -446,6 +498,7 @@ export function buildXlBuildView(
       edges: Object.values(run.edges),
       artifacts: run.artifacts,
       ...run.selfNodeId !== undefined ? { selfNodeId: run.selfNodeId } : {},
+      ...run.retried !== undefined ? { retried: run.retried } : {},
       ...run.sessionId !== undefined ? { sessionId: run.sessionId } : {},
       ...run.initiatorSessionId !== undefined ? { initiatorSessionId: run.initiatorSessionId } : {},
       ...run.totalDurationMs !== undefined ? { totalDurationMs: run.totalDurationMs } : {},
@@ -469,7 +522,7 @@ export function createXlBuildProjection(
   let cachedView: XlBuildProjectionView | undefined
   return {
     key: 'xlBuild',
-    stateVersion: 2,
+    stateVersion: 3,
     stateSchema: XlBuildProjectionStateSchema,
     init: () => emptyXlBuildProjection(),
     apply: (state, event) => applyXlBuildRecord(state, event),

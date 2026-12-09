@@ -112,6 +112,8 @@ describe('WorkflowPanel tab strip', () => {
     expect(screen.getByText('release')).toBeTruthy()
     expect(screen.getByText('800 ms')).toBeTruthy()
     expect(screen.getByText('1 个产出')).toBeTruthy()
+    // The sliding window announces how many runs it holds.
+    expect(screen.getByText(t('runCountCaption', { count: 1 }))).toBeTruthy()
     expect(screen.getByRole('button', { name: zh.downloadMermaid })).toBeTruthy()
     // Catalog-only content stays off the runs page.
     expect(screen.queryByText(zh.mentionSection)).toBeNull()

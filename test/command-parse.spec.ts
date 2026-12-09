@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createWorkflowCommand, parseCommand, runWorkflowCommand, workflowInputHint } from '../src/host/commands/workflow.ts'
-import type { WorkflowRunRuntime, WorkflowStopResult } from '../src/host/workflow/contracts.ts'
+import type { WorkflowRetryResult, WorkflowRunRuntime, WorkflowStopResult } from '../src/host/workflow/contracts.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import { loadWorkflowDirectory, parseWorkflowText } from '../src/host/workflow/loaders.ts'
 import { validateWorkflow } from '../src/host/workflow/validate.ts'
@@ -140,6 +140,13 @@ describe('parseCommand', () => {
     expect(parseCommand('stop')).toMatchObject({ kind: 'usage', text: expect.stringContaining('stop requires a run id') })
     expect(parseCommand('stop a b')).toMatchObject({ kind: 'usage', text: expect.stringContaining('stop expects one run id only') })
     expect(parseCommand('stop --id a')).toMatchObject({ kind: 'usage', text: expect.stringContaining('unknown option "--id" for stop') })
+  })
+
+  it('parses retry as one run id and rejects malformed input', () => {
+    expect(parseCommand('retry run-1')).toEqual({ kind: 'retry', runId: 'run-1' })
+    expect(parseCommand('retry')).toMatchObject({ kind: 'usage', text: expect.stringContaining('retry requires a run id') })
+    expect(parseCommand('retry a b')).toMatchObject({ kind: 'usage', text: expect.stringContaining('retry expects one run id only') })
+    expect(parseCommand('retry --id a')).toMatchObject({ kind: 'usage', text: expect.stringContaining('unknown option "--id" for retry') })
   })
 
   it.each([
@@ -441,6 +448,60 @@ describe('runWorkflowCommand', () => {
     const rejected = await runWorkflowCommand('stop run-1', { workflowsDir: dir, runtime })
     expect(rejected).toMatchObject({ kind: 'error', text: expect.stringContaining('stopping run "run-1" failed: recovery scan failed') })
   })
+
+  it('maps retry results from the runtime', async () => {
+    const dir = workflowsDir()
+    const results: WorkflowRetryResult[] = [
+      { kind: 'retried', runId: 'run-1', reusedNodeIds: ['n1', 'n2'] },
+      { kind: 'retried', runId: 'run-2', reusedNodeIds: [] },
+      { kind: 'rejected', reason: 'run "run-3" completed successfully; start a fresh run instead' },
+      { kind: 'ambiguous', candidates: ['run-4a', 'run-4b'] },
+      { kind: 'missing' },
+    ]
+    let index = 0
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'unused' }),
+      retryRun: async ({ runId }, initiator) => {
+        expect(runId).toBe(`run-${index + 1}`)
+        expect(initiator.id).toBe('initiator-1')
+        return results[index++] ?? { kind: 'missing' }
+      },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    await expect(runWorkflowCommand('retry run-1', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toEqual({ kind: 'success', text: 'retried run run-1; reusing 2 completed node(s), the rest re-execute' })
+    await expect(runWorkflowCommand('retry run-2', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toEqual({ kind: 'success', text: 'retried run run-2; no completed nodes could be restored, every node re-executes' })
+    await expect(runWorkflowCommand('retry run-3', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('cannot retry: run "run-3" completed successfully; start a fresh run instead') })
+    await expect(runWorkflowCommand('retry run-4', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('run id prefix is ambiguous: run-4a, run-4b') })
+    await expect(runWorkflowCommand('retry run-5', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('no journaled run matches "run-5"') })
+  })
+
+  it('refuses retry without a runtime, an initiator, or when it throws', async () => {
+    const dir = workflowsDir()
+    const noRuntime = await runWorkflowCommand('retry run-1', { workflowsDir: dir })
+    expect(noRuntime).toMatchObject({ kind: 'error', text: expect.stringContaining('/workflow retry is not available yet') })
+
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'unused' }),
+      retryRun: async () => { throw new Error('journal read failed') },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    const thrown = await runWorkflowCommand('retry run-1', { workflowsDir: dir, runtime }, initiator)
+    expect(thrown).toMatchObject({ kind: 'error', text: expect.stringContaining('retrying run "run-1" failed: journal read failed') })
+
+    const noInitiator = await runWorkflowCommand('retry run-1', { workflowsDir: dir, runtime })
+    expect(noInitiator).toMatchObject({ kind: 'error', text: expect.stringContaining('retry needs a session to receive the completion notice') })
+  })
 })
 describe('workflowInputHint', () => {
   it('appends the deduplicated saved ids to the grammar', () => {
@@ -457,7 +518,7 @@ describe('workflowInputHint', () => {
     writeFileSync(join(dir, 'two.yml'), TWO_PARAM_YAML)
 
     const hint = workflowInputHint({ workflowsDir: dir })
-    expect(hint).toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | answer <runId> "<answers>" | ids: release, two')
+    expect(hint).toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | retry <runId> | answer <runId> "<answers>" | ids: release, two')
   })
 
   it('keeps the bare grammar when nothing valid is saved', () => {
@@ -465,7 +526,7 @@ describe('workflowInputHint', () => {
     writeFileSync(join(dir, 'broken.yaml'), 'schemaVersion: 1\nid: broken\n')
 
     expect(workflowInputHint({ workflowsDir: dir }))
-      .toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | answer <runId> "<answers>"')
+      .toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | retry <runId> | answer <runId> "<answers>"')
   })
 
   it('deduplicates shipped ids and keeps a shadowed id once', () => {

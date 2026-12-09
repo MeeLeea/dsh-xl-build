@@ -130,6 +130,8 @@ describe('WorkflowPanel delete wiring', () => {
     render(<WorkflowPanel wire={wire.source} openArtifact={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
 
     fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    // The sliding window counts every run it holds, before and after the drop.
+    expect(screen.getByText(t('runCountCaption', { count: 2 }))).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: t('deleteRunAria', { id: 'run-2-aa' }) }))
     fireEvent.click(screen.getByRole('button', { name: zh.deleteRunConfirm }))
     await waitFor(() => {
@@ -142,6 +144,7 @@ describe('WorkflowPanel delete wiring', () => {
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: t('sessionRowAria', { id: 'run-2-aa' }) })).toBeNull()
     })
+    expect(screen.getByText(t('runCountCaption', { count: 1 }))).toBeTruthy()
     // The remaining run is still selectable and its board still opens artifacts.
     expect(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-1-aa' }) })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'one.md' })).toBeTruthy()
@@ -156,5 +159,28 @@ describe('WorkflowPanel delete wiring', () => {
     // No owner mapping: the delete control does not render, so the command is unreachable.
     expect(screen.queryByRole('button', { name: zh.deleteRun })).toBeNull()
     expect(archiveRunSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('ArtifactsPage run window', () => {
+  it('keeps every row in the sliding window — the cap is visual, never a truncation', () => {
+    const runs = Array.from({ length: 12 }, (_, i) => runFixture(String(i).padStart(8, '0') + 'aaaaaaaa', `w${i}.md`))
+    const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs }
+    render(<ArtifactsPage
+      view={view}
+      run={runs[0] as XlBuildView['runs'][number]}
+      onSelectRun={vi.fn()}
+      runOwners={undefined}
+      onDeleteRun={vi.fn()}
+      t={t}
+      onOpen={vi.fn()}
+    />)
+    // All rows render — the window scrolls internally instead of dropping rows.
+    for (const candidate of runs) {
+      expect(screen.getByRole('button', { name: t('sessionRowAria', { id: candidate.runId.slice(0, 8) }) })).toBeTruthy()
+    }
+    expect(screen.getByText(t('runCountCaption', { count: 12 }))).toBeTruthy()
+    // The selected run's board still renders below the window.
+    expect(screen.getByRole('button', { name: 'w0.md' })).toBeTruthy()
   })
 })

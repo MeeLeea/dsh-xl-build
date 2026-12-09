@@ -1,12 +1,13 @@
 /**
- * Interactive ask answering for the durable run card: the card renders the
- * pending ask's questions as clickable option chips and text inputs, then
- * submits one `/workflow answer` command into the session whose conversation
- * shows the card. The submitter closure is registered by the client mount
- * (which owns the sessions service) and admits the line through the session's
- * command channel — pure admission semantics, no LLM turn; the component
- * imports only this module, so no plugin-to-plugin value import enters the
- * bundle.
+ * Interactive ask answering and run retry for the durable run card: the card
+ * renders the pending ask's questions as clickable option chips and text
+ * inputs, then submits one `/workflow answer` command into the session whose
+ * conversation shows the card; the failed-run card likewise submits one
+ * `/workflow retry` command. The submitter closure is registered by the client
+ * mount (which owns the sessions service) and admits the line through the
+ * session's command channel — pure admission semantics, no LLM turn; the
+ * component imports only this module, so no plugin-to-plugin value import
+ * enters the bundle.
  */
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { XlBuildRunCardAskQuestion } from './run-card/definition.ts'
@@ -113,4 +114,13 @@ export function composeAskAnswerCommand(
 ): string {
   const tokens = askAnswerTokens(questions, answers).map((token) => `"${token}"`)
   return `/workflow answer ${runId} ${tokens.join(' ')}`
+}
+
+/**
+ * Compose the retry command the failed-run card submits.
+ * @param runId - the settled run to retry (accepts a unique prefix).
+ * @returns the chat message text, e.g. `/workflow retry run-1`.
+ */
+export function composeRetryCommand(runId: string): string {
+  return `/workflow retry ${runId}`
 }

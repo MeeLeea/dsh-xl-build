@@ -376,6 +376,7 @@ ctx.commands.register({
 | `xl-build/node-end` | `runId`、`nodeId`、`status`、`durationMs`、`artifacts[]`、`outputDigest` |
 | `xl-build/node-error` | `runId`、`nodeId`、`class`、`message`、`attempt` |
 | `xl-build/run-end` | `runId`、`outcome`、`totalDurationMs`、`artifacts[]` |
+| `xl-build/run-retried` | `runId`、`workflowId`、`workflowHash`、`reusedNodeIds[]`、`retriedAt`、`sessionId?`、`initiatorSessionId?`（`/workflow retry` 重开已结算 Run 的段边界，原段记录保留） |
 | `xl-build/memory-updated` | `runId`、`workflowId`、`outcome: 'updated' \| 'kept'`、`bytes?`、`reason?`（策展失败/超限/超时保留旧记忆） |
 
 `edge-transfer` 是给前端画边用的独立事件：它带 `bytes` 与 `format`，前端就能在边上显示「md · 1.2KB」，并且在载荷超限被裁剪时明确显示裁剪标记而不是静默丢内容。

@@ -14,7 +14,7 @@ import type { AgentRunInput, AgentRunner } from '../src/host/agents/run.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
-import type { WorkflowRunLimits, WorkflowRunServices } from '../src/host/workflow/contracts.ts'
+import type { WorkflowRunLimits, WorkflowRunServices, WorkflowResumeSeed } from '../src/host/workflow/contracts.ts'
 import { runNoticeText } from '../src/host/workflow/notice.ts'
 import { startWorkflowRun } from '../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../src/host/events.ts'
@@ -145,6 +145,84 @@ describe('startWorkflowRun', () => {
     expect(notice).toContain(runId)
     expect(notice).toContain('Output: ' + join(runsDir, runId, 'artifacts', 'done', 'output.md'))
     expect(notice).toContain('Automated notification')
+  })
+
+  it('persists each completed node output for a later retry to reuse', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-persist'
+    const { services } = testHarness(stubRunner(completedResult('research done')), runId, runsDir)
+    await startWorkflowRun<Agent>({ document: CHAIN, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services }).outcome
+
+    const outputsDir = join(runsDir, runId, 'outputs')
+    const research = JSON.parse(readFileSync(join(outputsDir, 'research.json'), 'utf8')) as { version: number, output: unknown }
+    const done = JSON.parse(readFileSync(join(outputsDir, 'done.json'), 'utf8')) as { version: number, output: unknown }
+    expect(research).toEqual({ version: 1, output: 'research done' })
+    expect(done.version).toBe(1)
+    expect(typeof done.output).toBe('string')
+  })
+
+  it('seeds a retry from a resume seed, reusing completed nodes without re-running them', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-retry'
+    const started: AgentRunInput<Agent>[] = []
+    const { services, records } = testHarness(stubRunner(completedResult('unused'), started), runId, runsDir)
+    const seed: WorkflowResumeSeed = {
+      completed: new Map([
+        ['research', { output: 'reused research', artifacts: [] }],
+        // Unknown node ids are skipped defensively rather than failing the run.
+        ['ghost', { output: 'not in the document', artifacts: [] }],
+      ]),
+      askAnswers: new Map(),
+      selections: new Map(),
+    }
+    // The loader only reuses an output whose persisted file digest-matches, so
+    // the file the original run wrote is still on disk when the retry starts.
+    mkdirSync(join(runsDir, runId, 'outputs'), { recursive: true })
+    writeFileSync(
+      join(runsDir, runId, 'outputs', 'research.json'),
+      JSON.stringify({ version: 1, output: 'reused research' }) + '\n',
+      'utf8',
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document: CHAIN, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services, resume: seed,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    expect(summary.outputs.result).toBe('reused research')
+    // The reused agent never started; only the input and output nodes re-execute.
+    expect(started).toHaveLength(0)
+
+    const byName = (name: XlEventType) => records.filter((record) => record.name === name)
+    // A retry writes the run-retried boundary in place of run-start.
+    expect(byName(XL_EVENTS.runStart)).toHaveLength(0)
+    expect(byName(XL_EVENTS.runRetried)).toHaveLength(1)
+    expect(byName(XL_EVENTS.runRetried)[0]?.payload).toMatchObject({
+      runId, workflowId: 'chain', reusedNodeIds: ['research'],
+    })
+    // The restored node settles with a synthetic start/end pair marked reused.
+    const researchStart = byName(XL_EVENTS.nodeStart)
+      .map((record) => record.payload as { nodeId: string, attempt: number, frame: unknown })
+      .find((payload) => payload.nodeId === 'research')
+    expect(researchStart?.attempt).toBe(1)
+    expect(researchStart?.frame).toEqual({ reused: true })
+    const researchEnd = byName(XL_EVENTS.nodeEnd)
+      .map((record) => record.payload as { nodeId: string, status: string, durationMs: number, outputDigest: string })
+      .find((payload) => payload.nodeId === 'research')
+    expect(researchEnd?.status).toBe('completed')
+    expect(researchEnd?.durationMs).toBe(0)
+    // runGraph still executes the input and output nodes around the reuse.
+    expect(byName(XL_EVENTS.nodeEnd).map((record) => (record.payload as { nodeId: string }).nodeId).sort())
+      .toEqual(['done', 'research', 'start'])
+    expect(byName(XL_EVENTS.runEnd)[0]?.payload).toMatchObject({ outcome: 'completed' })
+
+    // The journal mirrors the retried segment; the reused output file stays
+    // intact for a later retry of this segment to find.
+    const names = readFileSync(join(runsDir, runId, 'journal.jsonl'), 'utf8').trim().split('\n')
+      .map((line) => (JSON.parse(line) as { name: string }).name)
+    expect(names).toContain(XL_EVENTS.runRetried)
+    expect(names).not.toContain(XL_EVENTS.runStart)
+    const persisted = JSON.parse(readFileSync(join(runsDir, runId, 'outputs', 'research.json'), 'utf8')) as { output: unknown }
+    expect(persisted.output).toBe('reused research')
   })
 
   it('records the task an agent actually starts with, dropping inbound its context ignores', async () => {

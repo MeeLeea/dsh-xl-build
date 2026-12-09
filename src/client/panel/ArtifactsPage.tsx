@@ -2,8 +2,10 @@
  * Artifacts page: one selectable row per run session — workflow, status,
  * short id, duration, artifact count, and the two-step delete — above the
  * selected run's artifact board, which groups the artifacts by the node
- * that produced them. The rows share the shell's run selection with the
- * runs page, so both pages browse the same run.
+ * that produced them. The rows sit in a bounded sliding window
+ * (height-capped, scrolling inside itself with the header pinned), so long
+ * histories never push the board out of reach. The rows share the shell's
+ * run selection with the runs page, so both pages browse the same run.
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -51,45 +53,48 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
   if (view.runs.length === 0) return <div className={css.empty}>{t('emptyNoRuns')}</div>
   return (
     <>
-      <div className={css.sessionHead}>
-        <div className={css.sessionHeadLabels}>
-          <span>{t('catalogWorkflowsHeading')}</span>
-          <span>{t('detailKeyStatus')}</span>
-          <span>{t('detailKeyId')}</span>
-          <span>{t('detailKeyDuration')}</span>
-          <span>{t('artifactsHeading')}</span>
+      <div className={css.runWindow}>
+        <div className={css.sessionHead}>
+          <div className={css.sessionHeadLabels}>
+            <span>{t('catalogWorkflowsHeading')}</span>
+            <span>{t('detailKeyStatus')}</span>
+            <span>{t('detailKeyId')}</span>
+            <span>{t('detailKeyDuration')}</span>
+            <span>{t('artifactsHeading')}</span>
+          </div>
+          <span className={css.sessionAction} aria-hidden="true" />
         </div>
-        <span className={css.sessionAction} aria-hidden="true" />
+        <ul className={css.runList} aria-label={t('sessionListAria')}>
+          {view.runs.map((candidate) => (
+            <li key={candidate.runId} className={css.sessionRow}>
+              <button
+                type="button"
+                className={candidate.runId === run.runId ? `${css.sessionRowButton} ${css.runRowActive}` : css.sessionRowButton}
+                aria-current={candidate.runId === run.runId ? 'true' : undefined}
+                aria-label={t('sessionRowAria', { id: candidate.runId.slice(0, 8) })}
+                onClick={() => { props.onSelectRun(candidate.runId) }}
+              >
+                <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
+                <span className={css.runCell}>{t(RUN_STATUS_KEYS[candidate.status])}</span>
+                <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
+                <span className={css.runCell}>
+                  {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
+                </span>
+                <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
+              </button>
+              <div className={css.sessionAction}>
+                <RunDeleteControl
+                  runId={candidate.runId}
+                  ownerSessionId={props.runOwners?.get(candidate.runId)}
+                  onArchive={props.onDeleteRun}
+                  t={t}
+                />
+              </div>
+            </li>
+          ))}
+        </ul>
       </div>
-      <ul className={css.runList} aria-label={t('sessionListAria')}>
-        {view.runs.map((candidate) => (
-          <li key={candidate.runId} className={css.sessionRow}>
-            <button
-              type="button"
-              className={candidate.runId === run.runId ? `${css.sessionRowButton} ${css.runRowActive}` : css.sessionRowButton}
-              aria-current={candidate.runId === run.runId ? 'true' : undefined}
-              aria-label={t('sessionRowAria', { id: candidate.runId.slice(0, 8) })}
-              onClick={() => { props.onSelectRun(candidate.runId) }}
-            >
-              <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
-              <span className={css.runCell}>{t(RUN_STATUS_KEYS[candidate.status])}</span>
-              <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
-              <span className={css.runCell}>
-                {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
-              </span>
-              <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
-            </button>
-            <div className={css.sessionAction}>
-              <RunDeleteControl
-                runId={candidate.runId}
-                ownerSessionId={props.runOwners?.get(candidate.runId)}
-                onArchive={props.onDeleteRun}
-                t={t}
-              />
-            </div>
-          </li>
-        ))}
-      </ul>
+      <div className={css.runWindowCaption}>{t('runCountCaption', { count: view.runs.length })}</div>
       <RunBoard run={run} t={t} onOpen={props.onOpen} />
     </>
   )

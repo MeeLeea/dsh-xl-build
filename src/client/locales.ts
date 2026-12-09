@@ -52,6 +52,7 @@ const zh = {
   agentPromptEmpty: '该智能体没有随目录发布提示词。',
   runsListAria: '运行列表',
   runRowAria: '查看运行 {id} 的详情',
+  runCountCaption: '共 {count} 条运行记录',
   colMemory: '记忆',
   artifactsCount: '{count} 个产出',
   tlStart: '开始',
@@ -107,6 +108,13 @@ const zh = {
   askSubmitting: '提交中…',
   askSubmitted: '已提交，运行将继续',
   askSubmitFailed: '提交失败，可重试或用命令作答',
+  retryableTail: '· 可重试',
+  retryAction: '重试',
+  retrySubmitting: '重试中…',
+  retrySubmitted: '已提交，运行将继续',
+  retrySubmitFailed: '提交失败，可用命令重试',
+  retryHint: '重试提示：{command}',
+  retryReusedNote: '已重试 · 复用 {count} 个已完成节点',
 } as const
 
 const en = {
@@ -156,6 +164,7 @@ const en = {
   agentPromptEmpty: 'No prompt was published with this agent entry.',
   runsListAria: 'Run list',
   runRowAria: 'Show run {id} detail',
+  runCountCaption: '{count} runs in total',
   colMemory: 'Memory',
   artifactsCount: '{count} artifacts',
   tlStart: 'Start',
@@ -211,6 +220,13 @@ const en = {
   askSubmitting: 'Submitting…',
   askSubmitted: 'Submitted; the run continues',
   askSubmitFailed: 'Submission failed; retry or answer via the command',
+  retryableTail: '· retryable',
+  retryAction: 'Retry',
+  retrySubmitting: 'Retrying…',
+  retrySubmitted: 'Submitted; the run continues',
+  retrySubmitFailed: 'Submission failed; retry via the command',
+  retryHint: 'Retry hint: {command}',
+  retryReusedNote: 'Retried · reusing {count} completed node(s)',
 } as const
 
 /** Bilingual keys of the xl-build namespace. */

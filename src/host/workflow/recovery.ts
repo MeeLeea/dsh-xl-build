@@ -83,6 +83,13 @@ const JOURNAL_FILE = 'journal.jsonl'
  * synthesized settlement needs: the run identity and every node that started
  * without ending. Torn trailing lines (a crash mid-append) are skipped, which
  * also keeps a half-written record from looking like settlement.
+ *
+ * The journal is segmented by run boundaries: a fresh run-start opens one, a
+ * run-retried re-opens the same run identity for a retry. Settlement is
+ * judged against the LAST segment only — a retry's run-end-in-waiting must
+ * not be mistaken for the earlier segment's settled run-end — and the run
+ * identity (session ids included) is whatever the last boundary recorded, so
+ * a mid-retry crash settles against the retrying run-root and initiator.
  */
 function digestJournal(lines: readonly string[]): JournalDigest | undefined {
   let runId: string | undefined
@@ -92,6 +99,16 @@ function digestJournal(lines: readonly string[]): JournalDigest | undefined {
   let runStartedAt = 0
   const started = new Map<string, number>()
   const ended = new Set<string>()
+  /** Open the next segment: forget the previous segment's node state. */
+  const openSegment = (body: Record<string, unknown>): void => {
+    if (typeof body.runId === 'string') runId = body.runId
+    if (typeof body.sessionId === 'string') sessionId = body.sessionId
+    if (typeof body.initiatorSessionId === 'string') initiatorSessionId = body.initiatorSessionId
+    started.clear()
+    ended.clear()
+    hasRunEnd = false
+    runStartedAt = 0
+  }
   for (const line of lines) {
     if (line.trim() === '') continue
     let record: JournalLine
@@ -102,11 +119,8 @@ function digestJournal(lines: readonly string[]): JournalDigest | undefined {
     }
     const { name, payload } = record
     if (typeof name !== 'string' || typeof payload !== 'object' || payload === null) continue
-    if (name === XL_EVENTS.runStart) {
-      const body = payload as Record<string, unknown>
-      if (typeof body.runId === 'string') runId = body.runId
-      if (typeof body.sessionId === 'string') sessionId = body.sessionId
-      if (typeof body.initiatorSessionId === 'string') initiatorSessionId = body.initiatorSessionId
+    if (name === XL_EVENTS.runStart || name === XL_EVENTS.runRetried) {
+      openSegment(payload as Record<string, unknown>)
     } else if (name === XL_EVENTS.runEnd) {
       hasRunEnd = true
     } else if (name === XL_EVENTS.nodeStart) {
