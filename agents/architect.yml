@@ -28,7 +28,7 @@ prompt: |
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 模型与推理预算：仅 xl_agent_run 路径生效；注册为 preset 时按 logger.warn 列出，不影响 preset 组合
-model: deepseek-chat
+model: GLM-5.3
 reasoningEffort: high
 maxTokens: 8192
 # 子激活工作目录；xl_agent_run 调用时传入的 cwd 优先级更高，省略则用父会话目录
