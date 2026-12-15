@@ -2,9 +2,20 @@
  * Mount the xl-build panel surfaces on the Web client: the \`xl-build\` locale
  * namespace, the \`@\` trigger source that offers the agents the host published
  * into this session's \`xlBuild\` projection, the main run-board panel, and the
- * sidebar navigation row.
+ * sidebar navigation row. The board embeds a retained session's native
+ * conversation in a column beside the pages through the session-scoped
+ \`xl-build.conversation\` child slot; the run card still hands a
+ * session to the ws-side sidebar conversation: the shared action returns the
+ * center column to the conversation view first, which the sidebar companion
+ * needs.
+ *
+ * It also opens the ws-side optional-services scope from apply: the
+ * workspace picker tab and the side conversations it opens in the right
+ * sidebar. That scope waits for the resources and sidebarRightTabs services
+ * on its own, so a host without them keeps the run board whole.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -18,9 +29,12 @@ import { NS, en, zh, type XlBuildKey } from './locales.ts'
 import { CATALOG_PROJECTION_KEY, catalogAgentsFromProjection, createMentionSource } from './mention.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { xlBuildRunDefinition } from './run-card/definition.ts'
-import { XlBuildRunCard } from './run-card/XlBuildRunCard.tsx'
+import { XlBuildRunCard, type XlBuildRunCardInjected } from './run-card/XlBuildRunCard.tsx'
+import { XlBuildConversationSlotPanel, type XlBuildColumnWorkspaceItem } from './panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from './panel/WorkflowPanel.tsx'
 import { parseXlBuildView, type WireSource, type XlBuildView, type XlBuildWire } from './wire.ts'
+import { wssideChatAddress } from './wsside/address.ts'
+import { registerWsSide, WS_SIDE_INJECT } from './wsside/mount.ts'
 
 /** The main-panel key the sidebar row navigates to. */
 export const PANEL_ID = 'xl-build' as MainPanelId
@@ -33,21 +47,25 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /**
- * Narrow structural type of the workspaces client service the wire reads.
- * The plugin carries no dependency on the workspace-controller package, so
- * the face is described by the members it uses — the same structural-discovery
- * rule the host applies to `userQuestions` and `workspaceRegistry`.
+ * Narrow structural type of the workspaces client service the wire and the
+ * conversation column read. The plugin carries no dependency on the
+ * workspace-controller package, so the face is described by the members it
+ * uses — the same structural-discovery rule the host applies to
+ * `userQuestions` and `workspaceRegistry`.
  */
 interface XlBuildWorkspacesFace {
   readonly list: {
-    getSnapshot(): { readonly archivedSessionIds?: readonly string[] }
+    getSnapshot(): {
+      readonly items?: readonly XlBuildColumnWorkspaceItem[] | undefined
+      readonly archivedSessionIds?: readonly string[] | undefined
+    }
     subscribe?: (listener: () => void) => () => void
   }
   archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
 }
 
 /** Client services the xl-build UI injects. */
-export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces']
+export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'layout', 'sidebarRight', 'workspaces']
 
 /** Sidebar row order: agent-multi occupies 30, builtins stay clear of both. */
 const PANEL_ORDER = 40
@@ -410,13 +428,38 @@ function registerUi(ctx: ClientContext): void {
   })), 'client-ui-xl-build: @ source')
   const workspaces = ctx.get('workspaces') as XlBuildWorkspacesFace | undefined
   const wire = createWireSource(ctx, workspaces)
+  // The right sidebar is a companion of the conversation view: while any
+  // main panel (this run board included) holds the center column, the
+  // sidebar is withdrawn by design. Returning to the conversation first
+  // restores the on-screen session synchronously — the panel-info store
+  // notifies its subscribers on commit — so the resource open that follows
+  // finds the mounted session it requires; from a card already inside the
+  // conversation the same select is a no-op, so one shared action serves
+  // both surfaces.
+  const openSideChat = (sessionId: SessionId): void => {
+    ctx.layout.selectPanel(null)
+    ctx.sidebarRight.openResource(wssideChatAddress(sessionId), { revealIfOpened: true })
+  }
+  // The panel's chat column retains its bound run-owner session directly in
+  // the client: the column owns exactly one reference for as long as it is
+  // mounted, so the embedded conversation keeps streaming while the board
+  // holds the center column, and the session settles back down on close.
+  const retainConversation = (sessionId: SessionId): SessionReference =>
+    ctx.sessions.retain(sessionId, { source: 'xlBuildConversation' })
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
     locale: NS,
+    children: { 'xl-build.conversation': { kind: 'single', scope: 'session' } },
     inject: () => ({
       wire,
       openArtifact: (address: string) => ctx.sidebarRight.openResource(address),
+      retainConversation,
+      // The column's session management: the session client backs the
+      // picker's list, create, and catalogue refresh; the workspaces face
+      // scopes the picker to the bound session's workspace.
+      sessions: ctx.sessions,
+      workspaces,
       // Deletion is archiving: the durable archive set hides the run-root
       // session (and its mirrored copies through the wire's owner filter)
       // while stopping any work the run still has in flight.
@@ -428,6 +471,12 @@ function registerUi(ctx: ClientContext): void {
       },
     }) satisfies XlBuildInjected,
   }, WorkflowPanel))
+  // The session-scoped child the board declares above: the host hands its
+  // standard session props plus the render factories, and the panel pins the
+  // Conversation to its embedded variant with the chat view fixed.
+  ctx.effect(() => ctx.slots.inject('xl-build.conversation', () => ctx.slots.register({
+    name: 'xl-build.conversation',
+  }, XlBuildConversationSlotPanel)), 'client-ui-xl-build: conversation slot')
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,
@@ -440,6 +489,7 @@ function registerUi(ctx: ClientContext): void {
     name: 'conversation.chat.node',
     key: 'xl-build-run',
     locale: NS,
+    inject: (): XlBuildRunCardInjected => ({ openSideChat }),
   }, XlBuildRunCard))
 }
 
@@ -449,6 +499,12 @@ function registerUi(ctx: ClientContext): void {
  * @returns disposer withdrawing every surface this mount registered.
  */
 export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
+  // The ws-side surfaces sit on their own optional-services scope: it waits
+  // for the resources and sidebarRightTabs services without holding this
+  // mount back, and a host without them degrades to no side conversations
+  // while the run board keeps working. The nested fiber is never awaited
+  // here; it is disposed with this plugin's fiber, like ui-subagent's scope.
+  ctx.inject(WS_SIDE_INJECT, (wsCtx) => registerWsSide(wsCtx))
   const ui = await ctx.inject(inject, (uiCtx) => registerUi(uiCtx))
   return () => ui.dispose()
 }

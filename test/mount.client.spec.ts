@@ -6,8 +6,9 @@ import { apply as mountClient, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import { XlBuildIcon } from '../src/client/XlBuildIcon.tsx'
+import { XlBuildConversationSlotPanel } from '../src/client/panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from '../src/client/panel/WorkflowPanel.tsx'
-import { XlBuildRunCard } from '../src/client/run-card/XlBuildRunCard.tsx'
+import { XlBuildRunCard, type XlBuildRunCardInjected } from '../src/client/run-card/XlBuildRunCard.tsx'
 import { xlBuildRunDefinition } from '../src/client/run-card/definition.ts'
 
 // The npm primitives bundle pulls undeclared third-party deps that fail in
@@ -201,6 +202,30 @@ class FakeSessions extends Service {
     }
   }
 
+  /** Retain calls the face saw, recorded so specs can assert sources and releases. */
+  readonly retainCalls: { target: string, source: string, released: boolean }[] = []
+
+  /**
+   * Retain a session reference: the panel's chat column goes through this to
+   * keep its run-owner session live, so the fake records the source tag and
+   * hands back a reference whose release flips the record.
+   */
+  retain(target: string, options: { source: string }): {
+    sessionId: string
+    binding: undefined
+    ready: Promise<undefined>
+    release: () => void
+  } {
+    const call = { target, source: options.source, released: false }
+    this.retainCalls.push(call)
+    return {
+      sessionId: target,
+      binding: undefined,
+      ready: Promise.resolve(undefined),
+      release: () => { call.released = true },
+    }
+  }
+
   /** The list snapshot the wire source reads; specs swap it to simulate list refreshes. */
   listState: ListState = LIST_STATE
 
@@ -351,6 +376,15 @@ class FakeSidebarRight extends Service {
   }
 }
 
+/** Minimal layout face: records panel selections. */
+class FakeLayout extends Service {
+  readonly selectPanel = vi.fn<(panelId: string | null) => void>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'layout')
+  }
+}
+
 /** Minimal conversation registry: records registered event definitions. */
 class FakeUiConversation extends Service {
   readonly registered: unknown[] = []
@@ -382,6 +416,7 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
   const triggers = new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -414,11 +449,12 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   const ctx = new Context()
   new FakeLocale(ctx)
   const sessions = new FakeSessions(ctx)
-  new FakeWorkspaces(ctx)
+  const workspaces = new FakeWorkspaces(ctx)
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
   const sidebar = new FakeSidebarRight(ctx)
+  const layout = new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -437,6 +473,30 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     face.openArtifact(address)
     expect(sidebar.openResource).toHaveBeenCalledWith(address)
 
+    // The chat column's retention goes straight through the sessions face,
+    // tagged with the xl-build conversation source; the returned reference
+    // releases without touching the rest of the face.
+    const reference = face.retainConversation('session-1')
+    expect(sessions.retainCalls).toEqual([{ target: 'session-1', source: 'xlBuildConversation', released: false }])
+    reference.release()
+    expect(sessions.retainCalls[0]?.released).toBe(true)
+
+    // The column's session management rides the same faces: the session
+    // client backs the picker's list/create/refresh, and the workspaces
+    // face scopes the picker to the bound session's workspace. Cordis hands
+    // out traceable proxies, so identity is asserted through the underlying
+    // fake state the proxies forward to.
+    expect(face.sessions.list.getSnapshot()).toBe(sessions.listState)
+    expect(face.workspaces?.list.getSnapshot()).toBe(workspaces.snapshot)
+
+    // The board declares the session-scoped conversation child the column
+    // renders through, and the child registration lands under that name.
+    expect(panel?.options.children).toEqual({ 'xl-build.conversation': { kind: 'single', scope: 'session' } })
+    const conversationSlot = slots.entries('xl-build.conversation').find(
+      (entry) => entry.component === XlBuildConversationSlotPanel,
+    )
+    expect(conversationSlot?.options).toMatchObject({ name: 'xl-build.conversation' })
+
     const row = slots.entries('sidebar.panellist').find((entry) => entry.component === XlBuildIcon)
     expect(row?.options).toMatchObject({ id: 'xl-build', order: 40 })
     expect(resolveSlotLabel(row?.options.label as () => string)).toBe(zh.panel)
@@ -445,11 +505,23 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     expect(card?.options).toMatchObject({ key: 'xl-build-run' })
     expect(card?.locale).toBe('xl-build')
     expect(conversation.registered).toContain(xlBuildRunDefinition)
+
+    // The run card keeps the side-chat action the board gave up: it returns
+    // the center column to the conversation view first and only then asks
+    // the sidebar to reveal the ws-side conversation tab.
+    const cardFace = card?.inject?.() as XlBuildRunCardInjected
+    cardFace.openSideChat('session-2')
+    expect(layout.selectPanel).toHaveBeenCalledTimes(1)
+    expect(sidebar.openResource).toHaveBeenCalledWith('dsh-resource://wsside/session/session-2', { revealIfOpened: true })
+    expect(layout.selectPanel.mock.invocationCallOrder[0]).toBeLessThan(
+      sidebar.openResource.mock.invocationCallOrder[sidebar.openResource.mock.invocationCallOrder.length - 1],
+    )
   } finally {
     await fiber.dispose()
   }
 
   expect(slots.entries('main')).toEqual([])
+  expect(slots.entries('xl-build.conversation')).toEqual([])
   expect(slots.entries('sidebar.panellist')).toEqual([])
   expect(slots.entries('conversation.chat.node')).toEqual([])
   expect(conversation.registered).toEqual([])
@@ -465,6 +537,7 @@ it('retains a completed run whose cached projection values arrive with the list,
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -502,6 +575,7 @@ it('attributes legacy runs to their unique carrier session and drops them once a
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeLayout(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
@@ -543,6 +617,7 @@ it('prefers the settled copy of a run over a more recent running mirror', async 
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -576,6 +651,7 @@ it('answers asks through the session command channel, never the chat prompt', as
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -611,6 +687,7 @@ it('maps tagged runs by their recorded session id and drops them once that sessi
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeLayout(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber

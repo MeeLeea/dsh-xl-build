@@ -5,16 +5,28 @@
  * resizable window height). The panel is root-scoped and carries no Session
  * binding; it renders whatever the injected wire face currently exposes
  * and computes no run state of its own.
+ *
+ * Beside the pages rides an embedded conversation column: the board
+ * declares the session-scoped 'xl-build.conversation' child slot on its
+ * main-slot registration, so the host supplies a SessionProvider +
+ * renderSlot pair, and the column binds a retained session into the native
+ * Conversation without leaving the panel. The column header manages that
+ * binding itself: it creates sessions beside the bound one and picks
+ * another from the bound session's workspace, rebinding the column.
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { XlBuildKey } from '../locales.ts'
 import type { WireSource, XlBuildRunView, XlBuildView } from '../wire.ts'
 import { ArtifactsPage } from './ArtifactsPage.tsx'
 import { CatalogPage } from './CatalogPage.tsx'
+import { ColumnResizeHandle } from './ColumnResizeHandle.tsx'
+import { ConversationColumn } from './ConversationColumn.tsx'
+import type { XlBuildColumnWorkspacesFace } from './ConversationColumn.tsx'
 import { RunsPage } from './RunsPage.tsx'
 import { TimelinePage } from './TimelinePage.tsx'
 import css from './panel.module.css'
@@ -25,6 +37,12 @@ const GRAPH_WINDOW_DEFAULT_HEIGHT = 320
 const GRAPH_WINDOW_MIN_HEIGHT = 140
 const GRAPH_WINDOW_MAX_HEIGHT = 640
 
+/** Default chat column width, in px (message gutters and composer fit without wrap). */
+const CHAT_COLUMN_DEFAULT_WIDTH = 440
+/** Inclusive chat column width bounds, in px. */
+const CHAT_COLUMN_MIN_WIDTH = 320
+const CHAT_COLUMN_MAX_WIDTH = 720
+
 /** How long an undefined projection reads as loading before it reports unavailable. */
 const PROJECTION_STALL_MS = 15000
 
@@ -34,6 +52,12 @@ export interface XlBuildInjected {
   readonly wire: WireSource
   /** Opens a `dsh-resource://file` artifact address in the right Sidebar (`plan.md` §7.3). */
   readonly openArtifact: (address: string) => void
+  /** Retains one run-owner session in the client; the returned reference pins the embedded conversation column. */
+  readonly retainConversation: (sessionId: SessionId) => SessionReference
+  /** Session client: the conversation column lists, creates, and rebinds sessions through it. */
+  readonly sessions: ISessions
+  /** Workspaces face, when the host provides one; it scopes the column's session picker. */
+  readonly workspaces: XlBuildColumnWorkspacesFace | undefined
   /** Archives (deletes) one run-root session, stopping the run's live work. */
   readonly archiveRunSession: (sessionId: SessionId) => Promise<void>
 }
@@ -41,6 +65,7 @@ export interface XlBuildInjected {
 /** Props the host passes to the panel component. */
 export type WorkflowPanelProps =
   PropsRuntime<'main'> &
+  PropsRenderSlots<'xl-build.conversation'> &
   InjectFace<XlBuildInjected> &
   PropsLocale<'xl-build'>
 
@@ -85,6 +110,12 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   // The graph window height is a layout preference, not run state, so it
   // survives run and node switches and is shared with the catalog preview.
   const [graphHeight, setGraphHeight] = useState(GRAPH_WINDOW_DEFAULT_HEIGHT)
+  // The embedded conversation column: its bound session and width are
+  // layout preferences, not run state, so both survive tab switches and
+  // selection changes — the column stays on the session it opened with,
+  // rebindable by its own header controls.
+  const [chatSessionId, setChatSessionId] = useState<SessionId | undefined>(undefined)
+  const [chatWidth, setChatWidth] = useState(CHAT_COLUMN_DEFAULT_WIDTH)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const view: XlBuildView | undefined = wire.view
@@ -146,87 +177,134 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     await props.archiveRunSession(owner)
   }
 
+  // The side-chat action embeds the selected run's run-root session
+  // conversation in the panel's right column; a run without an owner
+  // session keeps its caption plain. Re-opening the bound run is a no-op.
+  const sideChatRun = (runId: string): void => {
+    const owner = wire.runOwners?.get(runId)
+    if (owner !== undefined) setChatSessionId(owner)
+  }
+
+  // The column header names the run that owns the bound session, so it
+  // stays truthful across selection changes and falls back to the session's
+  // own display title once no run owns the bound session (e.g. after
+  // archiving, or after the picker binds a session outside the runs).
+  const chatRun = chatSessionId !== undefined
+    ? view?.runs.find((candidate) => wire.runOwners?.get(candidate.runId) === chatSessionId)
+    : undefined
+  const chatTitle = chatRun !== undefined ? `${chatRun.workflowId} · ${chatRun.runId}` : undefined
+
   const activeIndex = TABS.findIndex((tab) => tab.id === activeTab)
   const active = TABS[activeIndex]
   return (
     <div className={css.panel}>
-      <div className={css.panelTitle}>{t('panel')}</div>
-      <div className={css.tabs} role="tablist" aria-label={t('tabsAria')} onKeyDown={onTabsKeyDown}>
-        {TABS.map((tab, index) => (
-          <button
-            key={tab.id}
-            ref={(element) => { tabRefs.current[index] = element }}
-            id={tab.tabId}
-            className={tab.id === activeTab ? `${css.tab} ${css.tabActive}` : css.tab}
-            role="tab"
-            type="button"
-            aria-selected={tab.id === activeTab}
-            aria-controls={tab.panelId}
-            tabIndex={tab.id === activeTab ? 0 : -1}
-            onClick={() => { setActiveTab(tab.id) }}
-          >{t(tab.labelKey)}</button>
-        ))}
-      </div>
-      {view === undefined
-        ? (
-          <div className={css.stateMessage} role="status">
-            {projectionStalled ? t('emptyNoProjection') : t('loadingProjection')}
+      <div className={css.panelSplit}>
+        <div className={css.panelMain}>
+          <div className={css.panelTitle}>{t('panel')}</div>
+          <div className={css.tabs} role="tablist" aria-label={t('tabsAria')} onKeyDown={onTabsKeyDown}>
+            {TABS.map((tab, index) => (
+              <button
+                key={tab.id}
+                ref={(element) => { tabRefs.current[index] = element }}
+                id={tab.tabId}
+                className={tab.id === activeTab ? `${css.tab} ${css.tabActive}` : css.tab}
+                role="tab"
+                type="button"
+                aria-selected={tab.id === activeTab}
+                aria-controls={tab.panelId}
+                tabIndex={tab.id === activeTab ? 0 : -1}
+                onClick={() => { setActiveTab(tab.id) }}
+              >{t(tab.labelKey)}</button>
+            ))}
           </div>
-        )
-        : empty
-          ? <div className={css.empty}>{t('emptyNoWorkflows')}</div>
-          : active !== undefined && (
-            <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
-              {activeTab === 'catalog' && (
-                <CatalogPage
-                  view={view}
-                  t={t}
-                  selectedAgentId={selectedAgentId}
-                  onSelectAgent={setSelectedAgentId}
-                  selectedWorkflowId={selectedWorkflowId}
-                  onSelectWorkflow={setSelectedWorkflowId}
-                  graphHeight={graphHeight}
-                  onGraphHeightChange={setGraphHeight}
-                  graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
-                  graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
-                />
+          {view === undefined
+            ? (
+              <div className={css.stateMessage} role="status">
+                {projectionStalled ? t('emptyNoProjection') : t('loadingProjection')}
+              </div>
+            )
+            : empty
+              ? <div className={css.empty}>{t('emptyNoWorkflows')}</div>
+              : active !== undefined && (
+                <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
+                  {activeTab === 'catalog' && (
+                    <CatalogPage
+                      view={view}
+                      t={t}
+                      selectedAgentId={selectedAgentId}
+                      onSelectAgent={setSelectedAgentId}
+                      selectedWorkflowId={selectedWorkflowId}
+                      onSelectWorkflow={setSelectedWorkflowId}
+                      graphHeight={graphHeight}
+                      onGraphHeightChange={setGraphHeight}
+                      graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
+                      graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+                    />
+                  )}
+                  {activeTab === 'runs' && (run === undefined
+                    ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                    : (
+                      <RunsPage
+                        view={view}
+                        t={t}
+                        run={run}
+                        catalogWorkflow={catalogWorkflow}
+                        selectedNodeId={selectedNodeId}
+                        onSelectRun={selectRun}
+                        onSelectNode={setSelectedNodeId}
+                        graphHeight={graphHeight}
+                        onGraphHeightChange={setGraphHeight}
+                        graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
+                        graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+                        openArtifact={props.openArtifact}
+                        runOwners={wire.runOwners}
+                        onSideChat={sideChatRun}
+                      />
+                      ))}
+                  {activeTab === 'artifacts' && (run === undefined
+                    ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                    : (
+                      <ArtifactsPage
+                        view={view}
+                        run={run}
+                        onSelectRun={selectRun}
+                        runOwners={wire.runOwners}
+                        onDeleteRun={deleteRun}
+                        t={t}
+                        onOpen={props.openArtifact}
+                      />
+                    ))}
+                  {activeTab === 'timeline' && (run === undefined
+                    ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                    : <TimelinePage run={run} t={t} />)}
+                </div>
               )}
-              {activeTab === 'runs' && (run === undefined
-                ? <div className={css.empty}>{t('emptyNoRuns')}</div>
-                : (
-                  <RunsPage
-                    view={view}
-                    t={t}
-                    run={run}
-                    catalogWorkflow={catalogWorkflow}
-                    selectedNodeId={selectedNodeId}
-                    onSelectRun={selectRun}
-                    onSelectNode={setSelectedNodeId}
-                    graphHeight={graphHeight}
-                    onGraphHeightChange={setGraphHeight}
-                    graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
-                    graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
-                    openArtifact={props.openArtifact}
-                  />
-                  ))}
-              {activeTab === 'artifacts' && (run === undefined
-                ? <div className={css.empty}>{t('emptyNoRuns')}</div>
-                : (
-                  <ArtifactsPage
-                    view={view}
-                    run={run}
-                    onSelectRun={selectRun}
-                    runOwners={wire.runOwners}
-                    onDeleteRun={deleteRun}
-                    t={t}
-                    onOpen={props.openArtifact}
-                  />
-                ))}
-              {activeTab === 'timeline' && (run === undefined
-                ? <div className={css.empty}>{t('emptyNoRuns')}</div>
-                : <TimelinePage run={run} t={t} />)}
-            </div>
-          )}
+        </div>
+        {chatSessionId !== undefined && (
+          <>
+            <ColumnResizeHandle
+              ariaLabel={t('resizeChatColumn')}
+              value={chatWidth}
+              min={CHAT_COLUMN_MIN_WIDTH}
+              max={CHAT_COLUMN_MAX_WIDTH}
+              onChange={setChatWidth}
+            />
+            <ConversationColumn
+              sessionId={chatSessionId}
+              retainConversation={props.retainConversation}
+              sessions={props.sessions}
+              workspaces={props.workspaces}
+              onBindSession={setChatSessionId}
+              title={chatTitle}
+              width={chatWidth}
+              onClose={() => { setChatSessionId(undefined) }}
+              renderSlot={props.renderSlot}
+              SessionProvider={props.SessionProvider}
+              t={t}
+            />
+          </>
+        )}
+      </div>
     </div>
   )
 }

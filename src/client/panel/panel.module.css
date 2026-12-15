@@ -401,10 +401,36 @@
   overflow-y: auto;
 }
 
-/* One-line count under the window, so a bounded list reads as bounded. */
+/* One-line count under the window, so a bounded list reads as bounded; the
+   selected run's side-chat action rides the same line. */
 .runWindowCaption {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
+}
+
+/* Inline link-button in the caption line: opens the selected run's owner
+   conversation in the right sidebar. */
+.captionAction {
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.captionAction:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.captionAction:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
 /* The row wraps its full-width button; it must be allowed to shrink so the
@@ -970,4 +996,212 @@
 .deleteConfirm:focus-visible,
 .deleteCancel:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+/* Embedded conversation split: the board pages keep the left column; a
+   retained session's native Conversation rides on the right and survives
+   tab switches. */
+.panelSplit {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 8px;
+  min-height: 0;
+}
+
+.panelMain {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Vertical drag strip between the board pages and the chat column. */
+.columnResizeHandle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.columnResizeHandle::after {
+  content: '';
+  width: 3px;
+  height: 44px;
+  border-radius: 2px;
+  background: var(--dsw-alias-border-l3);
+}
+
+.columnResizeHandle:hover::after,
+.columnResizeHandle:focus-visible::after,
+.columnResizeHandleActive::after {
+  background: var(--dsw-alias-brand-primary);
+}
+
+.columnResizeHandle:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+/* The embedded conversation column: header row (title, session
+   management, close) plus the native Conversation body, sized in px by
+   the resize handle. */
+.chatColumn {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.chatColumnHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 4px 8px 4px 10px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.chatColumnTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 510;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Shared header button: create, picker label, and close all use it. */
+.chatColumnAction {
+  flex: none;
+  padding: 2px 8px;
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+  background: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  cursor: pointer;
+}
+
+.chatColumnAction:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.chatColumnAction:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+
+.chatColumnAction:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* The picker wraps its label button; the menu itself portals to
+   document.body and is fixed-positioned from the trigger's viewport rect by
+   the component, so the column's overflow clip (kept for the rounded
+   corners) and any transformed ancestor can neither crop nor re-parent it. */
+.chatColumnPicker {
+  flex: none;
+}
+
+/* Surface tokens follow the host's portaled menu cards (ui-model-selection):
+   same fixed stacking layer (1100), viewport-capped max-content width, and
+   elevation shadow instead of a hairline border. */
+.chatColumnMenu {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: min(240px, calc(100vw - 32px));
+  max-width: min(480px, calc(100vw - 32px));
+  max-height: min(320px, calc(100vh - 96px));
+  overflow-y: auto;
+  padding: 4px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-prominent, 0 2px 8px rgb(0 0 0 / 0.12));
+  color: var(--dsw-alias-label-primary);
+}
+
+.chatColumnMenuEmpty {
+  padding: 8px 10px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+/* The option is a plain block button; the line clamp lives on the label
+   span below. Clamping on the button itself (-webkit-box on a button)
+   mis-lays button text children — the host menus clamp span children. */
+.chatColumnMenuItem {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.4;
+  text-align: left;
+  color: var(--dsw-alias-label-secondary);
+  background: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  cursor: pointer;
+}
+
+/* Option text wraps to two lines before clamping, so full session titles
+   stay readable instead of a hard single-line ellipsis; long unbroken ids
+   wrap anywhere rather than forcing the menu wide. */
+.chatColumnMenuItemText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.chatColumnMenuItem[aria-selected='true'] {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 510;
+}
+
+.chatColumnMenuItem:hover,
+.chatColumnMenuItem:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-fill-tertiary, rgba(0, 0, 0, 0.08));
+}
+
+.chatColumnNotice {
+  flex: none;
+  padding: 4px 10px 6px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.chatColumnBody {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chatColumnFallback {
+  padding: 32px 12px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
 }
