@@ -32,6 +32,8 @@ const NodeErrorViewSchema = z.object({
   class: z.enum(['transient', 'timeout', 'deterministic', 'auth']),
   message: z.string(),
   attempt: z.number().int().nonnegative(),
+  /** Present when the engine stopped after this failure: why no retry followed. */
+  refusal: z.enum(['not-retryable-class', 'attempts-exhausted']).optional(),
 })
 
 /** Token usage one node consumed, as the panel receives it. */

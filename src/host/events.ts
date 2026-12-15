@@ -40,6 +40,13 @@ export type NodeStatus = z.infer<typeof NodeStatusSchema>
 export const NodeErrorClassSchema = z.enum(['transient', 'timeout', 'deterministic', 'auth'])
 export type NodeErrorClass = z.infer<typeof NodeErrorClassSchema>
 
+/**
+ * Why the retry policy stopped after one failure: its class is never retried,
+ * or the node's attempt cap was reached.
+ */
+export const RetryRefusalSchema = z.enum(['not-retryable-class', 'attempts-exhausted'])
+export type RetryRefusal = z.infer<typeof RetryRefusalSchema>
+
 /** Why a mention token could not be resolved to a live agent. */
 export const MentionUnresolvedReasonSchema = z.enum(['unknown-agent', 'ambiguous-label', 'stale-definition'])
 export type MentionUnresolvedReason = z.infer<typeof MentionUnresolvedReasonSchema>
@@ -292,6 +299,11 @@ export const NodeErrorRecordSchema = z.object({
   class: NodeErrorClassSchema,
   message: z.string(),
   attempt: z.number().int().nonnegative(),
+  /**
+   * Present on the attempt that settled the node as failed: why no retry
+   * followed. Absent on an attempt that was retried, and on a cancelled run.
+   */
+  refusal: RetryRefusalSchema.optional(),
 })
 export type NodeErrorPayload = z.infer<typeof NodeErrorRecordSchema>
 

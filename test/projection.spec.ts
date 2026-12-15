@@ -206,12 +206,20 @@ describe('xlBuild projection fold', () => {
       {
         type: XL_EVENTS.nodeError,
         seq: 3,
-        data: { version: 1, runId: 'r1', nodeId: 'n1', class: 'timeout', message: 'took too long', attempt: 1 },
+        data: {
+          version: 1,
+          runId: 'r1',
+          nodeId: 'n1',
+          class: 'timeout',
+          message: 'took too long',
+          attempt: 1,
+          refusal: 'attempts-exhausted',
+        },
       },
     ])
     expect(buildXlBuildView(state, OPTIONS).runs[0]?.nodes[0]).toMatchObject({
       status: 'failed',
-      error: { class: 'timeout', message: 'took too long', attempt: 1 },
+      error: { class: 'timeout', message: 'took too long', attempt: 1, refusal: 'attempts-exhausted' },
     })
   })
 

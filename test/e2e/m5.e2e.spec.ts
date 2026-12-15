@@ -61,7 +61,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 600_000,
   scriptTimeoutMs: 120_000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 const NOTE_TAKER = AgentSpecSchema.parse({

@@ -32,6 +32,8 @@ export interface ScriptExecutor {
     readonly node: WorkflowNode & { kind: 'script' }
     /** Text fed to stdin when the node declares `stdin: 'edges'`; empty otherwise. */
     readonly stdin: string
+    /** The node's `env` values, rendered; empty when it declares none. */
+    readonly env: Readonly<Record<string, string>>
     readonly timeoutMs: number
     readonly signal: AbortSignal
   }): Promise<{ readonly stdout: string, readonly truncated?: boolean }>
@@ -41,8 +43,8 @@ export interface ScriptExecutor {
 export interface ToolExecutor {
   (input: {
     readonly node: WorkflowNode & { kind: 'tool' }
-    /** The node's declared arguments with every template rendered. */
-    readonly args: Record<string, string>
+    /** The node's declared arguments: string templates rendered, everything else passed through. */
+    readonly args: Readonly<Record<string, unknown>>
     readonly signal: AbortSignal
   }): Promise<unknown>
 }
@@ -206,7 +208,6 @@ export interface WorkflowRunLimits {
   readonly runTimeoutMs: number
   readonly scriptTimeoutMs: number
   readonly allowedScriptRuntimes: readonly string[]
-  readonly retryableToolErrors: readonly string[]
   /** How often a running agent node's progress is polled for its live preview. */
   readonly progressIntervalMs?: number
   /** Byte budget for the preview snapshots the engine records. */
@@ -398,13 +399,10 @@ export interface RunSummary {
 export class NodeExecutionError extends Error {
   /** The durable failure classification. */
   readonly errorClass: NodeErrorClass
-  /** Tool error code for the retry whitelist; absent for other kinds. */
-  readonly errorCode?: string
 
-  constructor(errorClass: NodeErrorClass, message: string, errorCode?: string) {
+  constructor(errorClass: NodeErrorClass, message: string) {
     super(message)
     this.name = 'NodeExecutionError'
     this.errorClass = errorClass
-    if (errorCode !== undefined) this.errorCode = errorCode
   }
 }

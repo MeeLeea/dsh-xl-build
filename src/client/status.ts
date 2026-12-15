@@ -4,6 +4,7 @@
  * conversation run card all name the same statuses identically.
  */
 import type { XlBuildKey } from './locales.ts'
+import type { XlBuildNodeView } from './wire.ts'
 import type { XlBuildRunCardStatus } from './run-card/definition.ts'
 
 /** Run statuses the panel and the conversation run card name. */
@@ -25,3 +26,9 @@ export const NODE_STATUS_KEYS = {
   cancelled: 'runStatus.cancelled',
   interrupted: 'cardStatus.interrupted',
 } as const satisfies Record<XlBuildRunCardStatus, XlBuildKey>
+
+/** Retry-refusal reasons the node detail names. */
+export const RETRY_REFUSAL_KEYS = {
+  'not-retryable-class': 'refusalNotRetryableClass',
+  'attempts-exhausted': 'refusalAttemptsExhausted',
+} as const satisfies Record<NonNullable<NonNullable<XlBuildNodeView['error']>['refusal']>, XlBuildKey>

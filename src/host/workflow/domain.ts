@@ -96,6 +96,12 @@ export const ScriptNodeSchema = z.strictObject({
   script: z.string().min(1).optional(),
   args: z.array(z.string()).default([]),
   stdin: z.enum(['edges', 'none']).default('none'),
+  /**
+   * Environment variables for the command, keyed by variable name. Each value
+   * is a template, so a script can read input params or earlier node results
+   * without quoting them into the command line.
+   */
+  env: z.record(z.string(), TemplateSchema).default({}),
   /** Files this script leaves behind, as glob patterns relative to the run's working directory. */
   artifacts: z.array(TemplateSchema).default([]),
 }).refine(
@@ -108,8 +114,11 @@ export const ToolNodeSchema = z.strictObject({
   kind: z.literal('tool'),
   /** Host tool name to invoke. */
   tool: z.string().min(1),
-  /** Tool arguments as templates. */
-  args: z.record(z.string(), z.string()).default({}),
+  /**
+   * Tool arguments. A string value is a template rendered before the call;
+   * every other JSON value is passed through unchanged.
+   */
+  args: z.record(z.string(), z.json()).default({}),
 })
 
 export const RouterNodeSchema = z.strictObject({
@@ -221,6 +230,11 @@ const WorkflowDocumentRawSchema = z.strictObject({
   description: z.string().optional(),
   entry: IdSchema,
   defaults: WorkflowDefaultsSchema.optional(),
+  /**
+   * Tool names this document may call, a subset of the host's `allowedTools`.
+   * Absent uses every tool the host allows; an empty list forbids tool nodes.
+   */
+  tools: z.array(z.string().min(1)).optional(),
   nodes: z.array(WorkflowNodeSchema).min(1),
   edges: z.array(WorkflowEdgeSchema),
   outputs: z.record(z.string(), z.string()).default({}),

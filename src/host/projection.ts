@@ -28,6 +28,7 @@ import {
   NodeStartRecordSchema,
   NodeStatusSchema,
   NodeUsageSchema,
+  RetryRefusalSchema,
   MemoryUpdatedRecordSchema,
   RunEndRecordSchema,
   RunRetriedRecordSchema,
@@ -58,6 +59,7 @@ const NodeStateSchema = z.object({
     class: NodeErrorClassSchema,
     message: z.string(),
     attempt: z.number().int().nonnegative(),
+    refusal: RetryRefusalSchema.optional(),
   }).optional(),
   durationMs: z.number().nonnegative().optional(),
   outputDigest: z.string().optional(),
@@ -140,6 +142,7 @@ const NodeViewSchema = z.object({
     class: NodeErrorClassSchema,
     message: z.string(),
     attempt: z.number().int().nonnegative(),
+    refusal: RetryRefusalSchema.optional(),
   }).optional(),
   durationMs: z.number().nonnegative().optional(),
   artifacts: z.array(ArtifactRefSchema),
@@ -388,7 +391,12 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       return withRun(state, parsed.data.runId, (run) => withNode(run, parsed.data.nodeId, (node) => ({
         ...node,
         status: 'failed',
-        error: { class: parsed.data.class, message: parsed.data.message, attempt: parsed.data.attempt },
+        error: {
+          class: parsed.data.class,
+          message: parsed.data.message,
+          attempt: parsed.data.attempt,
+          ...parsed.data.refusal !== undefined ? { refusal: parsed.data.refusal } : {},
+        },
       })))
     }
     case XL_EVENTS.askWaiting: {

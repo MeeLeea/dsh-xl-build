@@ -13,6 +13,7 @@ describe('Config', () => {
       maxSteps: 200,
       scriptTimeoutMs: 120_000,
       allowedScriptRuntimes: ['shell', 'ptc'],
+      allowedTools: [],
       retryableToolErrors: [],
       wirePreviewBytes: 2_048,
       recentRuns: 5,

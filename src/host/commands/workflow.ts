@@ -258,8 +258,18 @@ export interface WorkflowCommandOptions {
   readonly builtInWorkflowsDir?: string
   /** Base for a relative `validate` path; defaults to the process directory. */
   readonly cwd?: string
+  /**
+   * Host tool allowlist (`Config.allowedTools`) for the V18 rule. Omitted
+   * skips V18, as a command constructed outside a configured host does.
+   */
+  readonly allowedTools?: readonly string[]
   /** Run executor; absent until the run milestone is wired into the host. */
   readonly runtime?: WorkflowRunRuntime
+}
+
+/** Validation inputs the command options contribute (the V18 host allowlist). */
+function validationOptions(options: WorkflowCommandOptions): { readonly allowedTools?: readonly string[] } {
+  return options.allowedTools === undefined ? {} : { allowedTools: options.allowedTools }
 }
 
 /**
@@ -341,7 +351,7 @@ export async function runWorkflowCommand(
       } catch (error) {
         return { kind: 'error', text: (error as Error).message }
       }
-      const issues = validateWorkflow(document)
+      const issues = validateWorkflow(document, validationOptions(options))
       if (issues.length > 0) {
         return {
           kind: 'error',
@@ -367,7 +377,7 @@ export async function runWorkflowCommand(
       if (document === undefined) {
         return { kind: 'error', text: `workflow "${command.id}" is not saved in ${options.workflowsDir}${options.builtInWorkflowsDir !== undefined ? ' or shipped with the plugin' : ''}` }
       }
-      const issues = validateWorkflow(document)
+      const issues = validateWorkflow(document, validationOptions(options))
       if (issues.length > 0) {
         return {
           kind: 'error',

@@ -74,7 +74,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 }
 ```
 
-节点种类：`input` / `agent` / `script` / `tool` / `router` / `join` / `loop` / `subworkflow` / `output` / `note`；边种类：`flow` / `branch` / `fan-out` / `fan-in` / `loop-back` / `error`。字段与校验规则以 [doc/plan.md](plan.md) §6 为准（V1–V17）。
+节点种类：`input` / `agent` / `script` / `tool` / `router` / `join` / `loop` / `subworkflow` / `output` / `note`；边种类：`flow` / `branch` / `fan-out` / `fan-in` / `loop-back` / `error`。字段与校验规则以 [doc/plan.md](plan.md) §6 为准（V1–V18）。
 
 ### Python DSL
 
@@ -130,6 +130,7 @@ workflow.edge("start", "research")
 | `maxSteps` | `200` | 单个 Run 的引擎步数上限（跨帧累计） |
 | `scriptTimeoutMs` | `120000` | 单个 script 节点的墙钟预算 |
 | `allowedScriptRuntimes` | `['shell', 'ptc']` | script 节点允许请求的 runtime 白名单 |
+| `allowedTools` | `[]` | tool 节点允许调用的宿主工具名白名单；空数组表示禁用全部 tool 节点（文档级 `tools` 只能收窄） |
 | `retryableToolErrors` | `[]` | 允许重试的工具错误码；空数组表示从不重试 |
 | `wirePreviewBytes` | `2048` | 投影里单个节点输出预览的字节预算 |
 | `recentRuns` | `5` | 投影保留的已结束 Run 数 |

@@ -1,12 +1,13 @@
 /**
  * The node detail block: identity and progress grid, input/output preview
- * windows, error class with message, and the node artifact rows. Pure
- * presentation over the wire view; the panel owns selection state and the
- * preview windows own their own collapsed/height state.
+ * windows, error class with message, the recorded retry refusal, and the node
+ * artifact rows. Pure presentation over the wire view; the panel owns
+ * selection state and the preview windows own their own collapsed/height
+ * state.
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { NODE_STATUS_KEYS } from '../status.ts'
+import { NODE_STATUS_KEYS, RETRY_REFUSAL_KEYS } from '../status.ts'
 import type { XlBuildArtifactView, XlBuildNodeView } from '../wire.ts'
 import { PreviewBlock } from './PreviewBlock.tsx'
 import css from './panel.module.css'
@@ -79,6 +80,12 @@ export function NodeDetail(props: NodeDetailProps): ReactNode {
               <span className={css.errorClass}>{node.error.class}</span>
               {' ' + node.error.message}
             </span>
+            {node.error.refusal !== undefined && (
+              <>
+                <span className={css.detailKey}>{t('detailKeyNoRetry')}</span>
+                <span className={css.detailValue}>{t(RETRY_REFUSAL_KEYS[node.error.refusal])}</span>
+              </>
+            )}
           </>
         )}
       </div>

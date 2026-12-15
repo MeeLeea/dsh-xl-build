@@ -99,7 +99,6 @@ function configFor(workdir: string): Config {
     maxSteps: 50,
     scriptTimeoutMs: 120_000,
     allowedScriptRuntimes: ['shell'],
-    retryableToolErrors: [],
     wirePreviewBytes: 2_048,
     recentRuns: 5,
     // Retry needs the durable journal and the persisted node outputs.

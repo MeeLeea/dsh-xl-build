@@ -58,7 +58,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 600_000,
   scriptTimeoutMs: 120_000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 const RUNNER_AGENT = AgentSpecSchema.parse({

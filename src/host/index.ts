@@ -10,7 +10,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
 import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { appendPluginRecord, SessionId } from '@deepseek-ai/dsh-session'
 import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
 import type {} from '@deepseek-ai/dsh-session-projection'
@@ -33,6 +34,7 @@ import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workf
 import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
 import type { WorkflowDocument } from './workflow/domain.ts'
 import type { AskRoundRequest, WorkflowAnswerResult, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
+import { NodeExecutionError } from './workflow/contracts.ts'
 import { digestOf } from './workflow/journal.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
 import { loadRetryPlan } from './workflow/retry-loader.ts'
@@ -41,6 +43,8 @@ import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleO
 import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
 import { startWorkflowRun } from './workflow/run.ts'
 import { createShellScriptExecutor } from './workflow/script-exec.ts'
+import { classifyToolFailure } from './workflow/tool-failure.ts'
+import { toolNodeIssues } from './workflow/tool-readiness.ts'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionStateMap {
@@ -115,7 +119,6 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     runTimeoutMs: config.runTimeoutMs,
     scriptTimeoutMs: config.scriptTimeoutMs,
     allowedScriptRuntimes: config.allowedScriptRuntimes,
-    retryableToolErrors: config.retryableToolErrors,
     // While an ask waits for the user, the run holds all new node starts.
     pauseWhileAsking: config.pauseWhileAsking,
     // The engine truncates preview snapshots to the same budget the wire
@@ -123,6 +126,18 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     previewBudgetBytes: config.wirePreviewBytes,
   }
   const describe = (error: unknown): string => error instanceof Error ? error.message : String(error)
+  /**
+   * Tool nodes the initiating session cannot execute. Checked before a run
+   * starts so a misconfigured graph never creates a run-root session, journal,
+   * or artifact directory only to fail at its first tool node.
+   */
+  const toolReadinessIssues = (document: WorkflowDocument, initiator: Agent): string[] => toolNodeIssues(document, {
+    allowedTools: config.allowedTools,
+    visible: (name) => ctx.tools.get(name, initiator) !== undefined,
+    // A PTC-presenting scope carries the reserved `run_code` transport, and a
+    // direct call to any other tool is rejected there before policy runs.
+    ptcOnly: ctx.tools.get(RUN_CODE_NAME, initiator) !== undefined,
+  })
   // Live-run registry: run ids to the handles that can abort them. The
   // settle continuation removes each entry, so a settled run never blocks
   // later orphan recovery, and a host restart starts the registry empty —
@@ -394,6 +409,34 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           return found.document
         },
         runScript: createShellScriptExecutor(ctx.shell, runRootCwd, scriptSandboxPolicy),
+        // Tool nodes dispatch through the full registry pipeline, so the
+        // initiating agent's scope restrictions, approval policy, and the
+        // tool's own timeout wrapper apply exactly as for a model-issued call.
+        runTool: async ({ node, args, signal }) => {
+          if (!config.allowedTools.includes(node.tool)) {
+            const allowed = config.allowedTools.length === 0 ? 'empty' : config.allowedTools.join(', ')
+            throw new NodeExecutionError(
+              'deterministic',
+              `tool "${node.tool}" is not allowed (allowedTools: ${allowed})`,
+            )
+          }
+          const result = await ctx.tools.execute({
+            callId: ToolCallId(`xl-tool-${runId}-${node.id}-${randomUUID()}`),
+            name: node.tool,
+            arguments: args,
+            agent: initiator,
+            signal,
+          })
+          if (result.isError) {
+            const failure = classifyToolFailure({
+              message: result.error.message,
+              code: result.error.info?.code,
+              retryableToolErrors: config.retryableToolErrors,
+            })
+            throw new NodeExecutionError(failure.errorClass, failure.message)
+          }
+          return result.value
+        },
         readMemory: (workflowId) => readMemory(workflowId, {
           memoryDir,
           memoryEnabled: config.memoryEnabled,
@@ -553,12 +596,18 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       return { runId: handle.runId }
   }
   return {
-    startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => launchRun(initiator, {
-      document,
-      inputs: runInputs,
-      ...(selfNodeId !== undefined ? { selfNodeId } : {}),
-      runId: randomUUID(),
-    }),
+    startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => {
+      const issues = toolReadinessIssues(document, initiator)
+      if (issues.length > 0) {
+        throw new Error(`workflow "${document.id}" cannot run: ${issues.join('; ')}`)
+      }
+      return launchRun(initiator, {
+        document,
+        inputs: runInputs,
+        ...(selfNodeId !== undefined ? { selfNodeId } : {}),
+        runId: randomUUID(),
+      })
+    },
     retryRun: async ({ runId }, initiator): Promise<WorkflowRetryResult> => {
       /** Resolve the addressed run: exact id, then a unique prefix across every journaled run. */
       const resolveRun = (): { readonly kind: 'resolved', readonly runId: string }
@@ -599,6 +648,10 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       const document = found.document
       if (digestOf(JSON.stringify(document)) !== plan.workflowHash) {
         return { kind: 'rejected', reason: `workflow "${plan.workflowId}" changed since run "${resolved.runId}"; start a fresh run instead` }
+      }
+      const toolIssues = toolReadinessIssues(document, initiator)
+      if (toolIssues.length > 0) {
+        return { kind: 'rejected', reason: toolIssues.join('; ') }
       }
       const launched = await launchRun(initiator, {
         document,
@@ -784,7 +837,7 @@ export function apply(ctx: Context, config: Config): void {
     return () => dispose()
   })
   ctx.effect(() => ctx.commands.register(createWorkflowCommand({
-    workflowsDir, runtime,
+    workflowsDir, runtime, allowedTools: config.allowedTools,
     ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}),
   })))
   ctx.effect(() => ctx.on('agent/pre-step', createMentionStepHandler<Agent>({

@@ -63,7 +63,6 @@ function configFor(workdir: string): Config {
     maxSteps: 50,
     scriptTimeoutMs: 120_000,
     allowedScriptRuntimes: ['shell', 'ptc'],
-    retryableToolErrors: [],
     wirePreviewBytes: 2_048,
     recentRuns: 5,
     // The disk journal is the run's own record: the mirror assertions

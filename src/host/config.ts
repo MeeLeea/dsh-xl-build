@@ -36,6 +36,12 @@ export interface Config {
   /** Runtimes a script node is allowed to request. */
   allowedScriptRuntimes: ScriptRuntime[]
   /**
+   * Host tool names `tool` nodes may call. Empty (the default) forbids every
+   * tool call. A document may narrow this per workflow with its own `tools`
+   * list; it can never widen it.
+   */
+  allowedTools: string[]
+  /**
    * Tool error codes that may be retried. An empty array (the default) means
    * tool errors are never retried; retryable codes are opted into explicitly.
    */
@@ -87,6 +93,7 @@ export const Config: Schema<Config> = Schema.object({
   maxSteps: Schema.natural().default(200),
   scriptTimeoutMs: Schema.natural().default(120_000),
   allowedScriptRuntimes: Schema.array(Schema.union(['shell', 'ptc'])).default(['shell', 'ptc']),
+  allowedTools: Schema.array(Schema.string()).default([]),
   retryableToolErrors: Schema.array(Schema.string()).default([]),
   /**
    * While any ask node (or an agent ask round) waits for the user, the run

@@ -1,6 +1,6 @@
 /**
- * Graph-level workflow validation (V5-V17): reachability, cycles, loop
- * closure, references, scale caps, and failure edges. The id and edge-shape
+ * Graph-level workflow validation (V5-V18): reachability, cycles, loop
+ * closure, references, scale caps, failure edges, and the tool allowlist. The id and edge-shape
  * rules (V1-V4) live in `validate.ts`, which calls this module.
  *
  * V8 and V15 are read together: V8 proves the graph minus loop-back edges is
@@ -19,6 +19,11 @@ export interface WorkflowCatalog {
 export interface ValidateOptions {
   /** Catalog of loadable workflows; required when the document has subworkflow nodes. */
   readonly catalog?: WorkflowCatalog
+  /**
+   * Host tool names a `tool` node may call. Omitted skips the V18 allowlist
+   * rule, which callers outside a configured host (tests, offline tools) do.
+   */
+  readonly allowedTools?: readonly string[]
 }
 
 /** Scale caps from the validation table (V14). */
@@ -57,9 +62,14 @@ function templateStrings(document: WorkflowDocument): { text: string, nodeId?: s
     if (node.kind === 'agent' || node.kind === 'script') {
       for (const pattern of node.artifacts) found.push({ text: pattern, nodeId: node.id })
     }
+    if (node.kind === 'script') {
+      for (const value of Object.values(node.env)) found.push({ text: value, nodeId: node.id })
+    }
     if (node.kind === 'output') found.push({ text: node.value, nodeId: node.id })
     if (node.kind === 'tool') {
-      for (const value of Object.values(node.args)) found.push({ text: value, nodeId: node.id })
+      for (const value of Object.values(node.args)) {
+        if (typeof value === 'string') found.push({ text: value, nodeId: node.id })
+      }
     }
     if (node.kind === 'subworkflow') {
       for (const value of Object.values(node.inputs)) found.push({ text: value, nodeId: node.id })
@@ -103,8 +113,8 @@ function findReferenceCycle(document: WorkflowDocument, catalog: WorkflowCatalog
 /**
  * Validate the graph-level rules of one parsed workflow document.
  * @param document - the document to check; V1-V4 are assumed already checked.
- * @param options - the catalog used by subworkflow rules.
- * @returns every V5-V17 violation found.
+ * @param options - the catalog used by subworkflow rules and the host tool allowlist.
+ * @returns every V5-V18 violation found.
  */
 export function validateWorkflowGraph(document: WorkflowDocument, options: ValidateOptions = {}): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -314,6 +324,28 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
     const target: WorkflowNode | undefined = nodesById.get(edge.to)
     if (target !== undefined && (target.kind === 'loop' || target.kind === 'join')) {
       issues.push({ rule: 'V17', message: `error edge "${edge.id}" must not end at a ${target.kind} node`, edgeId: edge.id })
+    }
+  }
+
+  // V18: a document may narrow the host tool allowlist, never widen it, and a
+  // tool node may only call a tool the document itself lists.
+  if (document.tools !== undefined) {
+    if (options.allowedTools !== undefined) {
+      for (const name of document.tools) {
+        if (options.allowedTools.includes(name)) continue
+        const allowed = options.allowedTools.length === 0
+          ? 'allowedTools is empty'
+          : `allowedTools: ${options.allowedTools.join(', ')}`
+        issues.push({ rule: 'V18', message: `document tool "${name}" is not allowed by the host (${allowed})` })
+      }
+    }
+    for (const node of document.nodes) {
+      if (node.kind !== 'tool' || document.tools.includes(node.tool)) continue
+      issues.push({
+        rule: 'V18',
+        message: `tool node "${node.id}" calls "${node.tool}", which the document's tools list does not include`,
+        nodeId: node.id,
+      })
     }
   }
 

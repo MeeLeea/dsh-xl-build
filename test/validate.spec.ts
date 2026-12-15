@@ -260,6 +260,23 @@ describe('V13 template references', () => {
       { id: 'e2', from: 'confirm', to: 'done', kind: 'flow' },
     ])).toContain('V13')
   })
+
+  it('checks script env templates', () => {
+    expect(rulesOf([
+      { kind: 'input', id: 'start', params: [{ name: 'target', required: true }] },
+      { kind: 'script', id: 'gen', runtime: 'shell', command: 'node gen.mjs', env: { TARGET: '{{input.target}}' } },
+      { kind: 'output', id: 'done', value: '{{nodes.gen}}' },
+    ], [
+      { id: 'e1', from: 'start', to: 'gen', kind: 'flow' },
+      { id: 'e2', from: 'gen', to: 'done', kind: 'flow' },
+    ])).not.toContain('V13')
+
+    // An env value naming a missing input reports V13 like any other template.
+    expect(rulesOf([
+      { kind: 'script', id: 'gen', runtime: 'shell', command: 'node gen.mjs', env: { TARGET: '{{input.ghost}}' } },
+      { kind: 'output', id: 'done', value: '{{nodes.gen}}' },
+    ], [{ id: 'e1', from: 'gen', to: 'done', kind: 'flow' }], 'gen')).toContain('V13')
+  })
 })
 
 describe('V14 scale caps', () => {
@@ -327,6 +344,46 @@ describe('V17 failure edges', () => {
       { id: 'e3', from: 'start', to: 'merge', kind: 'error' },
       { id: 'e4', from: 'merge', to: 'done', kind: 'flow' },
     ])).toContain('V17')
+  })
+})
+
+describe('V18 tool allowlist', () => {
+  const TOOL_NODES = [
+    { kind: 'input', id: 'start', params: [{ name: 'items', required: true }] },
+    { kind: 'tool', id: 'call', tool: 'todo_write', args: { items: '{{input.items}}' } },
+    { kind: 'output', id: 'done', value: '{{nodes.call}}' },
+  ]
+  const TOOL_EDGES = [
+    { id: 'e1', from: 'start', to: 'call', kind: 'flow' },
+    { id: 'e2', from: 'call', to: 'done', kind: 'flow' },
+  ]
+  /** Parse a document with a document-level `tools` list. */
+  const withTools = (tools: string[]) => parseWorkflowDocument({
+    schemaVersion: 1, id: 'release', name: 'Release', entry: 'start', nodes: TOOL_NODES, edges: TOOL_EDGES, tools,
+  })
+
+  it('accepts a document list the host allows', () => {
+    expect(validateWorkflow(withTools(['todo_write']), { allowedTools: ['todo_write', 'write_file'] })).toEqual([])
+  })
+
+  it('reports a document tool the host allowlist does not include', () => {
+    const issues = validateWorkflow(withTools(['write_file']), { allowedTools: ['todo_write'] })
+    expect(issues.map((issue) => issue.rule)).toContain('V18')
+    expect(issues.find((issue) => issue.rule === 'V18')?.message).toContain('write_file')
+  })
+
+  it('reports every declared tool when the host allowlist is empty', () => {
+    expect(validateWorkflow(withTools(['todo_write']), { allowedTools: [] }).map((issue) => issue.rule)).toContain('V18')
+  })
+
+  it('skips the host clause when no allowlist is supplied', () => {
+    expect(validateWorkflow(withTools(['todo_write']))).toEqual([])
+  })
+
+  it('reports a tool node the document list omits', () => {
+    const issues = validateWorkflow(withTools([]), { allowedTools: ['todo_write'] })
+    expect(issues.map((issue) => issue.rule)).toContain('V18')
+    expect(issues.find((issue) => issue.rule === 'V18')?.nodeId).toBe('call')
   })
 })
 

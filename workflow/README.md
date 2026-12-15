@@ -33,6 +33,7 @@
 - **`description`**（string，可选）—— 纯说明。
 - **`defaults`**（对象，可选）—— 文档级默认：`nodeTimeoutMs`（默认 `600000`，未接线）、`maxAttempts`（默认 `2`，生效）、`edgeMaxBytes`（默认 `64000`，生效）。
 - **`outputs`**（对象，可选）—— `{ 名字: 模板 }`，Run 结束时按最终 frame 渲染，进 Run summary，并作为 `subworkflow` 调用方的返回值。
+- **`tools`**（字符串数组，可选）—— 文档声明允许 `tool` 节点调用的宿主工具名：只能收窄 `allowedTools`，不能放宽；声明后每个 `tool` 节点的 `tool` 必须在此列表内（V18）。
 
 ## 节点字段
 
@@ -66,14 +67,18 @@
 - **`command`** / **`script`**（二选一，必填）—— 字面命令行，或脚本正文；同时给或都不给都会被 schema 拒绝。
 - **`args`**（字符串数组，默认 `[]`）—— 当前执行器未使用。
 - **`stdin`**（`edges` | `none`，默认 `none`）—— `edges` 时把入边载荷拼成 stdin 传进去。
+- **`env`**（对象，默认 `{}`）—— 传给命令的额外环境变量：键是变量名，值是模板，渲染后随命令执行进入进程环境。
 - **`artifacts`**（字符串数组，默认 `[]`）—— 同 `agent` 节点的 `artifacts`：声明脚本落盘的产出文件，完成后按同样的 glob 与快照规则扫描为节点产物。
 - 节点输出是该命令的 stdout（上限 1 MB）。非零退出、超时（`scriptTimeoutMs`，默认 120000）都会让节点失败，stderr 尾部进错误信息。
 
 ### `tool` —— 调一个宿主工具
 
-- **`tool`**（string，必填）—— 宿主工具名。
-- **`args`**（对象，默认 `{}`）—— 每个值是模板，渲染后作为工具参数。
-- **当前宿主装配没有注入工具执行器**，运行到该节点会失败（`tool nodes need a tool executor`），见「当前实现状态」。
+- **`tool`**（string，必填）—— 宿主工具名。必须在部署级 `allowedTools` 白名单内，且能被发起会话的工具作用域解析；文档级 `tools` 不会放宽这两道门。Run 启动前预检不满足的节点（`/workflow run` 与 `/workflow retry` 都直接拒绝）。
+- **`args`**（对象，默认 `{}`）—— 字符串值是模板，渲染后传给工具；其它 JSON 值（数字、布尔、数组、对象、`null`）原样透传，**嵌套在对象/数组里的字符串不做模板渲染**。
+- 节点输出是工具返回值；失败按 `retryableToolErrors` 归类：`UNKNOWN_TOOL` 与白名单外的错误码记为 `deterministic`（错误码附在消息里），白名单内的错误码记为 `transient`；`deterministic` 失败不重试。
+- 发起会话只以 PTC 形式呈现工具（`run_code` 折叠）时，直接调用在策略之前就被判为未知工具且无法预检：Run 启动前拒绝该文档的全部 `tool` 节点。
+- 提问门（ask gate）要求发起会话处于打开的 turn，而 Run 通常在命令 turn 结束后执行：需要用户确认的工具会在运行期失败且无法预检，`allowedTools` 只列不触发提问的工具。
+- 无节点级模板超时：单工具耗时由工具自身的超时策略与 Run 级 `runTimeoutMs` / 取消信号约束。
 
 ### `router` —— 条件分支
 
@@ -152,7 +157,7 @@
 
 ## 模板
 
-写在 `task`、`output.value`、`tool.args` 的值、`subworkflow.inputs` 的值、边 `template`、文档 `outputs` 里，语法 `{{ 引用 }}`：
+写在 `task`、`output.value`、`tool.args` 的值、`script.env` 的值、`subworkflow.inputs` 的值、边 `template`、文档 `outputs` 里，语法 `{{ 引用 }}`：
 
 - **`{{input.<name>}}`** —— Run 输入。
 - **`{{nodes.<nodeId>}}`** —— 某节点的输出值。
@@ -199,6 +204,7 @@ else: slow
 | V15 | loop body 闭合：只有 loop 节点允许跨边界连边 |
 | V16 | `from: run-input` 需要文档有 input 节点；`lastMessages` 为正整数；`self` 节点的 `context` 不能是 `none` |
 | V17 | `error` 边最多一条，且不能指向 `join`/`loop` |
+| V18 | `tools` 中每个名字都在宿主 `allowedTools` 内（未传入 `allowedTools` 时跳过）；文档声明了 `tools` 时，每个 `tool` 节点的 `tool` 必须在其列表内 |
 
 ## 完整示例
 
@@ -252,7 +258,7 @@ JSON 与 YAML 等价，同一文档两种写法都会被接受。
 - 侧栏看板展示活跃 Run 与最近 `recentRuns`（默认 5）个已结束 Run：节点状态、耗时、输出预览（`wirePreviewBytes`，默认 2048）、错误详情、入边载荷；工具栏可复制/下载 mermaid。
 - Run 级预算：`runTimeoutMs`（默认 1800000 ms）与 `maxSteps`（默认 200，跨帧累计）。
 - `agent` / `script` 节点可声明 `artifacts` glob（见「节点字段」）：节点完成后在 Run 工作目录扫描命中文件（仅统计该节点新增或改写的文件，往次 Run 的遗留不混入），作为节点产物进入 journal 与 Run summary；侧栏节点详情给出可点开的 `dsh-resource://` 文件链接（完成通知不枚举产物清单，以 run 卡片为准）。
-- 重试：仅 `transient`/`timeout` 类失败可重试，上限 `defaults.maxAttempts`；`deterministic` 与 `auth` 永不重试；工具错误码还需在 `retryableToolErrors` 白名单里（默认空 = 不重试）。
+- 重试：仅 `transient`/`timeout` 类失败可重试，上限 `defaults.maxAttempts`；`deterministic` 与 `auth` 永不重试；工具失败的分类已在执行器边界按 `retryableToolErrors` 落定（白名单外的错误码记为 `deterministic`，默认空即全部不重试）。节点以 failed 收尾时，`node-error` 带 `refusal`（该类别不重试 / 次数用尽），侧栏节点详情显示「未重试」原因。
 - 断点重试（Run 级）：`/workflow retry <runId>`（run id 可用唯一前缀）。仅 `failed` / `cancelled` 且没有 ask 轮在等答复的已结算 Run 可重试。引擎从该 Run 的 journal 播种：已完成且 `outputs/<nodeId>.json` 摘要匹配的节点直接复用（`run-retried` 记录带 `reusedNodeIds`，复用节点不重跑；时间线卡片对可重试的失败 Run 显示「重试」按钮与「· 可重试」角标，重试后显示「已重试 · 复用 N 个已完成节点」）；已答复的 ask 轮直接回放不再提问；其余节点重执行，`inputs` 复用 journal 记录值（v1 不支持 `--input` 覆盖）。重试沿用同一 runId，journal 在原段之后追加新段（`run-retried` 为段边界，孤儿恢复按最后一段判活）。workflow 定义变更（hash 不匹配）拒绝重试；旧 Run 缺 outputs 文件时对应节点降级重执行；`persistRuns: false` 无 journal，本来就无恢复语义。
 - 长期记忆：Run 启动时读入 `<memoryDir>/<workflowId>.md`（默认 `.dsh/xl-build/memory/`），只经 `{{memory}}` 与 `context: { "from": "memory" }` 进入模型；Run 结算后由 `memoryCurator`（默认内置 `memory-curator`）策展一次并写回。`memoryEnabled: false` 时整条链路跳过。
 
@@ -284,10 +290,10 @@ schema 接受、但引擎当前不消费或直接失败的字段/路径，写工
 
 | 项目 | 实际情况 |
 | --- | --- |
-| `tool` 节点 | 宿主未注入工具执行器，运行即失败：`tool nodes need a tool executor, which this host did not wire` |
+| `tool` 节点 | 已接通：经宿主工具注册表执行（发起会话作用域 + `allowedTools` 白名单，文档级 `tools` 只能收窄），Run 启动前预检；见「节点字段」与 V18 |
 | `script` 的 `runtime: ptc` | PTC 运行时未接，运行即失败；只有 `shell` 可用 |
-| `script` 的 `args` | schema 接受，执行器未使用 |
-| `script` 的 `command`/`script` 模板 | `{{...}}` 只影响日志里的 node-input 文本；真正执行的命令是原文，动态内容请走 `stdin: edges` |
+| `script` 的 `args` | schema 接受，执行器未使用 | 通过 `env`（模板值经环境变量传入）或 `stdin: edges` 传参 |
+| `script` 的 `command`/`script` 模板 | `{{...}}` 只影响日志里的 node-input 文本；真正执行的命令是原文，动态内容请走 `env` 或 `stdin: edges` |
 | `subworkflow` 节点 | 命令层校验未传 workflow catalog，V11 必然报 `cannot verify subworkflow ...`，`validate`/`run` 都会被拒 |
 | 节点 `timeoutMs`、`defaults.nodeTimeoutMs` | 引擎未计时；节点耗时只受 Run 级 `runTimeoutMs` 与 agent 定义里的 `timeoutMs` 约束 |
 | 节点 `maxAttempts` | 引擎只用 `defaults.maxAttempts`（每节点覆盖未接线） |
@@ -307,7 +313,7 @@ schema 接受、但引擎当前不消费或直接失败的字段/路径，写工
     runsDir: D:\work\my-workflows\.runs
 ```
 
-相关配置项：`workflowsDir`、`runsDir`、`maxConcurrentNodes`、`maxSteps`、`runTimeoutMs`、`scriptTimeoutMs`、`allowedScriptRuntimes`、`retryableToolErrors`、`persistRuns`、`recentRuns`、`wirePreviewBytes`、`memoryEnabled`、`memoryDir`、`memoryMaxBytes`、`memoryCurator`、`runRootProvider`、`runRootModel`。
+相关配置项：`workflowsDir`、`runsDir`、`maxConcurrentNodes`、`maxSteps`、`runTimeoutMs`、`scriptTimeoutMs`、`allowedScriptRuntimes`、`allowedTools`、`retryableToolErrors`、`persistRuns`、`recentRuns`、`wirePreviewBytes`、`memoryEnabled`、`memoryDir`、`memoryMaxBytes`、`memoryCurator`、`runRootProvider`、`runRootModel`。
 
 ## 示例工作流的调用命令
 

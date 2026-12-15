@@ -21,6 +21,7 @@ import type {
   NodeStartPayload,
   NodeStatus,
   NodeUsage,
+  RetryRefusal,
   RunEndPayload,
   RunRetriedPayload,
   RunStartPayload,
@@ -170,6 +171,8 @@ export function nodeErrorRecord(input: {
   class: NodeErrorClass
   message: string
   attempt: number
+  /** Why this failure settled the node when it was not retried. */
+  refusal?: RetryRefusal
 }): NodeErrorPayload {
   return {
     version: 1,
@@ -178,6 +181,7 @@ export function nodeErrorRecord(input: {
     class: input.class,
     message: input.message,
     attempt: input.attempt,
+    ...input.refusal !== undefined ? { refusal: input.refusal } : {},
   }
 }
 

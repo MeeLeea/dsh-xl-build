@@ -58,6 +58,17 @@ def _checked_patterns(node_id: str, artifacts: Sequence[str]) -> list[str]:
     return patterns
 
 
+def _checked_env(node_id: str, env: dict[str, str]) -> dict[str, str]:
+    if not isinstance(env, dict):
+        raise XlBuildError(f"script node '{node_id}' env must map variable names to templates")
+    entries: dict[str, str] = {}
+    for name, value in env.items():
+        if not isinstance(name, str) or len(name) == 0 or not isinstance(value, str) or len(value) == 0:
+            raise XlBuildError(f"script node '{node_id}' env entries must map non-empty names to non-empty templates")
+        entries[name] = value
+    return entries
+
+
 def defined_workflows() -> list["Workflow"]:
     """Every Workflow registered by the script executed in this process."""
     return list(_DEFINED)
@@ -190,11 +201,15 @@ class Workflow:
         runtime: str = "shell",
         args: Optional[Sequence[str]] = None,
         stdin: str = "none",
+        env: Optional[dict[str, str]] = None,
         artifacts: Optional[Sequence[str]] = None,
         timeout_ms: Optional[int] = None,
         max_attempts: Optional[int] = None,
     ) -> "Workflow":
-        """Add a script node; pass exactly one of command (shell) or script (ptc)."""
+        """Add a script node; pass exactly one of command (shell) or script (ptc).
+
+        env maps environment-variable names to templates rendered at run time.
+        """
         if (command is None) == (script is None):
             raise XlBuildError(f"script node '{id}' needs exactly one of command or script")
         node = self._base(id, timeout_ms, max_attempts)
@@ -208,6 +223,8 @@ class Workflow:
             node["args"] = list(args)
         if stdin != "none":
             node["stdin"] = stdin
+        if env is not None:
+            node["env"] = _checked_env(id, env)
         if artifacts is not None:
             node["artifacts"] = _checked_patterns(id, artifacts)
         return self._add(node)
@@ -216,11 +233,11 @@ class Workflow:
         self,
         id: str,
         tool: str,
-        args: Optional[dict[str, str]] = None,
+        args: Optional[dict[str, Any]] = None,
         timeout_ms: Optional[int] = None,
         max_attempts: Optional[int] = None,
     ) -> "Workflow":
-        """Add a tool node; args maps tool argument names to templates."""
+        """Add a tool node; args maps tool argument names to templates or JSON literals."""
         node = self._base(id, timeout_ms, max_attempts)
         node["kind"] = "tool"
         node["tool"] = tool

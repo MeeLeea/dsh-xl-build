@@ -60,6 +60,17 @@ describe('NodeDetail', () => {
     expect(markup).toContain('report.md')
     expect(markup).not.toContain('dsh-resource://')
     expect(markup).toContain(zh.detailArtifacts)
+    expect(markup).not.toContain(zh.detailKeyNoRetry)
+  })
+
+  it('a refused retry names its reason', () => {
+    const refused: XlBuildNodeView = {
+      ...failed,
+      error: { class: 'deterministic', message: 'provider boom', attempt: 2, refusal: 'not-retryable-class' },
+    }
+    const markup = renderToStaticMarkup(<NodeDetail node={refused} t={t} />)
+    expect(markup).toContain(zh.detailKeyNoRetry)
+    expect(markup).toContain(zh.refusalNotRetryableClass)
   })
 
   it('a completed node keeps the previews and drops the error and artifact rows', () => {

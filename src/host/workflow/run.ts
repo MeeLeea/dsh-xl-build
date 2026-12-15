@@ -555,14 +555,19 @@ class WorkflowRun<P> {
         const failure = error instanceof NodeExecutionError
           ? error
           : new NodeExecutionError('deterministic', (error as Error).message)
+        // A cancelled run needs no retry decision: no attempt follows either way.
+        const decision = this.controller.signal.aborted
+          ? undefined
+          : shouldRetry({ errorClass: failure.errorClass, attempt, maxAttempts: cap })
         await this.record(XL_EVENTS.nodeError, nodeErrorRecord({
           runId: this.runId,
           nodeId: node.id,
           class: failure.errorClass,
           message: failure.message,
           attempt,
+          ...decision !== undefined && !decision.retry ? { refusal: decision.reason } : {},
         }))
-        if (this.controller.signal.aborted) {
+        if (decision === undefined) {
           scope.statuses.set(node.id, 'cancelled')
           const usage = usageSink.read()
           await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
@@ -576,13 +581,6 @@ class WorkflowRun<P> {
           }))
           return
         }
-        const decision = shouldRetry({
-          errorClass: failure.errorClass,
-          ...failure.errorCode !== undefined ? { errorCode: failure.errorCode } : {},
-          attempt,
-          maxAttempts: cap,
-          retryableToolErrors: this.options.limits.retryableToolErrors,
-        })
         if (!decision.retry) {
           scope.statuses.set(node.id, 'failed')
           scope.firstFailure ??= { errorClass: failure.errorClass, message: failure.message }
@@ -647,7 +645,7 @@ class WorkflowRun<P> {
       case 'agent':
         return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: await this.declaredArtifacts(node, frame, baseline) }
       case 'script':
-        return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame, baseline) }
+        return { output: await this.runScriptNode(node, inbound, frame), artifacts: await this.declaredArtifacts(node, frame, baseline) }
       case 'tool':
         return { output: await this.runToolNode(node, frame), artifacts: [] }
       case 'join':
@@ -997,6 +995,7 @@ class WorkflowRun<P> {
   private async runScriptNode(
     node: WorkflowNode & { kind: 'script' },
     inbound: readonly NodeInbound[],
+    frame: TemplateFrame,
   ): Promise<unknown> {
     if (!this.options.limits.allowedScriptRuntimes.includes(node.runtime)) {
       throw new NodeExecutionError(
@@ -1011,9 +1010,12 @@ class WorkflowRun<P> {
     const stdin = node.stdin === 'edges'
       ? inbound.map((arrival) => serializeEdgeValue(arrival.value, arrival.format)).join('\n')
       : ''
+    const env: Record<string, string> = {}
+    for (const [key, value] of Object.entries(node.env)) env[key] = renderTemplate(value, frame)
     const result = await executor({
       node,
       stdin,
+      env,
       timeoutMs: this.options.limits.scriptTimeoutMs,
       signal: this.controller.signal,
     })
@@ -1029,9 +1031,9 @@ class WorkflowRun<P> {
     if (executor === undefined) {
       throw new NodeExecutionError('deterministic', 'tool nodes need a tool executor, which this host did not wire')
     }
-    const args: Record<string, string> = {}
+    const args: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(node.args)) {
-      args[key] = renderTemplate(value, frame)
+      args[key] = typeof value === 'string' ? renderTemplate(value, frame) : value
     }
     return await executor({ node, args, signal: this.controller.signal })
   }

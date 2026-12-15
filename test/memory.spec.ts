@@ -26,7 +26,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 5000,
   scriptTimeoutMs: 1000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 /** The completed result a stub child ends with. */

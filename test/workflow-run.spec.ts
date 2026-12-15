@@ -59,7 +59,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 5000,
   scriptTimeoutMs: 1000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 /** One journal record as the sink captured it. */
