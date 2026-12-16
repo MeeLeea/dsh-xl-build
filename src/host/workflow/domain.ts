@@ -51,6 +51,39 @@ export const WorkflowEdgeSchema = z.strictObject({
 })
 export type WorkflowEdge = z.infer<typeof WorkflowEdgeSchema>
 
+/** Role labels a declared artifact carries into the node's handoff record. */
+export const ArtifactRoleSchema = z.enum(['handoff', 'inplace', 'draft'])
+export type ArtifactRole = z.infer<typeof ArtifactRoleSchema>
+
+/**
+ * One declared artifact: a bare glob string, or an object carrying the glob
+ * plus optional display metadata and a role label. The object form is a strict
+ * object, so a misspelled field fails at parse time instead of being dropped.
+ * A string entry is equivalent to `{ glob, role: 'handoff' }`.
+ */
+export const ArtifactDeclSchema = z.union([
+  TemplateSchema,
+  z.strictObject({
+    /** Glob relative to the run's working directory; a template. */
+    glob: TemplateSchema,
+    /** Display name carried into the handoff index. */
+    title: z.string().optional(),
+    /** One-line explanation carried into the handoff index. */
+    summary: z.string().optional(),
+    role: ArtifactRoleSchema.default('handoff'),
+  }),
+])
+export type ArtifactDecl = z.infer<typeof ArtifactDeclSchema>
+
+/**
+ * The glob pattern of one artifact declaration.
+ * @param decl - one artifact declaration, in string or object form.
+ * @returns the pattern matched against the origin directory.
+ */
+export function artifactGlob(decl: ArtifactDecl): string {
+  return typeof decl === 'string' ? decl : decl.glob
+}
+
 const BaseNodeShape = {
   id: IdSchema,
   timeoutMs: z.number().int().positive().optional(),
@@ -79,11 +112,24 @@ export const AgentNodeSchema = z.strictObject({
   outputSchema: z.record(z.string(), z.unknown()).optional(),
   /**
    * Files this node is expected to leave behind, as glob patterns relative to
-   * the run's working directory. Each entry is a template so a pattern can
-   * cite input params or earlier node results; the engine resolves matching
-   * files into clickable artifacts when the node completes.
+   * the run's working directory — or as `{ glob, title?, summary?, role? }`
+   * objects carrying handoff metadata. Each glob is a template so a pattern
+   * can cite input params or earlier node results; the engine resolves
+   * matching files into clickable artifacts when the node completes.
    */
-  artifacts: z.array(TemplateSchema).default([]),
+  artifacts: z.array(ArtifactDeclSchema).default([]),
+  /**
+   * Upstream node ids whose handoff indexes and summaries this node injects
+   * into its task. Additive: it never replaces edges or `context`.
+   */
+  inputs: z.array(IdSchema).default([]),
+  /**
+   * Declares that this node's out-edge handoff may go undeclared, silencing
+   * the V19 warning when artifact handoff is on.
+   */
+  allowUndeclaredArtifacts: z.boolean().default(false),
+  /** Node-level summary for the node's handoff manifest; a template. */
+  summary: TemplateSchema.optional(),
 })
 
 export const ScriptNodeSchema = z.strictObject({
@@ -102,8 +148,12 @@ export const ScriptNodeSchema = z.strictObject({
    * without quoting them into the command line.
    */
   env: z.record(z.string(), TemplateSchema).default({}),
-  /** Files this script leaves behind, as glob patterns relative to the run's working directory. */
-  artifacts: z.array(TemplateSchema).default([]),
+  /**
+   * Files this script leaves behind, as glob patterns relative to the run's
+   * working directory — or as `{ glob, title?, summary?, role? }` objects
+   * carrying handoff metadata, exactly as on an `agent` node.
+   */
+  artifacts: z.array(ArtifactDeclSchema).default([]),
 }).refine(
   (node) => (node.command === undefined) !== (node.script === undefined),
   { message: 'exactly one of command or script is required' },

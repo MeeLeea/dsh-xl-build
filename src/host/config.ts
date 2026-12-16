@@ -8,6 +8,9 @@ import Schema from '@deepseek-ai/schemastery'
 /** Script runtimes an agent node may execute (see the topology `script` node). */
 export type ScriptRuntime = 'shell' | 'ptc'
 
+/** How node handoff artifacts are recorded and delivered downstream. */
+export type ArtifactHandoffMode = 'off' | 'reference' | 'copy'
+
 /** Validated plugin configuration. */
 export interface Config {
   /** Directory holding agent definition files (`*.yml`, `*.yaml`, `*.json`). */
@@ -81,6 +84,24 @@ export interface Config {
    * so the prefix isolates this plugin's registrations from other presets.
    */
   presetIdPrefix: string
+  /**
+   * Node handoff mode. `off` (the default) keeps the current scan-only
+   * behavior: no manifest, no digest, no template index, and V19 never fires.
+   * `reference` records each handoff file's path, byte size, and SHA-256 while
+   * downstream reads the origin file; `copy` duplicates the files into the run
+   * directory so the digest stays valid.
+   */
+  artifactHandoff: ArtifactHandoffMode
+  /** Per-file byte ceiling for one handoff file; larger files degrade to references. */
+  artifactMaxBytes: number
+  /** Byte ceiling for one node's total copied handoff set. */
+  artifactMaxTotalBytes: number
+  /** Byte budget for the rendered `{{artifacts.*}}` index injected into a task. */
+  artifactIndexMaxBytes: number
+  /** Whether the run's `scratch/` directory survives settle instead of being deleted. */
+  keepScratch: boolean
+  /** Number of historical `attempts/<round>-<attempt>/` manifests kept per node. */
+  artifactAttemptHistory: number
 }
 
 export const Config: Schema<Config> = Schema.object({
@@ -111,4 +132,10 @@ export const Config: Schema<Config> = Schema.object({
   runRootProvider: Schema.string(),
   runRootModel: Schema.string(),
   presetIdPrefix: Schema.string().default('xl-'),
+  artifactHandoff: Schema.union(['off', 'reference', 'copy']).default('off'),
+  artifactMaxBytes: Schema.natural().default(8_388_608),
+  artifactMaxTotalBytes: Schema.natural().default(67_108_864),
+  artifactIndexMaxBytes: Schema.natural().default(64_000),
+  keepScratch: Schema.boolean().default(false),
+  artifactAttemptHistory: Schema.natural().default(1),
 })

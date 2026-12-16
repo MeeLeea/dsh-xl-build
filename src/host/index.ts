@@ -27,13 +27,14 @@ import { createCatalogPublisher, type CatalogPublisher } from './catalog.ts'
 import { createWorkflowCommand } from './commands/workflow.ts'
 import { Config } from './config.ts'
 import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload, type XlEventType } from './events.ts'
+import { isPathInside } from './paths.ts'
 import { createXlBuildProjection } from './projection.ts'
 import { createRunArtifactStore } from './workflow/artifact-store.ts'
 import type { AgentAskAnswer } from './workflow/ask-protocol.ts'
 import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workflow/ask-protocol.ts'
 import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
 import type { WorkflowDocument } from './workflow/domain.ts'
-import type { AskRoundRequest, WorkflowAnswerResult, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
+import type { AskRoundRequest, RunArtifactStore, WorkflowAnswerResult, WorkflowRecordSink, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
 import { NodeExecutionError } from './workflow/contracts.ts'
 import { digestOf } from './workflow/journal.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
@@ -45,6 +46,7 @@ import { startWorkflowRun } from './workflow/run.ts'
 import { createShellScriptExecutor } from './workflow/script-exec.ts'
 import { classifyToolFailure } from './workflow/tool-failure.ts'
 import { toolNodeIssues } from './workflow/tool-readiness.ts'
+import type { ToolReadinessIssue } from './workflow/tool-readiness.ts'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionStateMap {
@@ -131,7 +133,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
    * starts so a misconfigured graph never creates a run-root session, journal,
    * or artifact directory only to fail at its first tool node.
    */
-  const toolReadinessIssues = (document: WorkflowDocument, initiator: Agent): string[] => toolNodeIssues(document, {
+  const toolReadinessIssues = (document: WorkflowDocument, initiator: Agent): ToolReadinessIssue[] => toolNodeIssues(document, {
     allowedTools: config.allowedTools,
     visible: (name) => ctx.tools.get(name, initiator) !== undefined,
     // A PTC-presenting scope carries the reserved `run_code` transport, and a
@@ -360,6 +362,69 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         },
         disposeAll: () => runner.disposeAll(),
       }
+      // Run-scoped store options shared by the parent run and every nested run:
+      // only the directory and the run identity differ per run.
+      const storeBase = {
+        runsDir,
+        persistRuns: config.persistRuns,
+        sessionId: runRoot.id,
+        // Agents and scripts write into the run root's cwd; declared artifact
+        // patterns resolve against the same directory.
+        cwd: runRootCwd,
+        handoff: config.artifactHandoff,
+        artifactMaxBytes: config.artifactMaxBytes,
+        artifactMaxTotalBytes: config.artifactMaxTotalBytes,
+        artifactAttemptHistory: config.artifactAttemptHistory,
+        indexMaxBytes: config.artifactIndexMaxBytes,
+        keepScratch: config.keepScratch,
+      }
+      // The draft area templates address as {{run.scratchDir}}. When the runs
+      // directory sits outside the run working directory the sandbox would
+      // reject writes there, so the root is disabled (one warning) and the
+      // template renders empty instead.
+      const scratchPath = join(runsDir, runId, 'scratch')
+      const scratchInsideOrigin = isPathInside(runRootCwd, scratchPath)
+      if (!scratchInsideOrigin) {
+        ctx.logger.warn(
+          `xl-build run ${runId}: runs directory "${runsDir}" is outside the run working directory "${runRootCwd}"; {{run.scratchDir}} is disabled because the sandbox rejects writes there`,
+        )
+      }
+      const artifacts: RunArtifactStore = createRunArtifactStore({
+        ...storeBase,
+        runId,
+        ...(scratchInsideOrigin ? { scratchDir: scratchPath } : {}),
+      })
+      // A nested run roots under this run's directory; `segments` is its path
+      // relative to the top-level run root and composes per nesting level.
+      const artifactsFor = (segments: readonly string[]): RunArtifactStore => {
+        const childDir = join(runsDir, runId, ...segments)
+        const childScratch = join(childDir, 'scratch')
+        return createRunArtifactStore({
+          ...storeBase,
+          runId: segments.at(-1) ?? runId,
+          directory: childDir,
+          ...(scratchInsideOrigin ? { scratchDir: childScratch } : {}),
+        })
+      }
+      // The durable-record sink is bound to one run's store: the journal is the
+      // only destination that differs per run; the run-root session write and
+      // the initiator mirror stay shared, so the board and the conversation
+      // card fold a nested run's records exactly like the parent's.
+      const recordFor = (store: RunArtifactStore): WorkflowRecordSink => async (recordName, payload) => {
+        if (recordName === XL_EVENTS.nodeEnd) {
+          const ended = payload as NodeEndPayload
+          nodeEvents.push(`[node ${ended.nodeId}] ${ended.status}`)
+        } else if (recordName === XL_EVENTS.nodeError) {
+          const failed = payload as NodeErrorPayload
+          nodeEvents.push(`[node ${failed.nodeId}] ${failed.class}: ${failed.message}`)
+        }
+        await store.appendJournal(recordName, payload)
+        appendPluginRecord(runRoot.session, recordName, payload)
+        await ctx.sessions.flush(runRoot.session)
+        // The mirror follows the run-root write so the run's own durable
+        // record never depends on the initiating session's health.
+        await mirrorToInitiator(recordName, payload)
+      }
       const services: WorkflowRunServices<Agent> = {
         runner: mirroringRunner,
         parent: runRoot,
@@ -377,29 +442,12 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           if (spec === undefined) throw new Error(`unknown agent "${id}"`)
           return spec
         },
-        record: async (recordName, payload) => {
-          if (recordName === XL_EVENTS.nodeEnd) {
-            const ended = payload as NodeEndPayload
-            nodeEvents.push(`[node ${ended.nodeId}] ${ended.status}`)
-          } else if (recordName === XL_EVENTS.nodeError) {
-            const failed = payload as NodeErrorPayload
-            nodeEvents.push(`[node ${failed.nodeId}] ${failed.class}: ${failed.message}`)
-          }
-          appendPluginRecord(runRoot.session, recordName, payload)
-          await ctx.sessions.flush(runRoot.session)
-          // The mirror follows the run-root write so the run's own durable
-          // record never depends on the initiating session's health.
-          await mirrorToInitiator(recordName, payload)
-        },
-        artifacts: createRunArtifactStore({
-          runsDir,
-          runId,
-          persistRuns: config.persistRuns,
-          sessionId: runRoot.id,
-          // Agents and scripts write into the run root's cwd; declared
-          // artifact patterns resolve against the same directory.
-          cwd: runRootCwd,
-        }),
+        record: recordFor(artifacts),
+        // The run's journal, manifests, and copies root at <runsDir>/<runId>;
+        // nested runs get their own store and sink through these factories.
+        artifacts,
+        artifactsFor,
+        recordFor,
         loadSubworkflow: (id) => {
           const { entries } = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflowsDir)
           const found = entries.find(
@@ -598,8 +646,9 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
   return {
     startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => {
       const issues = toolReadinessIssues(document, initiator)
-      if (issues.length > 0) {
-        throw new Error(`workflow "${document.id}" cannot run: ${issues.join('; ')}`)
+      const blocking = issues.filter((issue) => issue.severity === 'error')
+      if (blocking.length > 0) {
+        throw new Error(`workflow "${document.id}" cannot run: ${blocking.map((issue) => issue.message).join('; ')}`)
       }
       return launchRun(initiator, {
         document,
@@ -650,8 +699,9 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         return { kind: 'rejected', reason: `workflow "${plan.workflowId}" changed since run "${resolved.runId}"; start a fresh run instead` }
       }
       const toolIssues = toolReadinessIssues(document, initiator)
-      if (toolIssues.length > 0) {
-        return { kind: 'rejected', reason: toolIssues.join('; ') }
+      const blocking = toolIssues.filter((issue) => issue.severity === 'error')
+      if (blocking.length > 0) {
+        return { kind: 'rejected', reason: blocking.map((issue) => issue.message).join('; ') }
       }
       const launched = await launchRun(initiator, {
         document,
@@ -837,7 +887,7 @@ export function apply(ctx: Context, config: Config): void {
     return () => dispose()
   })
   ctx.effect(() => ctx.commands.register(createWorkflowCommand({
-    workflowsDir, runtime, allowedTools: config.allowedTools,
+    workflowsDir, runtime, allowedTools: config.allowedTools, artifactHandoff: config.artifactHandoff,
     ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}),
   })))
   ctx.effect(() => ctx.on('agent/pre-step', createMentionStepHandler<Agent>({

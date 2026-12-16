@@ -65,8 +65,37 @@ export const ArtifactRefSchema = z.object({
   bytes: z.number().int().nonnegative().optional(),
   /** Display name, when the host recorded one. */
   title: z.string().optional(),
+  /** Handoff role for the client; absent on records written before it existed. */
+  role: z.enum(['handoff', 'inplace']).optional(),
 })
 export type ArtifactRef = z.infer<typeof ArtifactRefSchema>
+
+/**
+ * One file in a node's handoff manifest, as carried inside a `node-end`
+ * record. `path` is relative to the origin working directory; `storedPath`
+ * (relative to the run root) is present only when the file was copied.
+ */
+export const HandoffFileSchema = z.strictObject({
+  /** Run-relative path in the origin working directory. */
+  path: z.string(),
+  /** Run-root-relative path of the stored copy; absent on a reference entry. */
+  storedPath: z.string().optional(),
+  /** Display name carried into the index. */
+  title: z.string().optional(),
+  /** Byte size at record time. */
+  bytes: z.number().int().nonnegative(),
+  /** SHA-256 of the file content at record time. */
+  sha256: z.string(),
+  /** One-line explanation carried into the index. */
+  summary: z.string().optional(),
+  /** Whether this entry is a handoff or an in-place modification. */
+  role: z.enum(['handoff', 'inplace']),
+  /** Whether the bytes were copied into the run directory. */
+  copied: z.boolean(),
+  /** The file was already gone when the entry was written. */
+  missing: z.boolean().optional(),
+})
+export type HandoffFile = z.infer<typeof HandoffFileSchema>
 
 /** One consumed draft span of a resolved mention. */
 export const MentionSegmentSchema = z.object({
@@ -289,6 +318,12 @@ export const NodeEndRecordSchema = z.object({
   outputDigest: z.string(),
   /** Token usage the node's activations consumed; absent when the host reported none. */
   usage: NodeUsageSchema.optional(),
+  /** Handoff manifest of the node's settle; absent when handoff is off. */
+  handoff: z.array(HandoffFileSchema).optional(),
+  /** Loop round the settle belongs to; absent on records written before it existed. */
+  round: z.number().int().min(1).optional(),
+  /** Retry attempt within the round; absent on records written before it existed. */
+  attempt: z.number().int().min(1).optional(),
 })
 export type NodeEndPayload = z.infer<typeof NodeEndRecordSchema>
 

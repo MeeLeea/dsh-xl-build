@@ -9,7 +9,7 @@
  * path outside it stays absolute inside the same session's address, which
  * the host still resolves.
  */
-import { join } from 'node:path'
+import { isAbsolute, join, relative } from 'node:path'
 import { fileAddressFor } from '@deepseek-ai/dsh-util-workspace-path'
 import type { ArtifactRef } from './events.ts'
 
@@ -21,6 +21,23 @@ import type { ArtifactRef } from './events.ts'
  */
 export function runDir(runsDir: string, runId: string): string {
   return join(runsDir, runId)
+}
+
+/**
+ * Whether `target` lies inside `origin` (or is `origin` itself).
+ *
+ * The run's draft area is only addressable through `{{run.scratchDir}}` when
+ * the sandbox admits writes there, which is exactly when the directory sits
+ * under the run working directory. `path.relative` answers that: a result that
+ * is absolute or begins with `..` escaped the origin.
+ * @param origin - the containing directory, normally the run working directory.
+ * @param target - the candidate path.
+ * @returns true when `target` is `origin` or a descendant of it.
+ */
+export function isPathInside(origin: string, target: string): boolean {
+  const rel = relative(origin, target)
+  if (rel === '') return true
+  return !rel.startsWith('..') && !isAbsolute(rel)
 }
 
 /** Inputs `artifactRef` needs to register one persisted node artifact. */

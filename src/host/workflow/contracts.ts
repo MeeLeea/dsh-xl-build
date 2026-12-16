@@ -12,8 +12,10 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
 import type { AgentRunner } from '../agents/run.ts'
 import type { AgentSpec } from '../agents/spec.ts'
-import type { ArtifactRef, NodeErrorClass, NodeUsage, XlEventType } from '../events.ts'
+import type { ArtifactHandoffMode } from '../config.ts'
+import type { ArtifactRef, HandoffFile, NodeErrorClass, NodeUsage, XlEventType } from '../events.ts'
 import type { AgentAskAnswer, AgentAskQuestion } from './ask-protocol.ts'
+import type { ArtifactDeclaration } from './artifacts.ts'
 import type { WorkflowDocument, WorkflowNode } from './domain.ts'
 import type { RunOutcome } from './engine-policy.ts'
 import type { NodeProgress } from './preview.ts'
@@ -72,7 +74,8 @@ export type ArtifactBaseline = ReadonlyMap<string, ArtifactBaselineEntry>
  * stays unwritten and node outputs are not produced, so the run view degrades
  * to digests exactly as `plan.md` §6.5 requires. Declared-artifact scanning is
  * read-only against the run cwd and works in both modes: the files it links
- * were written by the nodes themselves, not by this store.
+ * were written by the nodes themselves, not by this store. Handoff manifests
+ * are kept in memory in both modes so the artifact index is always available.
  */
 export interface RunArtifactStore {
   /** Create the run directory and write the executed workflow document. */
@@ -96,6 +99,30 @@ export interface RunArtifactStore {
    */
   scanArtifacts(nodeId: string, patterns: readonly string[], baseline?: ArtifactBaseline): Promise<readonly ArtifactRef[]>
   /**
+   * Resolve a node's rendered declarations into clickable references and the
+   * handoff manifest of its settlement. With `artifactHandoff: 'off'` this
+   * degrades to the legacy reference-only scan ({@link scanArtifacts}).
+   * Otherwise each matched file keeps its declaration role, gains a SHA-256
+   * digest, and — under `copy` and within the byte caps — is copied into the
+   * run directory with a `storedPath`. A file already present and unchanged
+   * since `baseline` is skipped as a leftover; one that vanished is recorded
+   * `missing` and excluded from the index.
+   */
+  scanDeclared(nodeId: string, decls: readonly ArtifactDeclaration[], baseline?: ArtifactBaseline): Promise<DeclaredArtifactScan>
+  /**
+   * Record one node's settlement: the latest `nodes/<nodeId>/manifest.json`,
+   * the dated history under `nodes/<nodeId>/attempts/<round>-<attempt>/`, and
+   * the run-root index merged by `path` (last completed node wins, recording
+   * `supersededBy`). Without persistence only the in-memory views update.
+   */
+  writeNodeManifest(input: NodeManifestInput): Promise<void>
+  /**
+   * Read the run's artifact index: one entry per settled node, in settlement
+   * order, with the node's files in declaration order and `missing` entries
+   * excluded. Used to build the `{{artifacts.<id>}}` template roots.
+   */
+  artifactIndex(): readonly NodeArtifactIndex[]
+  /**
    * Persist one node's output payload under `outputs/<nodeId>.json` so a
    * retry can restore it without re-executing the node. Best-effort and
    * synchronous, like `writeArtifact`: a failed write never fails the node —
@@ -108,6 +135,69 @@ export interface RunArtifactStore {
    * persisted, the file is missing, or its content does not parse.
    */
   readNodeOutput(nodeId: string): unknown
+  /**
+   * Delete this run's `scratch/` directory after settlement unless scratch
+   * retention is on. Only `scratch/` is touched, the removal is best-effort,
+   * and the call is a no-op while handoff is `off` (the legacy run had no
+   * draft area) or runs are not persisted.
+   */
+  cleanupScratch(): Promise<void>
+  /** The handoff mode this store was created with; `off` keeps the legacy scan behavior. */
+  readonly handoff: ArtifactHandoffMode
+  /** Byte budget for the rendered `.files` index; undefined lets the engine fall back to `edgeMaxBytes`. */
+  readonly indexMaxBytes?: number
+  /** This run's scratch directory, when the run persists; the `{{run.scratchDir}}` root value. */
+  readonly scratchDir?: string
+}
+
+/** One node's declared-artifact scan: the clickable refs and the handoff manifest. */
+export interface DeclaredArtifactScan {
+  /** Focused files the node created or rewrote, as `node-end.artifacts` carries them. */
+  readonly refs: readonly ArtifactRef[]
+  /** The same files classified for the handoff manifest, digests included. */
+  readonly handoff: readonly HandoffFile[]
+}
+
+/** Inputs one node settlement records into its manifest. */
+export interface NodeManifestInput {
+  /** The node that settled. */
+  readonly nodeId: string
+  /** Loop round the settlement belongs to (`1` outside a loop). */
+  readonly round: number
+  /** Retry attempt that settled the node. */
+  readonly attempt: number
+  /** Node-level summary rendered from the node's `summary` template, when it has one. */
+  readonly summary?: string
+  /** Declared handoff files in declaration order; `missing` entries stay in the manifest. */
+  readonly files: readonly HandoffFile[]
+}
+
+/** One file in a node's template artifact index; reading is `storedPath ?? path`. */
+export interface ArtifactIndexFile {
+  /** Run-relative path in the origin working directory. */
+  readonly path: string
+  /** Run-root-relative path of the stored copy; absent on a reference entry. */
+  readonly storedPath?: string
+  /** Display name from the declaration. */
+  readonly title?: string
+  /** Byte size at settlement. */
+  readonly bytes: number
+  /** SHA-256 of the file content at settlement. */
+  readonly sha256: string
+  /** One-line explanation from the declaration. */
+  readonly summary?: string
+  /** Whether the entry is a handoff or an in-place modification. */
+  readonly role: 'handoff' | 'inplace'
+}
+
+/** One node's entry in the run artifact index. */
+export interface NodeArtifactIndex {
+  /** The node that settled. */
+  readonly nodeId: string
+  /** Node-level summary; the empty string when the node declared none. */
+  readonly summary: string
+  /** Files in declaration order, `missing` entries already excluded. */
+  readonly files: readonly ArtifactIndexFile[]
 }
 
 /** Host services one workflow run needs. */
@@ -138,6 +228,22 @@ export interface WorkflowRunServices<P> {
   readonly record: WorkflowRecordSink
   /** Artifact store for this run. */
   readonly artifacts: RunArtifactStore
+  /**
+   * Build the artifact store of a nested run. `segments` is the child run
+   * directory's path relative to this run's own directory — the subworkflow
+   * executor appends `['subworkflows', nodeId, childRunId]` per nesting level,
+   * so each run writes its journal, manifests, and copied files into its own
+   * root instead of the parent's.
+   */
+  readonly artifactsFor: (segments: readonly string[]) => RunArtifactStore
+  /**
+   * Build the durable-record sink bound to one run's store. The sink appends
+   * every record to that store's journal (the only destination that differs
+   * per run) and keeps the same session log flush and initiator mirror the
+   * parent run writes, so a nested run's records stay visible to the board
+   * while its parent's journal stays free of them.
+   */
+  readonly recordFor: (store: RunArtifactStore) => WorkflowRecordSink
   /** Load a saved workflow document by id; throws a readable error when unknown. */
   readonly loadSubworkflow: (id: string) => WorkflowDocument
   /** Script execution; absent makes script nodes fail loud. */
@@ -230,6 +336,13 @@ export interface WorkflowRunOptions<P> {
   readonly inputs: Record<string, string>
   /** Node id forced to `self` for this run (`--self`); the document is not modified. */
   readonly selfNodeId?: string
+  /**
+   * Path of this run's directory relative to the top-level run directory;
+   * omitted for the top-level run. A nested run appends
+   * `['subworkflows', nodeId, childRunId]` per level, so a child's own
+   * subworkflow children compose under its directory.
+   */
+  readonly artifactSegments?: readonly string[]
   readonly limits: WorkflowRunLimits
   readonly services: WorkflowRunServices<P>
   /** External cancellation; the run's own timeout is separate. */

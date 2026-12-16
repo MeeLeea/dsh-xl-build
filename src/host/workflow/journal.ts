@@ -13,6 +13,7 @@ import type {
   AskWaitingPayload,
   EdgeFormat,
   EdgeTransferPayload,
+  HandoffFile,
   NodeDeltaPayload,
   NodeEndPayload,
   NodeErrorClass,
@@ -151,6 +152,12 @@ export function nodeEndRecord(input: {
   output: unknown
   /** Token usage the node's activations consumed; absent when the host reported none. */
   usage?: NodeUsage
+  /** Handoff manifest of the node's settle; absent when handoff is off. */
+  handoff?: readonly HandoffFile[]
+  /** Loop round the settle belongs to; absent on records written before it existed. */
+  round?: number
+  /** Retry attempt within the round; absent on records written before it existed. */
+  attempt?: number
 }): NodeEndPayload {
   return {
     version: 1,
@@ -161,6 +168,9 @@ export function nodeEndRecord(input: {
     artifacts: input.artifacts,
     outputDigest: digestOf(JSON.stringify(input.output ?? null)),
     ...input.usage !== undefined ? { usage: input.usage } : {},
+    ...input.handoff !== undefined ? { handoff: [...input.handoff] } : {},
+    ...input.round !== undefined ? { round: input.round } : {},
+    ...input.attempt !== undefined ? { attempt: input.attempt } : {},
   }
 }
 

@@ -84,6 +84,8 @@ function testHarness(runner: AgentRunner<Agent>, readMemory: (workflowId: string
     }),
     record: async (name, payload) => { records.push({ name, payload }) },
     artifacts: createRunArtifactStore({ runsDir: '', runId: 'run-mem', persistRuns: false, sessionId: 'run-root-session', cwd: process.cwd() }),
+    artifactsFor: () => createRunArtifactStore({ runsDir: '', runId: 'run-mem-child', persistRuns: false, sessionId: 'run-root-session', cwd: process.cwd() }),
+    recordFor: () => async (name, payload) => { records.push({ name, payload }) },
     loadSubworkflow: (id) => { throw new Error(`workflow "${id}" is not saved`) },
     readMemory,
   }

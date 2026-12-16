@@ -102,6 +102,14 @@ describe.skipIf(!process.env.DEEPSEEK_API_KEY)('m2 e2e: real model runs the 3-no
       initiatorParent: parent,
       resolveAgent: () => RUNNER_AGENT,
       record,
+      artifactsFor: () => createRunArtifactStore({
+        runsDir: join(workdir, 'runs'),
+        runId: 'run-1-child',
+        persistRuns: false,
+        sessionId: parent.id,
+        cwd: workdir,
+      }),
+      recordFor: () => async (name, payload) => { records.push({ name, payload }) },
       artifacts: createRunArtifactStore({
         runsDir: join(workdir, 'runs'),
         runId: 'run-1',

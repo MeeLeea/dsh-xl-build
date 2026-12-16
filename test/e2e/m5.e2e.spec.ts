@@ -25,7 +25,7 @@ import { AgentSpecSchema } from '../../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../../src/host/workflow/domain.ts'
 import { createMemoryCurator, readMemory, runDigestText } from '../../src/host/workflow/memory.ts'
 import { createRunArtifactStore } from '../../src/host/workflow/artifact-store.ts'
-import type { WorkflowRecordSink, WorkflowRunLimits, WorkflowRunServices } from '../../src/host/workflow/contracts.ts'
+import type { RunArtifactStore, WorkflowRecordSink, WorkflowRunLimits, WorkflowRunServices } from '../../src/host/workflow/contracts.ts'
 import { startWorkflowRun } from '../../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../../src/host/events.ts'
 
@@ -123,24 +123,42 @@ async function runHarness(
     { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
     { cwd: workdir },
   )
+  const artifacts = createRunArtifactStore({
+    runsDir: join(workdir, 'runs'),
+    runId,
+    persistRuns: true,
+    sessionId: parent.id,
+    cwd: workdir,
+  })
   const record: WorkflowRecordSink = async (name, payload) => {
+    await artifacts.appendJournal(name, payload)
     records.push({ name, payload })
     appendPluginRecord(parent.session, name, payload)
     await ctx.sessions.flush(parent.session)
   }
+  const recordFor = (target: RunArtifactStore): WorkflowRecordSink => async (name, payload) => {
+    await target.appendJournal(name, payload)
+    records.push({ name, payload })
+    appendPluginRecord(parent.session, name, payload)
+    await ctx.sessions.flush(parent.session)
+  }
+  const artifactsFor = (segments: readonly string[]): RunArtifactStore => createRunArtifactStore({
+    runsDir: join(workdir, 'runs'),
+    runId: segments.at(-1) ?? runId,
+    directory: join(workdir, 'runs', runId, ...segments),
+    persistRuns: true,
+    sessionId: parent.id,
+    cwd: workdir,
+  })
   const services: WorkflowRunServices<Agent> = {
     runner: createAgentRunner<Agent>(ctx.subagents, createActivationGate(4)),
     parent,
     initiatorParent: parent,
     resolveAgent: () => NOTE_TAKER,
     record,
-    artifacts: createRunArtifactStore({
-      runsDir: join(workdir, 'runs'),
-      runId,
-      persistRuns: true,
-      sessionId: parent.id,
-      cwd: workdir,
-    }),
+    artifacts,
+    artifactsFor,
+    recordFor,
     loadSubworkflow: (id) => { throw new Error('workflow "' + id + '" is not saved') },
     readMemory: (workflowId) => readMemory(workflowId, { memoryDir, memoryEnabled: true, memoryMaxBytes: 16_000 }),
   }

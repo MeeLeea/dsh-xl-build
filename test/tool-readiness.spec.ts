@@ -41,21 +41,23 @@ describe('toolNodeIssues', () => {
 
   it('reports a tool outside the deployment allowlist', () => {
     expect(toolNodeIssues(documentWithTool(), readiness({ allowedTools: [] }))).toEqual([
-      'tool node "call" calls "todo_write", which allowedTools does not include',
+      { severity: 'error', message: 'tool node "call" calls "todo_write", which allowedTools does not include' },
     ])
   })
 
   it('reports a tool the session scope hides', () => {
     const issues = toolNodeIssues(documentWithTool(), readiness({ visible: (name) => name !== 'todo_write' }))
     expect(issues).toHaveLength(1)
-    expect(issues[0]).toContain('"call"')
-    expect(issues[0]).toContain('does not expose')
+    expect(issues[0]?.severity).toBe('error')
+    expect(issues[0]?.message).toContain('"call"')
+    expect(issues[0]?.message).toContain('does not expose')
   })
 
   it('reports PTC-only presentation once', () => {
     const issues = toolNodeIssues(documentWithTool(), readiness({ ptcOnly: true }))
     expect(issues).toHaveLength(1)
-    expect(issues[0]).toContain(RUN_CODE_NAME)
+    expect(issues[0]?.severity).toBe('error')
+    expect(issues[0]?.message).toContain(RUN_CODE_NAME)
   })
 
   it('ignores documents without tool nodes', () => {

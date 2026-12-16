@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
-import { artifactRef, runDir } from '../src/host/paths.ts'
+import { artifactRef, isPathInside, runDir } from '../src/host/paths.ts'
 
 const SESSION = 'sess-1'
 const CWD = 'D:/work/demo'
@@ -15,6 +15,19 @@ describe('runDir', () => {
   it('joins the runs directory with the run id', () => {
     expect(runDir('D:/work/demo/.dsh/xl-build/runs', 'r-1'))
       .toBe(join('D:/work/demo/.dsh/xl-build/runs', 'r-1'))
+  })
+})
+
+describe('isPathInside', () => {
+  it('accepts the origin itself and its descendants', () => {
+    expect(isPathInside(CWD, CWD)).toBe(true)
+    expect(isPathInside(CWD, join(CWD, '.dsh/xl-build/runs/r-1/scratch'))).toBe(true)
+  })
+
+  it('rejects paths that escape the origin or sit at an absolute location', () => {
+    expect(isPathInside(CWD, 'D:/work/elsewhere/runs/r-1/scratch')).toBe(false)
+    expect(isPathInside(CWD, 'D:/unrelated/scratch')).toBe(false)
+    expect(isPathInside('/work/demo', '/other/place')).toBe(false)
   })
 })
 

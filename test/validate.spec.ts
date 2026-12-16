@@ -1,16 +1,32 @@
 import { describe, expect, it } from 'vitest'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import { validateWorkflow } from '../src/host/workflow/validate.ts'
-import type { WorkflowCatalog } from '../src/host/workflow/validate.ts'
+import type { ValidateOptions, ValidationIssue, WorkflowCatalog } from '../src/host/workflow/validate.ts'
 
 /** Parse a document fixture from raw node and edge literals. */
 function docOf(nodes: unknown[], edges: unknown[] = [], entry = 'start') {
   return parseWorkflowDocument({ schemaVersion: 1, id: 'release', name: 'Release', entry, nodes, edges })
 }
 
-/** Rules reported for one fixture. */
-function rulesOf(nodes: unknown[], edges: unknown[] = [], entry = 'start', catalog?: WorkflowCatalog): string[] {
-  return validateWorkflow(docOf(nodes, edges, entry), catalog === undefined ? {} : { catalog })
+/** Issues reported for one fixture. */
+function issuesOf(
+  nodes: unknown[],
+  edges: unknown[] = [],
+  entry = 'start',
+  options: ValidateOptions = {},
+): ValidationIssue[] {
+  return validateWorkflow(docOf(nodes, edges, entry), options)
+}
+
+/** Rules reported for one fixture, with an optional subworkflow catalog. */
+function rulesOf(
+  nodes: unknown[],
+  edges: unknown[] = [],
+  entry = 'start',
+  catalog?: WorkflowCatalog,
+  options: ValidateOptions = {},
+): string[] {
+  return issuesOf(nodes, edges, entry, { ...catalog === undefined ? {} : { catalog }, ...options })
     .map((issue) => issue.rule)
 }
 
@@ -390,5 +406,166 @@ describe('V18 tool allowlist', () => {
 describe('note nodes', () => {
   it('accepts a document that only carries a note', () => {
     expect(validateWorkflow(docOf([NOTE], [], 'note'))).toEqual([])
+  })
+})
+
+describe('V13 run and artifact template roots', () => {
+  const NODES = [
+    { kind: 'input', id: 'start' },
+    { kind: 'agent', id: 'designer', agent: 'reviewer', task: 'design' },
+    { kind: 'agent', id: 'builder', agent: 'reviewer', task: 'build {{artifacts.designer}} in {{run.scratchDir}}' },
+    { kind: 'output', id: 'done', value: '{{nodes.builder}}' },
+  ]
+  const EDGES = [
+    { id: 'e1', from: 'start', to: 'designer', kind: 'flow' },
+    { id: 'e2', from: 'designer', to: 'builder', kind: 'flow' },
+    { id: 'e3', from: 'builder', to: 'done', kind: 'flow' },
+  ]
+
+  it('accepts an ancestor artifact index and run.scratchDir', () => {
+    expect(rulesOf(NODES, EDGES)).not.toContain('V13')
+  })
+
+  it('reports an unknown run field and an unknown artifact id', () => {
+    expect(rulesOf([
+      { kind: 'input', id: 'start' },
+      { kind: 'agent', id: 'work', agent: 'reviewer', task: 'use {{run.workspace}} and {{artifacts.ghost}}' },
+      { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+    ], [
+      { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+      { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+    ])).toContain('V13')
+  })
+})
+
+describe('V19 undeclared out-edge agents', () => {
+  const NODES = [
+    { kind: 'input', id: 'start' },
+    { kind: 'agent', id: 'work', agent: 'reviewer', task: 'work' },
+    { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+  ]
+  const EDGES = [
+    { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+    { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+  ]
+
+  it('stays silent while handoff is off', () => {
+    expect(rulesOf(NODES, EDGES)).not.toContain('V19')
+  })
+
+  it('warns once handoff is on and the node declares nothing', () => {
+    const v19 = issuesOf(NODES, EDGES, 'start', { artifactHandoff: 'reference' })
+      .filter((issue) => issue.rule === 'V19')
+    expect(v19).toHaveLength(1)
+    expect(v19[0]?.severity).toBe('warning')
+    expect(v19[0]?.nodeId).toBe('work')
+  })
+
+  it('accepts a declaration or an explicit opt-out', () => {
+    const declared = NODES.map((node) => (node.id === 'work' ? { ...node, artifacts: ['doc/*.md'] } : node))
+    expect(rulesOf(declared, EDGES, 'start', undefined, { artifactHandoff: 'reference' })).not.toContain('V19')
+    const optedOut = NODES.map((node) => (node.id === 'work' ? { ...node, allowUndeclaredArtifacts: true } : node))
+    expect(rulesOf(optedOut, EDGES, 'start', undefined, { artifactHandoff: 'reference' })).not.toContain('V19')
+  })
+})
+
+describe('V20 ancestor artifact references', () => {
+  it('accepts an ancestor agent and rejects a downstream one', () => {
+    expect(rulesOf([
+      { kind: 'input', id: 'start' },
+      { kind: 'agent', id: 'designer', agent: 'reviewer', task: 'design' },
+      { kind: 'agent', id: 'builder', agent: 'reviewer', task: '{{artifacts.designer}}' },
+      { kind: 'output', id: 'done', value: '{{nodes.builder}}' },
+    ], [
+      { id: 'e1', from: 'start', to: 'designer', kind: 'flow' },
+      { id: 'e2', from: 'designer', to: 'builder', kind: 'flow' },
+      { id: 'e3', from: 'builder', to: 'done', kind: 'flow' },
+    ])).not.toContain('V20')
+
+    const downstream = issuesOf([
+      { kind: 'input', id: 'start' },
+      { kind: 'agent', id: 'designer', agent: 'reviewer', task: '{{artifacts.builder}}' },
+      { kind: 'agent', id: 'builder', agent: 'reviewer', task: 'build' },
+      { kind: 'output', id: 'done', value: '{{nodes.builder}}' },
+    ], [
+      { id: 'e1', from: 'start', to: 'designer', kind: 'flow' },
+      { id: 'e2', from: 'designer', to: 'builder', kind: 'flow' },
+      { id: 'e3', from: 'builder', to: 'done', kind: 'flow' },
+    ])
+    const v20 = downstream.filter((issue) => issue.rule === 'V20')
+    expect(v20).toHaveLength(1)
+    expect(v20[0]?.severity).toBe('error')
+  })
+
+  it('reports an artifact reference to a node that is not an agent or script', () => {
+    expect(rulesOf([
+      { kind: 'input', id: 'start' },
+      { kind: 'agent', id: 'work', agent: 'reviewer', task: '{{artifacts.start}}' },
+      { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+    ], [
+      { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+      { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+    ])).toContain('V20')
+  })
+})
+
+describe('V21 self-referential artifact declarations', () => {
+  it('reports a node declaration naming its own artifact index', () => {
+    const issues = issuesOf([
+      { kind: 'input', id: 'start' },
+      { kind: 'agent', id: 'work', agent: 'reviewer', task: 'work', artifacts: ['{{artifacts.work}}/*.md'] },
+      { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+    ], [
+      { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+      { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+    ])
+    const v21 = issues.filter((issue) => issue.rule === 'V21')
+    expect(v21).toHaveLength(1)
+    expect(v21[0]?.severity).toBe('error')
+    expect(v21[0]?.nodeId).toBe('work')
+  })
+})
+
+describe('V22 artifact globs stay inside origin', () => {
+  const EDGES = [
+    { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+    { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+  ]
+  /** One agent document declaring a single artifact glob. */
+  const docWith = (glob: string) => [
+    { kind: 'input', id: 'start' },
+    { kind: 'agent', id: 'work', agent: 'reviewer', task: 'work', artifacts: [glob] },
+    { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+  ]
+
+  it('rejects absolute paths and parent segments on both separators', () => {
+    for (const glob of ['/etc/passwd', 'a/../b.md', '..\\escape.md', 'C:\\Windows\\file', '\\\\server\\share']) {
+      expect(rulesOf(docWith(glob), EDGES)).toContain('V22')
+    }
+  })
+
+  it('accepts a relative declaration', () => {
+    expect(rulesOf(docWith('doc/*.md'), EDGES)).not.toContain('V22')
+  })
+})
+
+describe('issue severity', () => {
+  it('marks structural rules as errors and V19 as a warning', () => {
+    const structural = issuesOf([
+      { kind: 'note', id: 'aa', text: 'x' },
+      { kind: 'note', id: 'aa', text: 'y' },
+    ])
+    expect(structural.length).toBeGreaterThan(0)
+    expect(structural.every((issue) => issue.severity === 'error')).toBe(true)
+
+    const warn = issuesOf([
+      { kind: 'input', id: 'start' },
+      { kind: 'agent', id: 'work', agent: 'reviewer', task: 'work' },
+      { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+    ], [
+      { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+      { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+    ], 'start', { artifactHandoff: 'copy' })
+    expect(warn.some((issue) => issue.rule === 'V19' && issue.severity === 'warning')).toBe(true)
   })
 })

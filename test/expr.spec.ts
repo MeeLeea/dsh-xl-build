@@ -10,6 +10,15 @@ const FRAME: ExprFrame = {
   edges: { e1: { ok: true } },
 }
 
+/** A frame carrying the artifact and run roots a handoff-enabled run builds. */
+const HANDOFF_FRAME: ExprFrame = {
+  ...FRAME,
+  artifacts: {
+    designer: { summary: 's', files: { files: [], truncated: false }, list: [], index: 'idx' },
+  },
+  run: { scratchDir: '/scratch' },
+}
+
 describe('validateExpr', () => {
   it('accepts the closed operator subset', () => {
     expect(validateExpr({ and: [{ '>': [{ var: 'input.count' }, 2] }, { in: [{ var: 'input.env' }, ['dev', 'prod']] }] }))
@@ -93,5 +102,19 @@ describe('expression safety', () => {
     const source = readFileSync(fileURLToPath(new URL('../src/host/workflow/expr.ts', import.meta.url)), 'utf8')
     expect(source).not.toMatch(/\beval\(/)
     expect(source).not.toMatch(/new Function/)
+  })
+})
+
+describe('readVar artifact and run roots', () => {
+  it('dispatches the artifact and run roots, absent ones resolving to undefined', () => {
+    expect(evalExpr({ var: 'artifacts.designer.summary' }, HANDOFF_FRAME)).toBe('s')
+    expect(evalExpr({ var: 'artifacts.designer.list' }, HANDOFF_FRAME)).toEqual([])
+    expect(evalExpr({ var: 'artifacts.designer.files.truncated' }, HANDOFF_FRAME)).toBe(false)
+    expect(evalExpr({ var: 'artifacts.designer' }, HANDOFF_FRAME)).toMatchObject({ index: 'idx' })
+    expect(evalExpr({ var: 'run.scratchDir' }, HANDOFF_FRAME)).toBe('/scratch')
+    // An absent root, node, or run field resolves to undefined.
+    expect(evalExpr({ var: 'artifacts.missing.summary' }, HANDOFF_FRAME)).toBeUndefined()
+    expect(evalExpr({ var: 'run.missing' }, HANDOFF_FRAME)).toBeUndefined()
+    expect(evalExpr({ var: 'artifacts.designer.summary' }, FRAME)).toBeUndefined()
   })
 })

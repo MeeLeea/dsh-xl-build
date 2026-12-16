@@ -10,6 +10,14 @@
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import type { WorkflowDocument } from './domain.ts'
 
+/** One pre-run readiness finding, with the severity that decides whether it blocks. */
+export interface ToolReadinessIssue {
+  /** Human-readable reason, naming the node or presentation mode at fault. */
+  readonly message: string
+  /** `error` blocks the run; `warning` is reported but does not block. */
+  readonly severity: 'error' | 'warning'
+}
+
 /** What the initiating session's host can execute. */
 export interface ToolReadiness {
   /** Deployment allowlist of tool names a tool node may call. */
@@ -28,25 +36,28 @@ export interface ToolReadiness {
  * Find the tool nodes a run would fail on.
  * @param document - the validated workflow document.
  * @param readiness - what the initiating session's host can execute.
- * @returns one message per blocking node, or one message when PTC collapses
- *   every direct call; empty means every tool node can be attempted.
+ * @returns one record per blocking node, or one record when PTC collapses
+ *   every direct call; empty means every tool node can be attempted. Every
+ *   condition here is `error`; the record shape leaves room for a later
+ *   non-blocking advisory.
  */
-export function toolNodeIssues(document: WorkflowDocument, readiness: ToolReadiness): string[] {
+export function toolNodeIssues(document: WorkflowDocument, readiness: ToolReadiness): ToolReadinessIssue[] {
   const toolNodes = document.nodes.filter((node) => node.kind === 'tool')
   if (toolNodes.length === 0) return []
   if (readiness.ptcOnly) {
-    return [
-      `tool nodes cannot run in this session: it presents tools only through ${RUN_CODE_NAME}, and a direct tool call is rejected as unknown there; start the run from a session whose tool presentation is native`,
-    ]
+    return [{
+      severity: 'error',
+      message: `tool nodes cannot run in this session: it presents tools only through ${RUN_CODE_NAME}, and a direct tool call is rejected as unknown there; start the run from a session whose tool presentation is native`,
+    }]
   }
-  const issues: string[] = []
+  const issues: ToolReadinessIssue[] = []
   for (const node of toolNodes) {
     if (!readiness.allowedTools.includes(node.tool)) {
-      issues.push(`tool node "${node.id}" calls "${node.tool}", which allowedTools does not include`)
+      issues.push({ severity: 'error', message: `tool node "${node.id}" calls "${node.tool}", which allowedTools does not include` })
       continue
     }
     if (!readiness.visible(node.tool)) {
-      issues.push(`tool node "${node.id}" calls "${node.tool}", which this session's tool scope does not expose`)
+      issues.push({ severity: 'error', message: `tool node "${node.id}" calls "${node.tool}", which this session's tool scope does not expose` })
     }
   }
   return issues

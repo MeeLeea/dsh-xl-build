@@ -9,6 +9,20 @@ const FRAME: TemplateFrame = {
   memory: 'previous run distilled this.',
 }
 
+/** A frame carrying the artifact and run roots a handoff-enabled run builds. */
+const HANDOFF_FRAME: TemplateFrame = {
+  ...FRAME,
+  artifacts: {
+    designer: {
+      summary: 'design summary',
+      files: { files: [{ path: 'doc/design.md', bytes: 10, sha256: 'abc', role: 'handoff' }], truncated: false },
+      list: ['doc/design.md'],
+      index: 'design summary\ndoc/design.md — 10 — Design',
+    },
+  },
+  run: { scratchDir: '/tmp/run/scratch' },
+}
+
 describe('templateRefs', () => {
   it('lists references in appearance order and tolerates inner spaces', () => {
     expect(templateRefs('use {{ input.version }} and {{nodes.work.output}}')).toEqual(['input.version', 'nodes.work.output'])
@@ -43,5 +57,25 @@ describe('renderTemplate', () => {
     // A reference that looks like an expression is still just a lookup.
     expect(renderTemplate('{{input.version}}', FRAME)).toBe('1.2.3')
     expect(renderTemplate('&{{nodes.work.output}}', FRAME)).toBe('&finished')
+  })
+})
+
+describe('renderTemplate artifact and run roots', () => {
+  it('renders the bare index, .files, .list, .summary, and run roots', () => {
+    // The bare two-segment form is the compact index, not a JSON dump.
+    expect(renderTemplate('{{artifacts.designer}}', HANDOFF_FRAME)).toBe('design summary\ndoc/design.md — 10 — Design')
+    expect(renderTemplate('{{artifacts.designer}}', HANDOFF_FRAME)).not.toContain('"summary"')
+    expect(renderTemplate('{{artifacts.designer.summary}}', HANDOFF_FRAME)).toBe('design summary')
+    expect(renderTemplate('{{artifacts.designer.list}}', HANDOFF_FRAME)).toBe('["doc/design.md"]')
+    expect(renderTemplate('{{artifacts.designer.files}}', HANDOFF_FRAME)).toBe(
+      '{"files":[{"path":"doc/design.md","bytes":10,"sha256":"abc","role":"handoff"}],"truncated":false}',
+    )
+    expect(renderTemplate('{{run.scratchDir}}', HANDOFF_FRAME)).toBe('/tmp/run/scratch')
+  })
+
+  it('renders absent artifact and run roots as an empty string', () => {
+    expect(renderTemplate('a{{artifacts.designer}}b', FRAME)).toBe('ab')
+    expect(renderTemplate('a{{artifacts.designer.files}}b', FRAME)).toBe('ab')
+    expect(renderTemplate('a{{run.scratchDir}}b', FRAME)).toBe('ab')
   })
 })

@@ -8,7 +8,7 @@
  */
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
@@ -117,6 +117,92 @@ describe('scanOrphanedRuns', () => {
     mkdirSync(join(runsDir, 'torn'))
     writeFileSync(join(runsDir, 'torn', 'journal.jsonl'), '{"name":"plugin:xl-build/run-start","payload":{"ver')
     expect(await scanOrphanedRuns(runsDir)).toEqual([])
+  })
+
+  /** Write a nested child journal under subworkflows/<nodeId>/<childRunId>/. */
+  function writeChildJournal(
+    runsDir: string,
+    topLevelRunId: string,
+    nodeId: string,
+    childRunId: string,
+    options: { readonly sessionId?: string, readonly initiatorSessionId?: string, readonly settled?: boolean } = {},
+  ): string {
+    const journalPath = join(runsDir, topLevelRunId, 'subworkflows', nodeId, childRunId, 'journal.jsonl')
+    mkdirSync(dirname(journalPath), { recursive: true })
+    const lines = [
+      journalLine(XL_EVENTS.runStart, {
+        version: 1,
+        runId: childRunId,
+        workflowId: 'child',
+        workflowHash: 'hash',
+        inputs: {},
+        ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
+        ...(options.initiatorSessionId !== undefined ? { initiatorSessionId: options.initiatorSessionId } : {}),
+      }),
+      journalLine(XL_EVENTS.nodeStart, {
+        version: 1, runId: childRunId, nodeId: 'cwork', kind: 'agent', attempt: 1, frame: {}, startedAt: 2000, inputsDigest: 'd',
+      }),
+    ]
+    if (options.settled === true) {
+      lines.push(journalLine(XL_EVENTS.runEnd, { version: 1, runId: childRunId, outcome: 'completed', totalDurationMs: 5, artifacts: [] }))
+    }
+    writeFileSync(journalPath, lines.join(''), 'utf8')
+    return journalPath
+  }
+
+  it('scans nested subworkflow journals and settles an orphaned child as cancelled', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    // The parent settled; its child crashed. The child is still an orphan even
+    // though the parent folder looks complete.
+    writeJournal(runsDir, 'parent-run', { settled: true })
+    const childJournalPath = writeChildJournal(runsDir, 'parent-run', 'sub', 'child-run', {
+      sessionId: 'run-root-1', initiatorSessionId: 'init-1',
+    })
+
+    const orphans = await scanOrphanedRuns(runsDir, { isLive: () => false })
+    expect(orphans).toEqual([{
+      runId: 'child-run',
+      journalPath: childJournalPath,
+      sessionId: 'run-root-1',
+      initiatorSessionId: 'init-1',
+      topLevelRunId: 'parent-run',
+    }])
+
+    const settled = await settleOrphanedRun(orphans[0]!, {})
+    expect(settled).toBe('child-run')
+    const records = readFileSync(childJournalPath, 'utf8').trim().split('\n')
+      .map((line) => JSON.parse(line) as { name: string, payload: Record<string, unknown> })
+    expect(records.find((record) => record.name === XL_EVENTS.nodeEnd)?.payload)
+      .toMatchObject({ nodeId: 'cwork', status: 'cancelled' })
+    expect(records.find((record) => record.name === XL_EVENTS.runEnd)?.payload)
+      .toMatchObject({ runId: 'child-run', outcome: 'cancelled' })
+  })
+
+  it('skips a live parent whole subtree so its running children are never settled', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    writeJournal(runsDir, 'live-parent', {})
+    const childJournalPath = writeChildJournal(runsDir, 'live-parent', 'sub', 'child-run')
+
+    const isLive = (runId: string): boolean => runId === 'live-parent'
+    expect(await scanOrphanedRuns(runsDir, { isLive })).toEqual([])
+
+    // A child handed directly to settle also refuses while its parent is live.
+    const settled = await settleOrphanedRun(
+      { runId: 'child-run', journalPath: childJournalPath, topLevelRunId: 'live-parent' },
+      { isLive },
+    )
+    expect(settled).toBeUndefined()
+    expect(readFileSync(childJournalPath, 'utf8')).not.toContain(XL_EVENTS.runEnd)
+  })
+
+  it('ignores a settled child journal and reports only the open one', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    writeJournal(runsDir, 'parent-settled', { settled: true })
+    writeChildJournal(runsDir, 'parent-settled', 'sub', 'child-done', { settled: true })
+    writeChildJournal(runsDir, 'parent-settled', 'sub2', 'child-open')
+
+    const orphans = await scanOrphanedRuns(runsDir)
+    expect(orphans.map((orphan) => orphan.runId)).toEqual(['child-open'])
   })
 
   it('judges settlement against the last retry segment and reports its session ids', async () => {

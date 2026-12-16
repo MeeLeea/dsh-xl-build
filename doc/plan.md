@@ -231,7 +231,7 @@ export const Config = Schema.object({
   runsDir: Schema.string().default('.dsh/xl-build/runs'),
   maxConcurrentNodes: Schema.natural().default(4),
   maxConcurrentAgentTools: Schema.natural().default(4),
-  runTimeoutMs: Schema.natural().default(1_800_000),
+  runTimeoutMs: Schema.natural().default(3_600_000),
   maxSteps: Schema.natural().default(200),
   scriptTimeoutMs: Schema.natural().default(120_000),
   allowedScriptRuntimes: Schema.array(Schema.union(['shell', 'ptc'])).default(['shell', 'ptc']),
@@ -373,7 +373,7 @@ ctx.commands.register({
 | `xl-build/node-input` | `runId`、`nodeId`、`edges: { edgeId, from, format, bytes }[]`、`text` |
 | `xl-build/node-delta` | `runId`、`nodeId`、`text`（子智能体流式输出） |
 | `xl-build/edge-transfer` | `runId`、`edgeId`、`from`、`to`、`kind`、`format`、`bytes` |
-| `xl-build/node-end` | `runId`、`nodeId`、`status`、`durationMs`、`artifacts[]`、`outputDigest` |
+| `xl-build/node-end` | `runId`、`nodeId`、`status`、`durationMs`、`artifacts[]`（`ArtifactRef`，带 `role?: 'handoff' \| 'inplace'`）、`outputDigest`、`handoff?[]`（交接开启时携带，每项 `path` / `storedPath?` / `title?` / `summary?` / `bytes` / `sha256` / `role` / `copied` / `missing?`）、`round?`（loop 轮次，循环外为 1）、`attempt?`（结算该节点的尝试序号） |
 | `xl-build/node-error` | `runId`、`nodeId`、`class`、`message`、`attempt`、`refusal?`（未重试原因，仅以 failed 收尾的尝试携带） |
 | `xl-build/run-end` | `runId`、`outcome`、`totalDurationMs`、`artifacts[]` |
 | `xl-build/run-retried` | `runId`、`workflowId`、`workflowHash`、`reusedNodeIds[]`、`retriedAt`、`sessionId?`、`initiatorSessionId?`（`/workflow retry` 重开已结算 Run 的段边界，原段记录保留） |
@@ -412,8 +412,8 @@ export const WorkflowDocumentSchema = z.object({
 | kind | 作用 | 关键字段 |
 |---|---|---|
 | `input` | 运行入口参数声明 | `params: { name, required, default }[]` |
-| `agent` | 子智能体节点 | `agent`（AgentSpec id）、`task`（模板）、`context?`、`self?`、`outputSchema?`、`maxAttempts?` |
-| `script` | 脚本/工具进程节点 | `runtime: 'shell' \| 'ptc'`、`command` / `script`、`args`、`stdin: 'edges' \| 'none'`、`env: { [名]: 模板 }`、`timeoutMs?` |
+| `agent` | 子智能体节点 | `agent`（AgentSpec id）、`task`（模板）、`context?`、`self?`、`outputSchema?`、`artifacts?`（交接声明）、`inputs?`（注入交接索引的上游节点 id）、`summary?`、`maxAttempts?` |
+| `script` | 脚本/工具进程节点 | `runtime: 'shell' \| 'ptc'`、`command` / `script`、`args`、`stdin: 'edges' \| 'none'`、`env: { [名]: 模板 }`、`artifacts?`、`timeoutMs?` |
 | `tool` | 直接调用某个 host 工具（确定性步骤） | `tool`、`args`（模板） |
 | `router` | 条件跳转 | `branches: { when, to }[]`、`else: string`（节点 id） |
 | `join` | 并行汇合 | `strategy: 'all' \| 'any' \| 'quorum'`、`quorum?`、`failFast` |
@@ -479,28 +479,32 @@ export const WorkflowEdgeSchema = z.object({
 
 ### 6.4 校验规则
 
-`validate.ts` 在运行前全部跑完，任一条失败即拒绝启动并给出节点/边 id（不静默跳过）：
+`validate.ts` 在运行前全部跑完，逐条给出节点/边 id（不静默跳过）。`ValidationIssue` 带 `severity`：`error` 拒绝启动，`warning` 只报告；`/workflow validate` 报告 warning 但成功退出，`/workflow run` 只在存在 error 时拒绝。
 
-| # | 规则 |
-|---|---|
-| V1 | `id` 全局唯一且匹配命名正则；`nodes` 与 `edges` 不允许重复 id |
-| V2 | `entry` 存在，且没有非 `loop-back` 入边 |
-| V3 | 每条边的 `from` / `to` 都存在；自环一律非法（自环要用 loop 节点表达） |
-| V4 | 非 `output` / `note` 节点至少有 1 条出边；`output` 与 `note` 没有出边；`note` 没有入边 |
-| V5 | 所有节点从 `entry` 可达（不可达的孤立节点报错，而不是静默不执行） |
-| V6 | `router` 的出边必须全是 `branch`，且恰有一条无 `condition`（else） |
-| V7 | `join` 的入边必须全是 `fan-in`，出边必须全是 `flow` |
-| V8 | 删除全部 `loop-back` 边后，剩余图无环（Kahn 拓扑排序检测） |
-| V9 | 每条 `loop-back` 的终点必须是 `loop` 节点，起点必须在该 `loop` 节点的 `body` 可达集合内 |
-| V10 | `loop` 节点的 `body` 必须存在，且 `body` 不可为 `loop` 自身 |
-| V11 | `subworkflow` 引用的工作流存在，且引用图无环 |
-| V12 | `format: 'json'` 的上游节点必须声明 `outputSchema`，否则编译期报错 |
-| V13 | 模板里引用的 `input` / `nodes` / `edges` 键必须存在 |
-| V14 | 规模上限：`nodes ≤ 200`、`edges ≤ 800`、单次 fan-out 出度 ≤ 32 |
-| V15 | body 子图闭合：除 `loop-back` 外，任何边不得跨越 loop 边界（起点在 body 内、终点在 body 外，或反之） |
-| V16 | `context` 取值校验：`{ from: 'run-input' }` 要求文档存在 `input` 节点；`{ lastMessages: n }` 要求 `n` 为 ≥1 的整数；`self: true` 的节点不得取 `'none'`；`self` 只允许出现在 `agent` 节点上 |
-| V17 | `error` 边至多一条，且其 `to` 不得是 `loop` / `join` 节点（失败分支不参与汇合与轮次语义） |
-| V18 | 文档级 `tools` 只能收窄部署级 `allowedTools`（未传入 `allowedTools` 时跳过该子句）；声明 `tools` 时，每个 `tool` 节点的 `tool` 必须在其列表内 |
+| # | 严重度 | 规则 |
+|---|---|---|
+| V1 | error | `id` 全局唯一且匹配命名正则；`nodes` 与 `edges` 不允许重复 id |
+| V2 | error | `entry` 存在，且没有非 `loop-back` 入边 |
+| V3 | error | 每条边的 `from` / `to` 都存在；自环一律非法（自环要用 loop 节点表达） |
+| V4 | error | 非 `output` / `note` 节点至少有 1 条出边；`output` 与 `note` 没有出边；`note` 没有入边 |
+| V5 | error | 所有节点从 `entry` 可达（不可达的孤立节点报错，而不是静默不执行） |
+| V6 | error | `router` 的出边必须全是 `branch`，且恰有一条无 `condition`（else） |
+| V7 | error | `join` 的入边必须全是 `fan-in`，出边必须全是 `flow` |
+| V8 | error | 删除全部 `loop-back` 边后，剩余图无环（Kahn 拓扑排序检测） |
+| V9 | error | 每条 `loop-back` 的终点必须是 `loop` 节点，起点必须在该 `loop` 节点的 `body` 可达集合内 |
+| V10 | error | `loop` 节点的 `body` 必须存在，且 `body` 不可为 `loop` 自身 |
+| V11 | error | `subworkflow` 引用的工作流存在，且引用图无环 |
+| V12 | error | `format: 'json'` 的上游节点必须声明 `outputSchema`，否则编译期报错 |
+| V13 | error | 模板里引用的 `input` / `nodes` / `edges` / `artifacts` 键必须存在（`memory` 恒放行，`run` 根只接受 `scratchDir`） |
+| V14 | error | 规模上限：`nodes ≤ 200`、`edges ≤ 800`、单次 fan-out 出度 ≤ 32 |
+| V15 | error | body 子图闭合：除 `loop-back` 外，任何边不得跨越 loop 边界（起点在 body 内、终点在 body 外，或反之） |
+| V16 | error | `context` 取值校验：`{ from: 'run-input' }` 要求文档存在 `input` 节点；`{ lastMessages: n }` 要求 `n` 为 ≥1 的整数；`self: true` 的节点不得取 `'none'`；`self` 只允许出现在 `agent` 节点上 |
+| V17 | error | `error` 边至多一条，且其 `to` 不得是 `loop` / `join` 节点（失败分支不参与汇合与轮次语义） |
+| V18 | error | 文档级 `tools` 只能收窄部署级 `allowedTools`（未传入 `allowedTools` 时跳过该子句）；声明 `tools` 时，每个 `tool` 节点的 `tool` 必须在其列表内 |
+| V19 | warning | `artifactHandoff` 非 `off` 时，有出边但未声明 `artifacts` 的 `agent` 节点告警，除非 `allowUndeclaredArtifacts: true`；`off` 时不触发 |
+| V20 | error | `{{artifacts.<id>}}` 只能引用本文档中该引用节点的祖先 `agent` / `script` 节点 |
+| V21 | error | 节点自身的 `artifacts` 声明不得引用自己的交接索引 |
+| V22 | error | `artifacts` 声明的 `glob` 不得逃出 origin（`..` 段、前导 `/` 或盘符路径） |
 
 V8 与 V15 必须一起读：V8 保证「把回边摘掉后是个 DAG」，V15 保证「每个 loop 的 body 是一个自洽子图」。缺 V15 时，body 里的 `router` 可以跳到一个 body 外的节点，编译期无法判断该节点属于哪一轮执行。
 
@@ -546,7 +550,7 @@ V8 与 V15 必须一起读：V8 保证「把回边摘掉后是个 DAG」，V15 �
 
 断点续跑的边界必须写死，否则会重复副作用：已完成节点一律复用 journal 里的输出，不重放；正在执行的节点（journal 里有 `node-start` 无 `node-end`）标记为 `unknown` 并停止续跑，由人决定重跑还是放弃；未开始节点正常执行。P1 只做到这一步，不承诺「编辑中间层后继续」。
 
-每个 Run 独立目录：`<runsDir>/<runId>/` 下放 `workflow.json`（启动时快照）、`journal.jsonl`、`artifacts/<nodeId>/`。`persistRuns=false` 时只保留内存态 journal，用于调试。
+每个 Run 独立目录：`<runsDir>/<runId>/` 下放 `workflow.json`（启动时快照）、`journal.jsonl`（唯一真源）、`artifacts/<nodeId>/`（`output` 节点产物）、`outputs/<nodeId>.json`（节点输出，供续跑复用）。`artifactHandoff`（默认 `off`）非 `off` 时另写派生视图：`manifest.json`（Run 根索引）、`nodes/<nodeId>/manifest.json`、`nodes/<nodeId>/attempts/<round>-<attempt>/manifest.json`（按 `artifactAttemptHistory` 保留最新 N 份）、`copy` 模式下 `nodes/<nodeId>/files/…`、`scratch/`（草稿区，结算默认删除，`keepScratch` 保留）、`subworkflows/<nodeId>/<childRunId>/`（子 Run 的独立 journal 与 manifest）。`persistRuns=false` 时只保留内存态 journal 与内存态 manifest 视图，用于调试。
 
 脚本节点只允许 `allowedScriptRuntimes` 里列的 runtime，且强制显式 `timeoutMs`（缺省取 `Config.scriptTimeoutMs`），输出超过 `maxBytes` 时截断并在事件里带 `truncated: true`。
 
@@ -648,7 +652,7 @@ interface RunView {
 
 `runs` 只保留活跃 Run 与最近 `Config.recentRuns` 个已结束 Run（默认 5），更早的从 `wire.view` 中剔除，但仍然完整留在磁盘 journal 里。`catalog` 由 host 在目录热更新时写入投影，是客户端 `@` 候选的唯一来源（§5.4.2），客户端不得自行扫描 `agents/` 目录。
 
-`ArtifactRef` 统一为 `{ nodeId, path, kind: 'text' | 'file', bytes?, title }`，前端只认这一个类型，不再区分「正文产出」与「文件产出」两套渲染。
+`ArtifactRef` 统一为 `{ nodeId, path, kind: 'text' | 'file', bytes?, title, role?: 'handoff' | 'inplace' }`（`role` 仅在 `artifactHandoff` 非 `off` 时写入），前端只认这一个类型，不再区分「正文产出」与「文件产出」两套渲染。
 
 ### 7.2 面板
 

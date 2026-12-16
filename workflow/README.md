@@ -57,7 +57,10 @@
 - **`context`**（默认 `'none'`）—— 上游内容如何进入任务：`none`（默认，**只发 task，不带任何入边载荷**）、`{ "lastMessages": n }`（带上最近 n 条入边载荷）、`{ "from": "run-input" }`（任务末尾追加 `Run inputs: <JSON>`）、`{ "from": "memory" }`（任务前加 `[workflow memory]` 段）。
 - **`self`**（boolean，默认 `false`）—— 为 `true` 时子激活挂在发起会话而不是 Run 根会话，用户可继续对话；此时 `context` 不能是 `none`（V16）。运行时也可用 `--self <nodeId>` 指定某节点按此处理。
 - **`outputSchema`**（object，可选）—— 仅用于让下游 `json` 边通过 V12；运行期是否返回结构化结果取决于 **agent 定义文件**里的 `outputSchema`。
-- **`artifacts`**（字符串数组，默认 `[]`）—— 节点预期留下的产出文件，glob pattern 相对 Run 工作目录（发起会话的 cwd）解析；每条都是模板，可引用 `{{input.*}}` / `{{nodes.*}}` / `{{edges.*}}`。pattern 支持 `*`（单段内通配，不跨 `/`）与 `**`（跨任意目录层级；末段 `**` 匹配该目录下全部文件）；`.` 开头的隐藏文件默认跳过，除非 pattern 段本身以 `.` 开头。节点完成后引擎扫描命中文件（去重排序，单节点上限 100 个）作为节点产物上报，只统计节点启动后新增或改写的文件（启动前对命中文件做快照，完成后按路径与大小/修改时间比对）——Run 工作目录与往次 Run 共享，遗留文件即使命中 pattern 也不会混入本次产物：侧栏节点详情出现可点开的文件链接（完成通知不枚举产物清单，以 run 卡片为准）。目录缺失、文件没写出来或扫描出错都只是少报，不会让节点失败。
+- **`artifacts`**（默认 `[]`）—— 节点预期留下的产出文件。每条是 glob 字符串，或 `{ glob, title?, summary?, role? }` 对象（对象形式是 `strictObject`，未知键在加载期即失败；`title` / `summary` 是带进交接索引的展示信息）。`glob` 相对 Run 工作目录（发起会话的 cwd）解析且是模板；pattern 支持 `*`（单段内通配，不跨 `/`）与 `**`（跨任意目录层级；末段 `**` 匹配该目录下全部文件）；`.` 开头的隐藏文件默认跳过，除非 pattern 段本身以 `.` 开头。`role` 取 `handoff`（默认，可交接）| `inplace`（就地修改，不进默认索引）| `draft`（只描述、完全不记录，不参与匹配）。同一文件被多条声明命中时归**声明顺序最靠前**的那条，后续声明不再重复认领；每条声明独立解析（去重、单节点上限 100 个），空命中不是错误。节点完成后引擎扫描命中文件：只统计节点启动后新增或改写的文件（启动前对命中文件做快照，完成后按路径与大小/修改时间比对）——Run 工作目录与往次 Run 共享，遗留文件即使命中 pattern 也不会混入本次产物；侧栏节点详情出现可点开的文件链接（完成通知不枚举产物清单，以 run 卡片为准）。目录缺失、文件没写出来或扫描出错都只是少报，不会让节点失败。`artifactHandoff` 非 `off` 时另按 `role` 分类、计算 SHA-256，并写交接 manifest 与索引（见「产物交接与运行目录」）。
+- **`inputs`**（节点 id 数组，默认 `[]`）—— 本节点注入任务文本的上游节点：按 id 把对应节点的交接索引（`{{artifacts.<nodeId>}}` 的紧凑索引串，前缀 `[handoff artifacts from <id>]`）追加到任务末尾。累加字段，不替代边或 `context`；每个 id 只注入一次，无交接或未结算的 id 注入为空。
+- **`summary`**（模板，可选）—— 节点级摘要，渲染后写进该节点的交接 manifest，并作为 `{{artifacts.<nodeId>.summary}}` 与紧凑索引的首行。
+- **`allowUndeclaredArtifacts`**（boolean，默认 `false`）—— 置 `true` 时该 agent 节点即使有出边、未声明 artifacts 也不触发 V19 警告（仅 `artifactHandoff` 非 `off` 时相关）。
 - 输出：有结构化结果时是对象，否则是文本。子激活非 `completed` 结束即节点失败（Run 被中止时归为 `timeout`）。
 - **主动询问**：宿主有问答服务且 agent 定义无 `outputSchema` 时，任务文本自动附加 xl-ask 文本协议——模型在信息不足时自己输出围栏块提问、带逐题答复重跑（见「LLM 主动询问」）；有 `outputSchema` 的 agent 走其结构化 ask 字段，两条通道共用同一回路。
 
@@ -68,7 +71,7 @@
 - **`args`**（字符串数组，默认 `[]`）—— 当前执行器未使用。
 - **`stdin`**（`edges` | `none`，默认 `none`）—— `edges` 时把入边载荷拼成 stdin 传进去。
 - **`env`**（对象，默认 `{}`）—— 传给命令的额外环境变量：键是变量名，值是模板，渲染后随命令执行进入进程环境。
-- **`artifacts`**（字符串数组，默认 `[]`）—— 同 `agent` 节点的 `artifacts`：声明脚本落盘的产出文件，完成后按同样的 glob 与快照规则扫描为节点产物。
+- **`artifacts`**（默认 `[]`）—— 同 `agent` 节点的 `artifacts`（glob 字符串或 `{ glob, title?, summary?, role? }` 对象，`role` 取 `handoff` | `inplace` | `draft`，声明顺序优先）：声明脚本落盘的产出文件，完成后按同样的 glob、快照与交接规则处理。
 - 节点输出是该命令的 stdout（上限 1 MB）。非零退出、超时（`scriptTimeoutMs`，默认 120000）都会让节点失败，stderr 尾部进错误信息。
 
 ### `tool` —— 调一个宿主工具
@@ -157,14 +160,19 @@
 
 ## 模板
 
-写在 `task`、`output.value`、`tool.args` 的值、`script.env` 的值、`subworkflow.inputs` 的值、边 `template`、文档 `outputs` 里，语法 `{{ 引用 }}`：
+写在 `task`、`agent.summary`、`output.value`、`tool.args` 的值、`script.env` 的值、`subworkflow.inputs` 的值、`artifacts` 的 `glob`/`title`/`summary`、边 `template`、文档 `outputs` 里，语法 `{{ 引用 }}`：
 
 - **`{{input.<name>}}`** —— Run 输入。
 - **`{{nodes.<nodeId>}}`** —— 某节点的输出值。
 - **`{{edges.<edgeId>}}`** —— 某条边的载荷值。
+- **`{{artifacts.<nodeId>}}`** —— 该节点交接索引的紧凑文本串（节点 `summary` 首行 + 每个 `handoff` 文件一行 `path — bytes — title — summary`；`inplace` 不进默认索引）；V20 要求 `<nodeId>` 是本文档中该引用节点的祖先 `agent` / `script` 节点。
+- **`{{artifacts.<nodeId>.files}}`** —— `{ files, truncated }` 对象：该节点的索引条目（`path` / `storedPath?` / `title?` / `bytes` / `sha256` / `role` / `summary?`），按 `artifactIndexMaxBytes`（默认 64000）逐条裁到字节预算，`truncated` 标记是否被裁。
+- **`{{artifacts.<nodeId>.list}}`** —— 该节点 `handoff` 文件的路径数组。
+- **`{{artifacts.<nodeId>.summary}}`** —— 该节点的节点级摘要串。
+- **`{{run.scratchDir}}`** —— 本次 Run 的 `scratch/` 目录绝对路径；交接开启且 `runsDir` 位于 Run 工作目录内时可用，否则渲染为空（见「产物交接与运行目录」）。
 - **`{{memory}}`** —— 该工作流的长期记忆全文；记忆关闭或不存在时为空串。
 
-求值只是字符串替换加点路径读取，不执行任何表达式；引用不存在会在校验期被 V13 拒绝，运行期解析为空才渲染成空串。
+求值只是字符串替换加点路径读取，不执行任何表达式；引用不存在会在校验期被 V13 拒绝（V13 认可的根为 `input` / `nodes` / `edges` / `artifacts` / `run`，`run` 只接受 `scratchDir`），运行期解析为空才渲染成空串。
 
 ## 条件表达式
 
@@ -183,28 +191,32 @@ else: slow
 
 ## 校验规则
 
-`validate` 与 `run` 前都会跑完整集合，任何一条失败都拒绝整个文档。
+`validate` 与 `run` 前都会跑完整集合。`validate` 报告全部 error 与 warning；只要没有 error 就回答成功（warning 附在 `Warnings:` 块里），只有 error 才拒绝整个文档；`/workflow run` 同样只在存在 error 时拒绝，warning 不阻断启动。
 
-| 规则 | 内容 |
-| --- | --- |
-| V1 | 节点/边 id 全局唯一且符合 `^[a-z][a-z0-9-]{1,60}$` |
-| V2 | `entry` 是存在的节点，且只允许 `loop-back` 边指向它 |
-| V3 | 每条边两端都存在，且不是自环 |
-| V4 | `output`/`note` 无出边；其它节点必须有出边；`note` 无入边 |
-| V5 | 每个节点都能从 `entry` 到达 |
-| V6 | router 出边全是 `branch`，且恰有一条无条件的边指向 `else` |
-| V7 | join 入边全是 `fan-in`，出边全是 `flow` |
-| V8 | 去掉全部 `loop-back` 边后图无环 |
-| V9 | `loop-back` 边必须落在 `loop` 节点上，且起点在该 loop 的 body 内 |
-| V10 | loop 的 `body` 是存在的节点，且不是 loop 自己 |
-| V11 | `subworkflow.workflow` 可解析，且引用图无环（无 catalog 时直接报错） |
-| V12 | `format: json` 的边要求上游是带 `outputSchema` 的 agent 节点 |
-| V13 | 所有模板引用指向存在的 input 参数、节点或边（`memory` 例外） |
-| V14 | 规模上限：200 节点 / 800 边 / 单节点 32 条出边 |
-| V15 | loop body 闭合：只有 loop 节点允许跨边界连边 |
-| V16 | `from: run-input` 需要文档有 input 节点；`lastMessages` 为正整数；`self` 节点的 `context` 不能是 `none` |
-| V17 | `error` 边最多一条，且不能指向 `join`/`loop` |
-| V18 | `tools` 中每个名字都在宿主 `allowedTools` 内（未传入 `allowedTools` 时跳过）；文档声明了 `tools` 时，每个 `tool` 节点的 `tool` 必须在其列表内 |
+| 规则 | 严重度 | 内容 |
+| --- | --- | --- |
+| V1 | error | 节点/边 id 全局唯一且符合 `^[a-z][a-z0-9-]{1,60}$` |
+| V2 | error | `entry` 是存在的节点，且只允许 `loop-back` 边指向它 |
+| V3 | error | 每条边两端都存在，且不是自环 |
+| V4 | error | `output`/`note` 无出边；其它节点必须有出边；`note` 无入边 |
+| V5 | error | 每个节点都能从 `entry` 到达 |
+| V6 | error | router 出边全是 `branch`，且恰有一条无条件的边指向 `else` |
+| V7 | error | join 入边全是 `fan-in`，出边全是 `flow` |
+| V8 | error | 去掉全部 `loop-back` 边后图无环 |
+| V9 | error | `loop-back` 边必须落在 `loop` 节点上，且起点在该 loop 的 body 内 |
+| V10 | error | loop 的 `body` 是存在的节点，且不是 loop 自己 |
+| V11 | error | `subworkflow.workflow` 可解析，且引用图无环（无 catalog 时直接报错） |
+| V12 | error | `format: json` 的边要求上游是带 `outputSchema` 的 agent 节点 |
+| V13 | error | 所有模板引用指向存在的 `input` 参数、节点、边或 artifact 索引（`memory` 恒放行，`run` 根只接受 `scratchDir`） |
+| V14 | error | 规模上限：200 节点 / 800 边 / 单节点 32 条出边 |
+| V15 | error | loop body 闭合：只有 loop 节点允许跨边界连边 |
+| V16 | error | `from: run-input` 需要文档有 input 节点；`lastMessages` 为正整数；`self` 节点的 `context` 不能是 `none` |
+| V17 | error | `error` 边最多一条，且不能指向 `join`/`loop` |
+| V18 | error | `tools` 中每个名字都在宿主 `allowedTools` 内（未传入 `allowedTools` 时跳过）；文档声明了 `tools` 时，每个 `tool` 节点的 `tool` 必须在其列表内 |
+| V19 | warning | `artifactHandoff` 非 `off` 时，有出边但未声明 artifacts 的 agent 节点告警，除非设 `allowUndeclaredArtifacts: true`；`off` 时不触发 |
+| V20 | error | `{{artifacts.<id>}}` 引用必须指向本文档中该引用节点的祖先 `agent` / `script` 节点 |
+| V21 | error | 节点自身的 `artifacts` 声明不得引用自己的交接索引（`{{artifacts.<自身 id>}}`） |
+| V22 | error | `artifacts` 声明的 `glob` 不得逃出 origin（`..` 段、前导 `/` 或盘符路径） |
 
 ## 完整示例
 
@@ -254,13 +266,29 @@ JSON 与 YAML 等价，同一文档两种写法都会被接受。
 ## 运行时行为与产物
 
 - `run` 在独立的 Run 根会话里执行（路由默认继承发起会话的 provider/model，`runRootProvider` / `runRootModel` 可覆盖），完成或失败后向发起会话发一条精简 follow-up：runId 与结果、首个 run 产物路径（仅 completed 且存在时）与每节点失败原因，末尾附「向用户转述即可、勿调查」的行为指令；产物完整清单以侧栏 run 卡片与 `/workflow list` 为准。
-- 每次 Run 一个目录：`<runsDir>/<runId>/` 下 `workflow.json`（启动时快照）、`journal.jsonl`（全部事件）、`artifacts/<nodeId>/`（节点产物）。`persistRuns: false` 时只留内存态 journal。
+- 每次 Run 一个目录：`<runsDir>/<runId>/` 下 `workflow.json`（启动时快照）、`journal.jsonl`（全部事件，journal 是唯一真源）、`artifacts/<nodeId>/`（`output` 节点产物文件）、`outputs/<nodeId>.json`（节点输出，供断点重试复用）。`artifactHandoff` 非 `off` 时另写派生的 manifest 视图：`manifest.json`（Run 根索引，按 `path` 合并全部节点的交接条目，后结算者胜并记录 `supersededBy`）、`nodes/<nodeId>/manifest.json`（节点最新 manifest）、`nodes/<nodeId>/attempts/<round>-<attempt>/manifest.json`（按 `artifactAttemptHistory` 保留最新 N 份）、`copy` 模式下 `nodes/<nodeId>/files/…`（复制进 Run 的交接文件）、`scratch/`（草稿区）、`subworkflows/<nodeId>/<childRunId>/`（子 Run 的独立目录）。`persistRuns: false` 时只留内存态 journal 与内存态 manifest 视图（不落盘）。
 - 侧栏看板展示活跃 Run 与最近 `recentRuns`（默认 5）个已结束 Run：节点状态、耗时、输出预览（`wirePreviewBytes`，默认 2048）、错误详情、入边载荷；工具栏可复制/下载 mermaid。
-- Run 级预算：`runTimeoutMs`（默认 1800000 ms）与 `maxSteps`（默认 200，跨帧累计）。
-- `agent` / `script` 节点可声明 `artifacts` glob（见「节点字段」）：节点完成后在 Run 工作目录扫描命中文件（仅统计该节点新增或改写的文件，往次 Run 的遗留不混入），作为节点产物进入 journal 与 Run summary；侧栏节点详情给出可点开的 `dsh-resource://` 文件链接（完成通知不枚举产物清单，以 run 卡片为准）。
+- Run 级预算：`runTimeoutMs`（默认 3600000 ms）与 `maxSteps`（默认 200，跨帧累计）。
+- `agent` / `script` 节点可声明 `artifacts`（见「节点字段」）：节点完成后在 Run 工作目录扫描命中文件（仅统计该节点新增或改写的文件，往次 Run 的遗留不混入），作为节点产物进入 journal 与 Run summary；侧栏节点详情给出可点开的 `dsh-resource://` 文件链接（完成通知不枚举产物清单，以 run 卡片为准）。`artifactHandoff` 非 `off` 时同步写交接 manifest 与索引，且 `node-end` 携带 `handoff` / `round` / `attempt` 字段（见「产物交接与运行目录」）。
 - 重试：仅 `transient`/`timeout` 类失败可重试，上限 `defaults.maxAttempts`；`deterministic` 与 `auth` 永不重试；工具失败的分类已在执行器边界按 `retryableToolErrors` 落定（白名单外的错误码记为 `deterministic`，默认空即全部不重试）。节点以 failed 收尾时，`node-error` 带 `refusal`（该类别不重试 / 次数用尽），侧栏节点详情显示「未重试」原因。
 - 断点重试（Run 级）：`/workflow retry <runId>`（run id 可用唯一前缀）。仅 `failed` / `cancelled` 且没有 ask 轮在等答复的已结算 Run 可重试。引擎从该 Run 的 journal 播种：已完成且 `outputs/<nodeId>.json` 摘要匹配的节点直接复用（`run-retried` 记录带 `reusedNodeIds`，复用节点不重跑；时间线卡片对可重试的失败 Run 显示「重试」按钮与「· 可重试」角标，重试后显示「已重试 · 复用 N 个已完成节点」）；已答复的 ask 轮直接回放不再提问；其余节点重执行，`inputs` 复用 journal 记录值（v1 不支持 `--input` 覆盖）。重试沿用同一 runId，journal 在原段之后追加新段（`run-retried` 为段边界，孤儿恢复按最后一段判活）。workflow 定义变更（hash 不匹配）拒绝重试；旧 Run 缺 outputs 文件时对应节点降级重执行；`persistRuns: false` 无 journal，本来就无恢复语义。
 - 长期记忆：Run 启动时读入 `<memoryDir>/<workflowId>.md`（默认 `.dsh/xl-build/memory/`），只经 `{{memory}}` 与 `context: { "from": "memory" }` 进入模型；Run 结算后由 `memoryCurator`（默认内置 `memory-curator`）策展一次并写回。`memoryEnabled: false` 时整条链路跳过。
+
+## 产物交接与运行目录
+
+`artifactHandoff`（默认 `off`）决定节点声明的产出文件如何在下游可用：
+
+- **`off`（默认）**：只做只读扫描——命中文件作为 `dsh-resource://` 链接出现在 journal 与 Run summary，无角色、无摘要、无 manifest，`{{artifacts.*}}` 渲染为空，V19 不触发，`{{run.scratchDir}}` 渲染为空且结算不清理 `scratch/`。
+- **`reference`**（首个开启的模式）：每个命中文件记录 origin 相对 `path`、字节大小与 SHA-256 写进节点 manifest；下游仍读取 origin 文件本身，摘要用于**检测**文件是否被改写，不提供恢复——并发 Run 改写同一文件时只能发现、不能回滚。
+- **`copy`**：在 `reference` 基础上把文件复制进 Run 目录，条目带 `storedPath`（相对 Run 根，`nodes/<nodeId>/files/…`）且 `copied: true`；读取规则是 `storedPath ?? path`（有副本读副本，否则读 origin 路径）。只有 `role: handoff` 且路径可安全复制的条目才复制；`inplace` 留在项目内不复制。
+
+字节上限：单文件 `artifactMaxBytes`（默认 8 MiB），单节点复制总量 `artifactMaxTotalBytes`（默认 64 MiB）。超限的文件**优雅降级为引用**（`copied: false`、无 `storedPath`），不失败、不截断内容。索引渲染另有 `artifactIndexMaxBytes`（默认 64000）限额。节点结算时若某文件已消失，条目记为 `missing: true`（保留在 manifest，但不进索引、不进 Run 根索引）。
+
+节点 manifest 与 Run 根 `manifest.json` 都是 journal 中 `node-end` 记录的派生视图，journal 才是唯一真源。`node-end` 新增可选字段：`handoff`（`HandoffFile[]`，仅在交接开启时携带，每项含 `path` / `storedPath?` / `title?` / `summary?` / `bytes` / `sha256` / `role` / `copied` / `missing?`）、`round`（loop 轮次，循环外为 1）、`attempt`（结算该节点的尝试序号）；`ArtifactRef` 也新增可选 `role`（`handoff` | `inplace`）。
+
+**子 Run（`subworkflow`）**：交接开启时子 Run 在 `subworkflows/<nodeId>/<childRunId>/` 建自己的目录、journal、manifest 与复制文件，父 Run 的 journal **不接收**子 Run 记录；父 manifest 只收集子 Run 索引中 `role: handoff` 的条目，`storedPath` 前缀为 `subworkflows/<nodeId>/<childRunId>/` 且 `copied: false`（父 Run 不重复复制字节）。孤儿恢复会扫描这些嵌套 journal，按顶层 Run 判活。`off` 时保留旧的共享 store 行为，不建子目录。
+
+**scratch**：`scratch/` 是交接开启时给节点的草稿区，模板经 `{{run.scratchDir}}` 寻址。Run 结算时默认删除它，`keepScratch: true` 保留。`{{run.scratchDir}}` 只在 `runsDir` 位于 Run 工作目录之内时启用——否则沙箱拒绝写入，启动时打一条警告并把该根禁用（渲染为空）。
 
 ## Python DSL
 
@@ -301,6 +329,8 @@ schema 接受、但引擎当前不消费或直接失败的字段/路径，写工
 | 边 `select` | 未实现；要改载荷用边 `template` |
 | agent 节点 `outputSchema` | 仅参与 V12 校验；结构化输出取 agent 定义里的 `outputSchema` |
 | `/workflow validate` 与 agent 存在性 | 不检查 `agent` id 是否存在，run 时才报 `unknown agent "<id>"` |
+| `artifacts`（`agent` / `script`） | 已接通：`artifactHandoff` 非 `off` 时按声明解析、按 `role` 分类、计算摘要并写 manifest/index；`off`（默认）时按旧的只读扫描上报链接 |
+| `inputs`（`agent`） | 已接通：按 node id 把上游节点的交接索引注入任务文本（每个 id 一次，无索引则为空） |
 
 ## 目录与配置覆盖
 
@@ -313,7 +343,7 @@ schema 接受、但引擎当前不消费或直接失败的字段/路径，写工
     runsDir: D:\work\my-workflows\.runs
 ```
 
-相关配置项：`workflowsDir`、`runsDir`、`maxConcurrentNodes`、`maxSteps`、`runTimeoutMs`、`scriptTimeoutMs`、`allowedScriptRuntimes`、`allowedTools`、`retryableToolErrors`、`persistRuns`、`recentRuns`、`wirePreviewBytes`、`memoryEnabled`、`memoryDir`、`memoryMaxBytes`、`memoryCurator`、`runRootProvider`、`runRootModel`。
+相关配置项：`workflowsDir`、`runsDir`、`maxConcurrentNodes`、`maxSteps`、`runTimeoutMs`、`scriptTimeoutMs`、`allowedScriptRuntimes`、`allowedTools`、`retryableToolErrors`、`persistRuns`、`recentRuns`、`wirePreviewBytes`、`memoryEnabled`、`memoryDir`、`memoryMaxBytes`、`memoryCurator`、`runRootProvider`、`runRootModel`、`artifactHandoff`、`artifactMaxBytes`、`artifactMaxTotalBytes`、`artifactIndexMaxBytes`、`keepScratch`、`artifactAttemptHistory`。
 
 ## 示例工作流的调用命令
 
