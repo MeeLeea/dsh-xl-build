@@ -29,11 +29,10 @@ import { NS, en, zh, type XlBuildKey } from './locales.ts'
 import { CATALOG_PROJECTION_KEY, catalogAgentsFromProjection, createMentionSource } from './mention.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { xlBuildRunDefinition } from './run-card/definition.ts'
-import { XlBuildRunCard, type XlBuildRunCardInjected } from './run-card/XlBuildRunCard.tsx'
+import { XlBuildRunCard } from './run-card/XlBuildRunCard.tsx'
 import { XlBuildConversationSlotPanel, type XlBuildColumnWorkspaceItem } from './panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from './panel/WorkflowPanel.tsx'
 import { parseXlBuildView, type WireSource, type XlBuildView, type XlBuildWire } from './wire.ts'
-import { wssideChatAddress } from './wsside/address.ts'
 import { registerWsSide, WS_SIDE_INJECT } from './wsside/mount.ts'
 
 /** The main-panel key the sidebar row navigates to. */
@@ -65,7 +64,7 @@ interface XlBuildWorkspacesFace {
 }
 
 /** Client services the xl-build UI injects. */
-export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'layout', 'sidebarRight', 'workspaces']
+export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces']
 
 /** Sidebar row order: agent-multi occupies 30, builtins stay clear of both. */
 const PANEL_ORDER = 40
@@ -428,18 +427,6 @@ function registerUi(ctx: ClientContext): void {
   })), 'client-ui-xl-build: @ source')
   const workspaces = ctx.get('workspaces') as XlBuildWorkspacesFace | undefined
   const wire = createWireSource(ctx, workspaces)
-  // The right sidebar is a companion of the conversation view: while any
-  // main panel (this run board included) holds the center column, the
-  // sidebar is withdrawn by design. Returning to the conversation first
-  // restores the on-screen session synchronously — the panel-info store
-  // notifies its subscribers on commit — so the resource open that follows
-  // finds the mounted session it requires; from a card already inside the
-  // conversation the same select is a no-op, so one shared action serves
-  // both surfaces.
-  const openSideChat = (sessionId: SessionId): void => {
-    ctx.layout.selectPanel(null)
-    ctx.sidebarRight.openResource(wssideChatAddress(sessionId), { revealIfOpened: true })
-  }
   // The panel's chat column retains its bound run-owner session directly in
   // the client: the column owns exactly one reference for as long as it is
   // mounted, so the embedded conversation keeps streaming while the board
@@ -489,7 +476,6 @@ function registerUi(ctx: ClientContext): void {
     name: 'conversation.chat.node',
     key: 'xl-build-run',
     locale: NS,
-    inject: (): XlBuildRunCardInjected => ({ openSideChat }),
   }, XlBuildRunCard))
 }
 

@@ -19,16 +19,9 @@ import css from './run-card.module.css'
  * runtime injects `sessionId` for the slot's session scope; this build does
  * not pull the ui-session props merge, so the prop is declared here directly.
  */
-/** Navigation action the mount injects from its layout and sidebar faces. */
-export interface XlBuildRunCardInjected {
-  /** Opens one session's ws-side conversation as a right-sidebar tab. */
-  readonly openSideChat: (sessionId: SessionId) => void
-}
-
 export type XlBuildRunCardProps =
   PropsRuntime<'conversation.chat.node', 'xl-build-run'>
   & PropsLocale<'xl-build'>
-  & XlBuildRunCardInjected
   & { readonly sessionId?: SessionId }
 
 /** One pending ask's questions, as the card's interactive panel needs them. */
@@ -264,7 +257,7 @@ function RetryAction({
  * itself and shows the interactive answering panel; when a run settles as
  * failed or cancelled it opens itself and offers the retry action.
  */
-export function XlBuildRunCard({ node, sessionId, openSideChat, t }: XlBuildRunCardProps) {
+export function XlBuildRunCard({ node, sessionId, t }: XlBuildRunCardProps) {
   const data = node.data
   const askWaiting = data.askWaiting
   const retryable = data.retryable === true && askWaiting === undefined
@@ -298,16 +291,6 @@ export function XlBuildRunCard({ node, sessionId, openSideChat, t }: XlBuildRunC
         )}
       >
         <div className={css.members}>
-          {openSideChat !== undefined && sessionId !== undefined ? (
-            <div className={css.retryLine} title={t('sideChatHint')}>
-              <button
-                type="button"
-                className={css.askSubmit}
-                onClick={() => { openSideChat(sessionId) }}
-              >{t('sideChatAction')}</button>
-              <span className={css.askHint} title={sessionId}>{t('sideChatHint')}</span>
-            </div>
-          ) : null}
           {retryable ? (
             <RetryAction
               runId={node.id}

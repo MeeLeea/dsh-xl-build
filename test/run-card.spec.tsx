@@ -312,28 +312,6 @@ describe('XlBuildRunCard render', () => {
     expect(markup).not.toContain(zh.askSubmit)
   })
 
-  it('renders the sidebar-chat action when the face and session id are present', () => {
-    const node = {
-      key: 'run-1', kind: 'xl-build-run', id: 'run-1', target: 'chat',
-      anchorSeq: 1, location: { kind: 'session' }, visibility: 'visible',
-      data: {
-        name: 'chain',
-        status: 'completed',
-        members: [
-          { seq: 2, label: 'designer', kind: 'agent', attempt: 1, status: 'completed' },
-        ],
-      },
-    }
-    const openSideChat = vi.fn()
-    const withFace = renderToStaticMarkup(<XlBuildRunCard {...({ node, sessionId: 'session-9', openSideChat, t } as never)} />)
-    expect(withFace).toContain(zh.sideChatAction)
-    expect(withFace).toContain(zh.sideChatHint)
-    expect(withFace).toContain('session-9')
-
-    // Without the face or the session id the action row stays away.
-    const bare = renderToStaticMarkup(<XlBuildRunCard {...({ node, t } as never)} />)
-    expect(bare).not.toContain(zh.sideChatAction)
-  })
 })
 
 describe('RunBoard render', () => {

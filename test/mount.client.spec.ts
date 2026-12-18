@@ -8,7 +8,7 @@ import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import { XlBuildIcon } from '../src/client/XlBuildIcon.tsx'
 import { XlBuildConversationSlotPanel } from '../src/client/panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from '../src/client/panel/WorkflowPanel.tsx'
-import { XlBuildRunCard, type XlBuildRunCardInjected } from '../src/client/run-card/XlBuildRunCard.tsx'
+import { XlBuildRunCard } from '../src/client/run-card/XlBuildRunCard.tsx'
 import { xlBuildRunDefinition } from '../src/client/run-card/definition.ts'
 
 // The npm primitives bundle pulls undeclared third-party deps that fail in
@@ -376,15 +376,6 @@ class FakeSidebarRight extends Service {
   }
 }
 
-/** Minimal layout face: records panel selections. */
-class FakeLayout extends Service {
-  readonly selectPanel = vi.fn<(panelId: string | null) => void>()
-
-  constructor(ctx: Context) {
-    super(ctx, 'layout')
-  }
-}
-
 /** Minimal conversation registry: records registered event definitions. */
 class FakeUiConversation extends Service {
   readonly registered: unknown[] = []
@@ -416,7 +407,6 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
   const triggers = new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
-  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -454,7 +444,6 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
   const sidebar = new FakeSidebarRight(ctx)
-  const layout = new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -505,17 +494,6 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     expect(card?.options).toMatchObject({ key: 'xl-build-run' })
     expect(card?.locale).toBe('xl-build')
     expect(conversation.registered).toContain(xlBuildRunDefinition)
-
-    // The run card keeps the side-chat action the board gave up: it returns
-    // the center column to the conversation view first and only then asks
-    // the sidebar to reveal the ws-side conversation tab.
-    const cardFace = card?.inject?.() as XlBuildRunCardInjected
-    cardFace.openSideChat('session-2')
-    expect(layout.selectPanel).toHaveBeenCalledTimes(1)
-    expect(sidebar.openResource).toHaveBeenCalledWith('dsh-resource://wsside/session/session-2', { revealIfOpened: true })
-    expect(layout.selectPanel.mock.invocationCallOrder[0]).toBeLessThan(
-      sidebar.openResource.mock.invocationCallOrder[sidebar.openResource.mock.invocationCallOrder.length - 1],
-    )
   } finally {
     await fiber.dispose()
   }
@@ -537,7 +515,6 @@ it('retains a completed run whose cached projection values arrive with the list,
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
-  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -575,7 +552,6 @@ it('attributes legacy runs to their unique carrier session and drops them once a
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
-  new FakeLayout(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
@@ -617,7 +593,6 @@ it('prefers the settled copy of a run over a more recent running mirror', async 
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
-  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -651,7 +626,6 @@ it('answers asks through the session command channel, never the chat prompt', as
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
-  new FakeLayout(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -687,7 +661,6 @@ it('maps tagged runs by their recorded session id and drops them once that sessi
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
-  new FakeLayout(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber

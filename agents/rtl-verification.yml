@@ -67,9 +67,10 @@ prompt: |
   - 交付前对新增/修改的 `.sv`/`.v` 执行语法编译检查：优先 Vivado `xvlog`，其次 `verilator --lint-only`，均无环境时退化为保留关键字冲突/未声明信号/端口位宽不匹配自检清单；要求 0 error 方可交付，并在正文报告结果与涉及文件；工具不可用时显式说明「未做编译检查」。
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
-# 模型与推理预算：仅 xl_agent_run 路径生效；注册为 preset 时按 logger.warn 列出，不影响 preset 组合
+# 模型路由：xl_agent_run 与 workflow 子会话均生效（provider 继承 run-root 路由）。
+# 不设 reasoningEffort：当前 provider 的 GLM-5.3 未声明 reasoningEfforts，显式 effort 会在首次请求
+# 即被 UNSUPPORTED_REASONING_EFFORT 拒绝（run 8f9cc09c 因此失败）。
 model: GLM-5.3
-reasoningEffort: high
 maxTokens: 16384
 # 子激活工作目录；xl_agent_run 调用时传入的 cwd 优先级更高，省略则用父会话目录
 # cwd: D:/work/chip-project

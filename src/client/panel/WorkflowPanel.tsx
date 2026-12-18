@@ -4,7 +4,9 @@
  * the selection state shared across pages (active tab, run, node, and the
  * resizable window height). The panel is root-scoped and carries no Session
  * binding; it renders whatever the injected wire face currently exposes
- * and computes no run state of its own.
+ * and computes no run state of its own. The title row carries the active
+ * page's icon actions on its right: the runs page's chat action embeds the
+ * selected run's owner session conversation in the column beside the pages.
  *
  * Beside the pages rides an embedded conversation column: the board
  * declares the session-scoped 'xl-build.conversation' child slot on its
@@ -45,6 +47,16 @@ const CHAT_COLUMN_MAX_WIDTH = 720
 
 /** How long an undefined projection reads as loading before it reports unavailable. */
 const PROJECTION_STALL_MS = 15000
+
+/** Speech-bubble glyph for the title-row chat action, drawn like the page glyphs (16-unit stroke icon). */
+function ChatGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 3h7A2.5 2.5 0 0 1 14 5.5v4a2.5 2.5 0 0 1-2.5 2.5H6l-2.2 2.2.7-2.2A2.5 2.5 0 0 1 2 9.5v-4A2.5 2.5 0 0 1 4.5 3Z" />
+      <path d="M5.5 6.5h5M5.5 8.5h3" />
+    </svg>
+  )
+}
 
 /** Face the mount injects into the panel. */
 export interface XlBuildInjected {
@@ -177,13 +189,11 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     await props.archiveRunSession(owner)
   }
 
-  // The side-chat action embeds the selected run's run-root session
-  // conversation in the panel's right column; a run without an owner
-  // session keeps its caption plain. Re-opening the bound run is a no-op.
-  const sideChatRun = (runId: string): void => {
-    const owner = wire.runOwners?.get(runId)
-    if (owner !== undefined) setChatSessionId(owner)
-  }
+  // The title-row chat action embeds the selected run's run-root session
+  // conversation in the panel's right column. It rides the runs page only, and
+  // a run without an owner session hides it; re-opening the bound run is a
+  // no-op.
+  const sideChatOwner = activeTab === 'runs' && run !== undefined ? wire.runOwners?.get(run.runId) : undefined
 
   // The column header names the run that owns the bound session, so it
   // stays truthful across selection changes and falls back to the session's
@@ -200,7 +210,20 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     <div className={css.panel}>
       <div className={css.panelSplit}>
         <div className={css.panelMain}>
-          <div className={css.panelTitle}>{t('panel')}</div>
+          <div className={css.panelHead}>
+            <div className={css.panelTitle}>{t('panel')}</div>
+            {sideChatOwner !== undefined ? (
+              <button
+                type="button"
+                className={css.panelIconAction}
+                title={t('chatColumnHint')}
+                aria-label={t('chatColumnAction')}
+                onClick={() => { setChatSessionId(sideChatOwner) }}
+              >
+                <ChatGlyph />
+              </button>
+            ) : null}
+          </div>
           <div className={css.tabs} role="tablist" aria-label={t('tabsAria')} onKeyDown={onTabsKeyDown}>
             {TABS.map((tab, index) => (
               <button
@@ -257,8 +280,6 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                         graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
                         graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
                         openArtifact={props.openArtifact}
-                        runOwners={wire.runOwners}
-                        onSideChat={sideChatRun}
                       />
                       ))}
                   {activeTab === 'artifacts' && (run === undefined

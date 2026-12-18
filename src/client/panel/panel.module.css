@@ -23,11 +23,51 @@
   padding-inline-start: max(12px, var(--dsh-frame-leading-clearance, 12px));
 }
 
+/* Title row: the panel name on the left, the active page's icon actions on
+   the right. */
+.panelHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .panelTitle {
   flex: none;
   font-size: var(--dsh-content-font-size, 14px);
   font-weight: 510;
   line-height: 1.3;
+}
+
+/* Icon-only title-row action (the runs page's side-chat entry). Its 24px hit
+   area rides on the title's own line height through negative vertical
+   margins, so showing or hiding the action never shifts the tab strip; the
+   accessible name comes from aria-label and the explanation from the title
+   tooltip. */
+.panelIconAction {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -3px 0;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  cursor: pointer;
+}
+
+.panelIconAction:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.panelIconAction:focus-visible {
+  outline: var(--dsh-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
 .empty {
@@ -401,36 +441,13 @@
   overflow-y: auto;
 }
 
-/* One-line count under the window, so a bounded list reads as bounded; the
-   selected run's side-chat action rides the same line. */
+/* One-line count under the window, so a bounded list reads as bounded. */
 .runWindowCaption {
   display: flex;
   align-items: baseline;
   gap: 8px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-dimmed);
-}
-
-/* Inline link-button in the caption line: opens the selected run's owner
-   conversation in the right sidebar. */
-.captionAction {
-  padding: 0;
-  font: inherit;
-  color: inherit;
-  background: none;
-  border: none;
-  border-radius: var(--dsw-radius-sm, 8px);
-  cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.captionAction:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
-.captionAction:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
 /* The row wraps its full-width button; it must be allowed to shrink so the

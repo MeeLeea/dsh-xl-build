@@ -127,7 +127,7 @@ describe('WorkflowPanel delete wiring', () => {
     const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs: [first, second] }
     const wire = mutableWire({ view, runOwners: owners })
     const archiveRunSession = vi.fn<(sessionId: string) => Promise<void>>().mockResolvedValue(undefined)
-    render(<WorkflowPanel wire={wire.source} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
+    render(<WorkflowPanel wire={wire.source} openArtifact={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
 
     fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
     // The sliding window counts every run it holds, before and after the drop.
@@ -154,7 +154,7 @@ describe('WorkflowPanel delete wiring', () => {
     const run = runFixture('run-1-aaaaaaaa', 'one.md')
     const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs: [run] }
     const archiveRunSession = vi.fn<(sessionId: string) => Promise<void>>()
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
     fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
     // No owner mapping: the delete control does not render, so the command is unreachable.
     expect(screen.queryByRole('button', { name: zh.deleteRun })).toBeNull()

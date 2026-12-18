@@ -8,7 +8,6 @@
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { layoutWorkflow, type LayoutEdgeInput, type LayoutNodeInput } from '../graph/layout.ts'
 import { WorkflowGraph, type GraphEdgeState, type GraphNodeStatus } from '../graph/render.tsx'
 import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
@@ -42,10 +41,6 @@ export type RunsPageProps =
     readonly graphMaxHeight: number
     /** Opens a `dsh-resource://file` artifact address in the right Sidebar. */
     readonly openArtifact: (address: string) => void
-    /** Session owning each run's journal; gates the selected run's side-chat action. */
-    readonly runOwners: ReadonlyMap<string, SessionId> | undefined
-    /** Embeds the selected run's owner session conversation in the panel's chat column. */
-    readonly onSideChat: (runId: string) => void
   }
 
 /** Node statuses as the graph renderer reads them. */
@@ -173,14 +168,6 @@ export function RunsPage(props: RunsPageProps): ReactNode {
       </div>
       <div className={css.runWindowCaption}>
         <span>{t('runCountCaption', { count: view.runs.length })}</span>
-        {props.runOwners?.get(run.runId) !== undefined ? (
-          <button
-            type="button"
-            className={css.captionAction}
-            title={t('chatColumnHint')}
-            onClick={() => { props.onSideChat(run.runId) }}
-          >{t('chatColumnAction')}</button>
-        ) : null}
       </div>
 
       <div className={css.headingRow}>

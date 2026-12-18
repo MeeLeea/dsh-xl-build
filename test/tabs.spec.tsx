@@ -105,7 +105,7 @@ afterEach(() => { cleanup() })
 describe('WorkflowPanel tab strip', () => {
   it('opens on the runs page when runs exist', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     expect(screen.getByRole('tab', { name: zh.tabRuns }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
     // The runs page carries the run table and the export wiring.
@@ -122,7 +122,7 @@ describe('WorkflowPanel tab strip', () => {
 
   it('opens on the catalog page when no runs exist, and the runs page shows its empty state', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [] }
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     expect(screen.getByRole('tab', { name: zh.tabCatalog }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByText('Reviewer')).toBeTruthy()
     // The prompt panel opens on the first agent with its full prompt.
@@ -139,7 +139,7 @@ describe('WorkflowPanel tab strip', () => {
 
   it('switches pages through the tab buttons', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
-    const { container } = render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    const { container } = render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     fireEvent.click(screen.getByRole('tab', { name: zh.tabCatalog }))
     expect(document.querySelector('svg')).toBeTruthy()
     expect((screen.getByRole('button', { name: t('catalogWorkflowAria', { name: 'Release' }) }) as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true')
@@ -151,7 +151,7 @@ describe('WorkflowPanel tab strip', () => {
 
   it('moves activation and focus with the arrow keys', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     const tablist = screen.getByRole('tablist')
     // runs (index 1) -> ArrowRight -> artifacts (index 2).
     fireEvent.keyDown(tablist, { key: 'ArrowRight' })
@@ -173,7 +173,7 @@ describe('WorkflowPanel tab strip', () => {
 
   it('selecting a run row updates the shared run selection and the export wiring', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release'), otherRunFixture()] }
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     const firstRow = screen.getByRole('button', { name: t('runRowAria', { id: 'run-1' }) })
     expect(firstRow.getAttribute('aria-current')).toBe('true')
     expect(screen.getByRole('button', { name: zh.downloadMermaid })).toBeTruthy()
@@ -187,7 +187,7 @@ describe('WorkflowPanel tab strip', () => {
 
   it('plots node offsets and duration bars on the timeline page', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     fireEvent.click(screen.getByRole('tab', { name: zh.tabTimeline }))
     expect(screen.getByText('+0.0s')).toBeTruthy()
     expect(screen.getByText('+0.5s')).toBeTruthy()
@@ -202,7 +202,7 @@ describe('WorkflowPanel tab strip', () => {
 
   it('shows the per-node token block under the timeline axis', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     fireEvent.click(screen.getByRole('tab', { name: zh.tabTimeline }))
     // The block heading and one row for the node that consumed tokens; the
     // usage-less node (done) never enters the block.
@@ -226,7 +226,7 @@ describe('WorkflowPanel tab strip', () => {
       artifacts: [],
     }
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release'), emptyRun] }
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
     // One row per run; the first is selected and its board is the one shown.
     expect(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-1' }) }).getAttribute('aria-current')).toBe('true')
