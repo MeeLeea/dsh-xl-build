@@ -42,7 +42,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 /workflow export <id> --mermaid           # 导出 plan.md §6.6 的 mermaid 文本
 ```
 
-`run` 默认开独立会话执行整张图；运行完成会向发起会话发一条 follow-up（runId + 摘要 + 产出链接）。`--self <nodeId>` 把该节点标记为 `self: true`——子智能体在父会话可见、可继续对话（注意下文“self 的记忆限制”）。
+`run` 以发起会话为 run-root 执行整张图（workflow agent 是发起会话的可继续子会话，可从顶栏智能体菜单打开）；运行完成会在本会话发出一条 follow-up（runId + 摘要 + 产出链接）。`--self <nodeId>` 把该节点标记为 `self: true`——子智能体在父会话可见、可继续对话（注意下文“self 的记忆限制”）。
 
 运行看板（会话侧栏）展示活跃 Run 与最近已结束 Run：节点状态、耗时、输出预览、错误详情、入边载荷；节点产物一行是 `dsh-resource://` 链接，点击在侧栏打开；工具栏可复制/下载 mermaid。
 
@@ -140,8 +140,8 @@ workflow.edge("start", "research")
 | `memoryMaxBytes` | `16000` | 单个工作流记忆文件的字节上限（读截断与写门槛共用） |
 | `memoryCurator` | `memory-curator` | 策展记忆的 agent spec id（内置定义，同名用户定义优先） |
 | `presetIdPrefix` | `xl-` | 把每个 agent spec id 注册为 dsh agent preset 时前置的命名空间 |
-| `runRootProvider` | （继承发起会话） | `/workflow run` 休眠根会话的 LLM 适配器 id；workflow 子代理从它继承路由 |
-| `runRootModel` | （继承发起会话） | 根会话的模型 id |
+| `runRootProvider` | （继承发起会话） | 固定 workflow 子代理的 LLM 适配器 id；不填则跟随发起会话当前使用的 provider |
+| `runRootModel` | （继承发起会话） | 固定 workflow 子代理的模型 id；不填则跟随发起会话当前使用的 model |
 | `artifactHandoff` | `off` | 节点产出文件的交接模式：`off`（默认，只扫链接）/ `reference`（记 path/bytes/SHA-256，下游读 origin）/ `copy`（另复制进 Run 目录） |
 | `artifactMaxBytes` | `8388608`（8 MiB） | 单个交接文件的字节上限；超限降级为引用 |
 | `artifactMaxTotalBytes` | `67108864`（64 MiB） | 单个节点已复制交接文件的总字节上限；超限降级为引用 |

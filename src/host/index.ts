@@ -13,7 +13,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-projection'
@@ -28,7 +27,7 @@ import type { AgentSpec } from './agents/spec.ts'
 import { createCatalogPublisher, type CatalogPublisher } from './catalog.ts'
 import { createWorkflowCommand } from './commands/workflow.ts'
 import { Config } from './config.ts'
-import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload, type XlEventType } from './events.ts'
+import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload } from './events.ts'
 import { isPathInside } from './paths.ts'
 import { createXlBuildProjection } from './projection.ts'
 import { createRunArtifactStore } from './workflow/artifact-store.ts'
@@ -111,9 +110,9 @@ interface WorkflowRunRuntimeInputs {
 }
 
 /**
- * The `/workflow run` executor: each request grows one dormant run-root
- * session whose journal carries the run records, and reports the outcome
- * back to the initiating session as a notice.
+ * The `/workflow run` executor: the initiating session is the run root — it
+ * parents every workflow agent and carries the run records in its own
+ * journal — and the run reports its outcome back to it as a notice.
  * @param inputs - host services and resolved configuration.
  * @returns the runtime the workflow command hands run requests to.
  */
@@ -134,8 +133,8 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
   const describe = (error: unknown): string => error instanceof Error ? error.message : String(error)
   /**
    * Tool nodes the initiating session cannot execute. Checked before a run
-   * starts so a misconfigured graph never creates a run-root session, journal,
-   * or artifact directory only to fail at its first tool node.
+   * starts so a misconfigured graph never leaves run records, a journal, or
+   * an artifact directory behind only to fail at its first tool node.
    */
   const toolReadinessIssues = (document: WorkflowDocument, initiator: Agent): ToolReadinessIssue[] => toolNodeIssues(document, {
     allowedTools: config.allowedTools,
@@ -195,11 +194,13 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     return { kind: 'missing' }
   }
   /**
-   * Launch one engine run under a fresh or re-opened run identity: create the
-   * dormant run-root, wire the services, start the engine, and own the
-   * post-run continuation. `/workflow run` starts fresh; `/workflow retry`
-   * re-enters here with the journal-loaded seed under the same run id, so the
-   * engine re-uses the run directory and continues the same journal.
+   * Launch one engine run under a fresh or re-opened run identity: wire the
+   * services, start the engine, and own the post-run continuation. The
+   * initiating session is the run root, so every workflow agent is a
+   * continuable child of the conversation that started the run. `/workflow
+   * run` starts fresh; `/workflow retry` re-enters here with the
+   * journal-loaded seed under the same run id, so the engine re-uses the run
+   * directory and continues the same journal.
    */
   const launchRun = async (
     initiator: Agent,
@@ -213,159 +214,90 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
   ): Promise<{ readonly runId: string }> => {
     const runId = request.runId
     const nodeEvents: string[] = []
-      // The run-root is the delegation parent of every workflow child, and a
-      // dormant agent never runs a step, so children inherit `runRoot.options`
-      // verbatim (there is no request header to read). It must therefore carry
-      // a real LLM route — provider AND model — or each child fails its first
-      // step with "has no provider/model". Default to the initiating session's
-      // own route; config overrides win when set.
-      const route = {
-        provider: config.runRootProvider ?? initiator.options.provider,
-        model: config.runRootModel ?? initiator.options.model,
-      }
-      if (route.provider === undefined || route.provider === '' || route.model === undefined || route.model === '') {
-        throw new Error(
-          'xl-build: workflow agents have no LLM route. Set the plugin config '
-          + 'runRootProvider and runRootModel, or start the run from a session '
-          + 'that has a provider/model route.',
-        )
-      }
-      // Fail before creating any session: an unknown adapter id surfaces here
-      // as one readable run error instead of one opaque `ended (error)` per
-      // workflow node.
-      await ctx.llm.resolveModelInfo(route.provider, route.model)
-      // `ctx.agents.create` returns an owned handle: the run-root agent and its
-      // session are torn down with the run's post-run chain rather than
-      // outliving the run. Narrowed copy: AgentOptions is optional-string
-      // under exactOptionalPropertyTypes, so the guarded route is re-packed
-      // into a fully-defined object.
-      const agentOptions = { provider: route.provider, model: route.model }
-      // The run-root carries the initiating session's cwd (the process cwd
-      // as the fallback): the session list only lists persisted sessions
-      // that have a cwd, the sidebar groups sessions by workspace, and the
-      // post-run disposal turns the run-root into exactly such a cold row.
-      const runRootCwd = await realpath(initiator.session.header.cwd ?? process.cwd()).catch(() => process.cwd())
-      const runRootHandle = await ctx.agents.create({
-        sessionId: SessionId(randomUUID()),
-        agentOptions,
-        meta: { cwd: runRootCwd },
+    // The initiating session is the delegation parent of every workflow
+    // child, and children inherit its current model route. It must
+    // therefore carry a real LLM route — provider AND model — or each
+    // child fails its first step with "has no provider/model". Config
+    // overrides win when set and are applied per activation below.
+    const currentRoute = initiator.model.current()
+    const route = {
+      provider: config.runRootProvider ?? currentRoute?.provider ?? initiator.options.provider,
+      model: config.runRootModel ?? currentRoute?.model ?? initiator.options.model,
+    }
+    if (route.provider === undefined || route.provider === '' || route.model === undefined || route.model === '') {
+      throw new Error(
+        'xl-build: workflow agents have no LLM route. Set the plugin config '
+        + 'runRootProvider and runRootModel, or start the run from a session '
+        + 'that has a provider/model route.',
+      )
+    }
+    // Fail before writing any record: an unknown adapter id surfaces here
+    // as one readable run error instead of one opaque `ended (error)` per
+    // workflow node.
+    await ctx.llm.resolveModelInfo(route.provider, route.model)
+    // The run root is the initiating session itself: no second session is
+    // created, so every workflow agent is a continuable child of the very
+    // conversation that started the run — its header catalog lists the
+    // agents and opens them natively — and the run records live in that
+    // conversation's own journal.
+    const runRoot = initiator
+    // Agents and scripts work in the initiating session's cwd (the process
+    // cwd as the fallback).
+    const runRootCwd = await realpath(initiator.session.header.cwd ?? process.cwd()).catch(() => process.cwd())
+    // The ask relay is structural: this plugin does not depend on the
+    // user-questions package, so the service is discovered by name and the
+    // ask port is only bound when the host actually provides one. A host
+    // without it keeps the legacy pass-through ask behavior.
+    const askService = ctx.get('userQuestions') as {
+      ask(request: {
+        readonly questions: readonly {
+          readonly id: string
+          readonly question: string
+          readonly header?: string
+          readonly options?: readonly { readonly label: string, readonly description?: string }[]
+        }[]
+        readonly agent: unknown
+        readonly signal?: AbortSignal
+      }): Promise<{ readonly answers: readonly { readonly id: string, readonly selected: readonly string[], readonly custom?: string }[] }>
+    } | undefined
+    // Script nodes run through `ctx.shell`, whose policy otherwise resolves
+    // without a session: deployment-default mode under the host process
+    // cwd, which denies writes to the workspace the run targets. Resolve
+    // the initiating session's policy once per run — the same precedent
+    // the workflow-ptc host follows — so script commands are confined
+    // exactly like the session that launched them. Discovery is structural
+    // for the same reason as the ask relay: this plugin carries no
+    // dependency on the sandbox-policy package.
+    const sandboxPolicyService = ctx.get('sandboxPolicy') as {
+      resolve(request: { readonly session: unknown }): ShellExecRequest['sandboxPolicy']
+    } | undefined
+    const scriptSandboxPolicy = sandboxPolicyService?.resolve({ session: initiator.session })
+    // Seed the workflow catalog into the initiating session, best-effort.
+    // Its `xlBuild` fold only sees records appended while the session is
+    // live, so without the seed the composer's `@` popup and the run
+    // board's agent list would come up blank in the very conversation that
+    // started the run until its next model step re-seeds one. Going through
+    // `catalog.ensure` keys the publisher's per-session fingerprint, so a
+    // later pre-step ensure for the same session cannot append a duplicate.
+    try {
+      catalog.ensure(initiator.session, (payload) => {
+        appendPluginRecord(initiator.session, XL_EVENTS.catalog, payload)
       })
-      const runRoot = runRootHandle.agent
-      // The ask relay is structural: this plugin does not depend on the
-      // user-questions package, so the service is discovered by name and the
-      // ask port is only bound when the host actually provides one. A host
-      // without it keeps the legacy pass-through ask behavior.
-      const askService = ctx.get('userQuestions') as {
-        ask(request: {
-          readonly questions: readonly {
-            readonly id: string
-            readonly question: string
-            readonly header?: string
-            readonly options?: readonly { readonly label: string, readonly description?: string }[]
-          }[]
-          readonly agent: unknown
-          readonly signal?: AbortSignal
-        }): Promise<{ readonly answers: readonly { readonly id: string, readonly selected: readonly string[], readonly custom?: string }[] }>
-      } | undefined
-      // Script nodes run through `ctx.shell`, whose policy otherwise resolves
-      // without a session: deployment-default mode under the host process
-      // cwd, which denies writes to the workspace the run targets. Resolve
-      // the initiating session's policy once per run — the same precedent
-      // the workflow-ptc host follows — so script commands are confined
-      // exactly like the session that launched them. Discovery is structural
-      // for the same reason as the ask relay: this plugin carries no
-      // dependency on the sandbox-policy package.
-      const sandboxPolicyService = ctx.get('sandboxPolicy') as {
-        resolve(request: { readonly session: unknown }): ShellExecRequest['sandboxPolicy']
-      } | undefined
-      const scriptSandboxPolicy = sandboxPolicyService?.resolve({ session: initiator.session })
-      // A dormant run-root never runs a step, so the pre-step catalog
-      // handler never fires for it. Seed the catalog here so the `xlBuild`
-      // projection carries a non-empty value from the first record onward
-      // and the run-root is a full-fidelity wire source, not a blank row.
-      catalog.ensure(runRoot.session, (payload) => {
-        appendPluginRecord(runRoot.session, XL_EVENTS.catalog, payload)
-      })
-      await ctx.sessions.flush(runRoot.session)
-      // Seed the same catalog into the initiating session, best-effort. The
-      // initiator's own `xlBuild` fold only ever sees the mirrored run
-      // records — never a catalog record — so the composer's `@` popup and
-      // the run board's agent list come up blank in the very conversation
-      // that started the run until its next model step re-seeds one. Going
-      // through `catalog.ensure` (rather than the record mirror) also keys
-      // the publisher's per-session fingerprint, so a later pre-step ensure
-      // for the same session cannot append a duplicate record.
-      try {
-        catalog.ensure(initiator.session, (payload) => {
-          appendPluginRecord(initiator.session, XL_EVENTS.catalog, payload)
-        })
-        await ctx.sessions.flush(initiator.session)
-      } catch (error) {
-        ctx.logger.warn(`xl-build run ${runId}: initiator catalog seed failed: ${describe(error)}`)
-      }
-      // Attach the run-root to the workspace owning its cwd so it sits
-      // beside the initiating session in the sidebar, the way an ordinary
-      // chat session is grouped. Attachment is best-effort: no registry,
-      // an unregistered directory, or a failed attach never fails the run.
-      try {
-        const registry = ctx.get('workspaceRegistry')
-        const workspace = registry === undefined ? undefined
-          : registry.list().find((candidate: { readonly path: string }) => candidate.path === runRootCwd)
-        await workspace?.attachSession(runRoot.session.id)
-      } catch (error) {
-        ctx.logger.warn(`xl-build run ${runId}: workspace attachment failed: ${describe(error)}`)
-      }
-      // Every run record is mirrored into the initiating session after the
-      // run-root journal: the chat timeline folds `plugin:xl-build/*` records
-      // into one keyed run card, so the conversation that started the run
-      // watches it settle without opening the panel, and the panel's
-      // runId-deduplicated wire gains a full-fidelity second copy. The mirror
-      // is best-effort by design: a closed or evicted initiator never fails
-      // the run's own journal, so both the append and the flush are contained.
-      const mirrorToInitiator = async <P extends XlEventType>(
-        recordName: P,
-        payload: PluginRecordMap[P],
-      ): Promise<void> => {
-        try {
-          appendPluginRecord(initiator.session, recordName, payload)
-          await ctx.sessions.flush(initiator.session)
-        } catch (error) {
-          ctx.logger.warn(`xl-build run ${runId}: initiator mirror failed: ${describe(error)}`)
-        }
-      }
-      // The engine parents every workflow child to the dormant run-root, so
-      // the `subagent/catalog` discovery facts the subagent manager appends
-      // land in the run-root's log and the initiating session's own catalog
-      // stays empty: its header badge and catalog menu never learn the run's
-      // agents. Wrap the shared runner for this run so every activation the
-      // engine starts under the run-root is also appended to the initiator
-      // as a v2 `external` catalog entry — the badge counts it, the menu
-      // lists it by label, and the entry deliberately claims no navigable
-      // parent-child relationship, because the engine (not this
-      // conversation) owns the child. Self-node activations run under the
-      // initiator itself and already carry a real catalog entry, so they are
-      // skipped. Best-effort, like every initiator write.
-      const mirroringRunner: AgentRunner<Agent> = {
-        start: async (input) => {
-          const execution = await runner.start(input)
-          if (input.parent === runRoot) {
-            try {
-              initiator.session.append('subagent/catalog', {
-                version: 2,
-                childId: SessionId(execution.childId),
-                childCreatedAt: Date.now(),
-                mode: 'external',
-                label: input.spec.name,
-              })
-              await ctx.sessions.flush(initiator.session)
-            } catch (error) {
-              ctx.logger.warn(`xl-build run ${runId}: initiator catalog entry failed: ${describe(error)}`)
-            }
-          }
-          return execution
-        },
-        disposeAll: () => runner.disposeAll(),
-      }
+      await ctx.sessions.flush(initiator.session)
+    } catch (error) {
+      ctx.logger.warn(`xl-build run ${runId}: initiator catalog seed failed: ${describe(error)}`)
+    }
+    // A configured route (runRootProvider / runRootModel) replaces the one
+    // children would otherwise inherit from the initiating session. The
+    // agent spec's own model still wins over the override, exactly as it
+    // did when a dedicated run-root carried the route.
+    const routeOverride = config.runRootProvider !== undefined || config.runRootModel !== undefined
+      ? { provider: route.provider, model: route.model }
+      : undefined
+    const engineRunner: AgentRunner<Agent> = routeOverride === undefined ? runner : {
+      start: (input) => runner.start({ ...input, route: routeOverride }),
+      disposeAll: () => runner.disposeAll(),
+    }
       // Run-scoped store options shared by the parent run and every nested run:
       // only the directory and the run identity differ per run.
       const storeBase = {
@@ -410,10 +342,10 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           ...(scratchInsideOrigin ? { scratchDir: childScratch } : {}),
         })
       }
-      // The durable-record sink is bound to one run's store: the journal is the
-      // only destination that differs per run; the run-root session write and
-      // the initiator mirror stay shared, so the board and the conversation
-      // card fold a nested run's records exactly like the parent's.
+      // The durable-record sink is bound to one run's store: the journal is
+      // the only destination that differs per run; the initiating session
+      // write stays shared, so the board and the conversation card fold a
+      // nested run's records exactly like the parent's.
       const recordFor = (store: RunArtifactStore): WorkflowRecordSink => async (recordName, payload) => {
         if (recordName === XL_EVENTS.nodeEnd) {
           const ended = payload as NodeEndPayload
@@ -423,23 +355,31 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           nodeEvents.push(`[node ${failed.nodeId}] ${failed.class}: ${failed.message}`)
         }
         await store.appendJournal(recordName, payload)
-        appendPluginRecord(runRoot.session, recordName, payload)
-        await ctx.sessions.flush(runRoot.session)
-        // The mirror follows the run-root write so the run's own durable
-        // record never depends on the initiating session's health.
-        await mirrorToInitiator(recordName, payload)
+        // The journal is written first, so the run's own durable record
+        // never depends on the initiating session's health: a disposed or
+        // evicted initiator only costs the live view, never the record.
+        try {
+          appendPluginRecord(runRoot.session, recordName, payload)
+          await ctx.sessions.flush(runRoot.session)
+        } catch (error) {
+          ctx.logger.warn(`xl-build run ${runId}: initiating session record failed: ${describe(error)}`)
+        }
       }
       const services: WorkflowRunServices<Agent> = {
-        runner: mirroringRunner,
+        runner: engineRunner,
+        // The initiating session is both the run root and the initiator:
+        // workflow agents are its continuable children, so the conversation's
+        // header catalog lists them and the chat UI opens them natively.
         parent: runRoot,
         initiatorParent: initiator,
         // Tagged onto the run-start record: the panel maps runId -> this
-        // session to offer deletion (archiving) without list heuristics.
+        // session, both to hide the run once the conversation is archived
+        // and to tell a conversation-rooted run from a legacy run-root.
         runRootSessionId: runRoot.session.id,
-        // Also tagged onto the run-start record: the engine mirrors the
-        // record stream to the initiator live, but a run settled by orphan
-        // recovery reaches only the journals it can read, and the initiator
-        // id recorded here is the only clue the journal carries.
+        // Also tagged onto the run-start record: orphan recovery settles a
+        // run in every journal it can read, and this id is the only clue the
+        // journal carries (it equals the run-root id for conversation-rooted
+        // runs).
         initiatorSessionId: initiator.session.id,
         resolveAgent: (id) => {
           const spec = registry.resolveAgent(id)
@@ -613,10 +553,10 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         services,
       })
       liveRuns.set(runId, { handle, runRootSessionId: runRoot.session.id })
-      // One contained continuation owns notice delivery, curation, and the
-      // run-root teardown. `Agent.followup` is synchronous and can throw on a
-      // disposed session, `handle.outcome` can reject, and `dispose` can fail:
-      // each is contained here so nothing becomes an unhandled rejection.
+      // One contained continuation owns notice delivery and curation.
+      // `Agent.followup` is synchronous and can throw on a disposed session
+      // and `handle.outcome` can reject: each is contained here so nothing
+      // becomes an unhandled rejection.
       const settle = async (): Promise<void> => {
         try {
           const summary = await handle.outcome
@@ -639,7 +579,6 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
             record: async (payload) => {
               appendPluginRecord(runRoot.session, XL_EVENTS.memoryUpdated, payload)
               await ctx.sessions.flush(runRoot.session)
-              await mirrorToInitiator(XL_EVENTS.memoryUpdated, payload)
             },
             resolveCurator: () => registry.resolveAgent(config.memoryCurator),
           })
@@ -647,11 +586,6 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           ctx.logger.error(`xl-build run post-run continuation failed: ${describe(error)}`)
         } finally {
           liveRuns.delete(runId)
-          try {
-            await runRootHandle.dispose()
-          } catch (error) {
-            ctx.logger.error(`xl-build run ${runId}: run-root disposal failed: ${describe(error)}`)
-          }
         }
       }
       void settle()
@@ -742,7 +676,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       const aborted: string[] = []
       for (const [runId, entry] of liveRuns) {
         if (entry.runRootSessionId === sessionId) {
-          entry.handle.abort(new Error('run stopped because its run-root session was stopped'))
+          entry.handle.abort(new Error('run stopped because its run-root session (the initiating conversation) was stopped'))
           aborted.push(runId)
         }
       }
@@ -831,13 +765,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   // A previous host process may have died mid-run: those journals carry a
   // run-start but no run-end, and no engine exists to write one, so the
-  // panel and the run-root sessions would show them as running forever.
+  // panel and the owning conversations would show them as running forever.
   // Settle them durably as cancelled now; live runs of this process are
   // re-checked at settle time and never touched.
   void runtime.recoverOrphanedRuns().catch((error) => {
     ctx.logger.warn(`xl-build orphan recovery failed: ${error instanceof Error ? error.message : String(error)}`)
   })
-  // Deleting (archiving) a run's run-root session stops the run itself: the
+  // Stopping or archiving a conversation stops the runs rooted in it: the
   // workspace dispatches 'workspace/session-stop' after writing the archive
   // set, and every live run rooted in that session aborts here so it cannot
   // outlive its own journal owner. The event is not part of this plugin's

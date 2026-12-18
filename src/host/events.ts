@@ -216,9 +216,9 @@ export const RunStartRecordSchema = z.object({
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
   /**
-   * Session id of the run-root session that owns this run's journal; recorded
-   * so clients can map a run back to the session deletion (archiving) must
-   * target. Absent on records written before the field existed.
+   * Session id of the run root that owns this run's journal (the initiating
+   * session itself); recorded so clients can map a run back to its conversation.
+   * Absent on records written before the field existed.
    */
   sessionId: z.string().optional(),
   /**
@@ -363,7 +363,7 @@ export const RunRetriedRecordSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
   workflowHash: z.string(),
-  /** The new run-root session driving the retry. */
+  /** The run-root session driving the retry; for current runs the retrying conversation itself. */
   sessionId: z.string().optional(),
   /** The session that accepted the retry command. */
   initiatorSessionId: z.string().optional(),

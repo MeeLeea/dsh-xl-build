@@ -117,6 +117,30 @@ describe('ArtifactsPage session mode', () => {
     expect(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-1-aa' }) })).toBeTruthy()
     expect(screen.queryByRole('button', { name: zh.deleteRun })).toBeNull()
   })
+
+  it('hides the delete control for a run rooted in its own conversation', () => {
+    // Conversation-rooted runs name the initiating session as both their
+    // run root and their initiator; a legacy run keeps a separate run-root.
+    const rooted = { ...runFixture('run-1-aaaaaaaa', 'a.md'), sessionId: 'session-conversation', initiatorSessionId: 'session-conversation' }
+    const legacy = { ...runFixture('run-2-aaaaaaaa', 'b.md'), sessionId: 'session-run-root', initiatorSessionId: 'session-conversation' }
+    const view: XlBuildView = {
+      catalog: { agents: [], workflows: [] },
+      runs: [rooted, legacy],
+    }
+    render(<ArtifactsPage
+      view={view}
+      run={rooted}
+      onSelectRun={vi.fn()}
+      runOwners={new Map([['run-1-aaaaaaaa', 'session-conversation'], ['run-2-aaaaaaaa', 'session-run-root']])}
+      onDeleteRun={vi.fn()}
+      t={t}
+      onOpen={vi.fn()}
+    />)
+    // Archiving the owner of a conversation-rooted run would archive the
+    // conversation the user started it from, so its row offers no delete.
+    expect(screen.queryByRole('button', { name: t('deleteRunAria', { id: 'run-1-aa' }) })).toBeNull()
+    expect(screen.getByRole('button', { name: t('deleteRunAria', { id: 'run-2-aa' }) })).toBeTruthy()
+  })
 })
 
 describe('WorkflowPanel delete wiring', () => {

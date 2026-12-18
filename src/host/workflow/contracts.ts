@@ -211,17 +211,17 @@ export interface WorkflowRunServices<P> {
   /** Resolve an agent id to its definition; throws a readable error when unknown. */
   readonly resolveAgent: (id: string) => AgentSpec
   /**
-   * Session id of the run-root session that owns this run's journal. Recorded
-   * on the run-start payload so clients can attribute the run to the session
-   * deletion must target; absent when the host has no run-root session.
+   * Session id of the run root that owns this run's journal — the initiating
+   * session itself. Recorded on the run-start payload so clients can attribute
+   * the run to its conversation; absent when the host has no session.
    */
   readonly runRootSessionId?: string
   /**
-   * Session id of the conversation that started the run. Recorded on the
-   * run-start payload next to the run-root id so orphan recovery — which
-   * reads only the journal after the engine died — can settle the
-   * initiator's mirrored copy of the record stream as well, not just the
-   * run-root's; absent when the host has no initiating session.
+   * Session id of the conversation that started the run; equals the run root
+   * for current runs (runs recorded before the change name a separate dormant
+   * run-root here). Recorded on the run-start payload so orphan recovery —
+   * which reads only the journal after the engine died — knows which stored
+   * logs to settle; absent when the host has no initiating session.
    */
   readonly initiatorSessionId?: string
   /** Durable-record writer bound to the run's session. */
@@ -356,8 +356,8 @@ export interface WorkflowRunOptions<P> {
 }
 
 /**
- * The host-side runtime behind the '/workflow run' command: it starts one run in a dormant
- * run-root session and delivers the completion notice to the initiating session.
+ * The host-side runtime behind the '/workflow run' command: it starts one run rooted in
+ * the initiating session and delivers the completion notice there.
  * The command layer only parses; this interface owns execution.
  */
 export interface WorkflowRunRuntime {
@@ -395,8 +395,8 @@ export interface WorkflowRunRuntime {
   retryRun(input: { readonly runId: string }, initiator: Agent): Promise<WorkflowRetryResult>
   stopRun(input: { readonly runId: string }): Promise<WorkflowStopResult>
   /**
-   * Abort every live run whose run-root session owns `sessionId`.
-   * @param sessionId - the run-root session being stopped or archived.
+   * Abort every live run whose run root owns `sessionId`.
+   * @param sessionId - the run-root session (the initiating conversation) being stopped or archived.
    * @returns the run ids this call aborted.
    */
   stopSessionRuns(sessionId: string): readonly string[]

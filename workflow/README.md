@@ -9,7 +9,7 @@
 1. 建目录：`<dsh 启动目录>/workflows/`。扫描器不会替你创建它，目录不存在时 `/workflow list` 只回答 `No workflows are saved.`
 2. 写一个文档文件，扩展名 `.json` / `.yml` / `.yaml`，放在该目录第一层。填齐必填项：`schemaVersion`、`id`、`name`、`entry`、`nodes`、`edges`。
 3. 校验：`/workflow validate workflows/<file>`。通过时回答 `Valid: <id> (n nodes, m edges)`；失败时逐条列出 `V<n>: <原因>`。
-4. 试跑：`/workflow run <id> "<target>"`。位置参数填进文档里第一个未提供的必填输入（全填齐时取第一个未填的声明输入）；其余必填输入仍需 `--input k=v`，缺了会先报错并列出该补的 `--input`，不会启动 Run。命令立刻回答 `started run <runId> for <id>`，Run 在独立根会话里执行，结束时向发起会话发 follow-up。
+4. 试跑：`/workflow run <id> "<target>"`。位置参数填进文档里第一个未提供的必填输入（全填齐时取第一个未填的声明输入）；其余必填输入仍需 `--input k=v`，缺了会先报错并列出该补的 `--input`，不会启动 Run。命令立刻回答 `started run <runId> for <id>`，Run 以发起会话为 run-root 执行（agent 节点是它的子会话），结束时向发起会话发 follow-up。
 5. 复核：`/workflow list` 看清单、`/workflow export <id> --mermaid` 核对拓扑，侧栏看板看节点状态与产物。
 
 ## 目录与文件约定
@@ -55,7 +55,7 @@
 - **`agent`**（string，必填）—— `agents/` 里的 agent 定义 `id`。
 - **`task`**（模板，必填）—— 交给子智能体的任务文本。
 - **`context`**（默认 `'none'`）—— 上游内容如何进入任务：`none`（默认，**只发 task，不带任何入边载荷**）、`{ "lastMessages": n }`（带上最近 n 条入边载荷）、`{ "from": "run-input" }`（任务末尾追加 `Run inputs: <JSON>`）、`{ "from": "memory" }`（任务前加 `[workflow memory]` 段）。
-- **`self`**（boolean，默认 `false`）—— 为 `true` 时子激活挂在发起会话而不是 Run 根会话，用户可继续对话；此时 `context` 不能是 `none`（V16）。运行时也可用 `--self <nodeId>` 指定某节点按此处理。
+- **`self`**（boolean，默认 `false`）—— 为 `true` 时该节点表示「由当前调用者参与」；所有 agent 节点的子激活都挂在发起会话（run-root）下，用户可继续对话，区别是此时 `context` 不能是 `none`（V16）。运行时也可用 `--self <nodeId>` 指定某节点按此处理。
 - **`outputSchema`**（object，可选）—— 仅用于让下游 `json` 边通过 V12；运行期是否返回结构化结果取决于 **agent 定义文件**里的 `outputSchema`。
 - **`artifacts`**（默认 `[]`）—— 节点预期留下的产出文件。每条是 glob 字符串，或 `{ glob, title?, summary?, role? }` 对象（对象形式是 `strictObject`，未知键在加载期即失败；`title` / `summary` 是带进交接索引的展示信息）。`glob` 相对 Run 工作目录（发起会话的 cwd）解析且是模板；pattern 支持 `*`（单段内通配，不跨 `/`）与 `**`（跨任意目录层级；末段 `**` 匹配该目录下全部文件）；`.` 开头的隐藏文件默认跳过，除非 pattern 段本身以 `.` 开头。`role` 取 `handoff`（默认，可交接）| `inplace`（就地修改，不进默认索引）| `draft`（只描述、完全不记录，不参与匹配）。同一文件被多条声明命中时归**声明顺序最靠前**的那条，后续声明不再重复认领；每条声明独立解析（去重、单节点上限 100 个），空命中不是错误。节点完成后引擎扫描命中文件：只统计节点启动后新增或改写的文件（启动前对命中文件做快照，完成后按路径与大小/修改时间比对）——Run 工作目录与往次 Run 共享，遗留文件即使命中 pattern 也不会混入本次产物；侧栏节点详情出现可点开的文件链接（完成通知不枚举产物清单，以 run 卡片为准）。目录缺失、文件没写出来或扫描出错都只是少报，不会让节点失败。`artifactHandoff` 非 `off` 时另按 `role` 分类、计算 SHA-256，并写交接 manifest 与索引（见「产物交接与运行目录」）。
 - **`inputs`**（节点 id 数组，默认 `[]`）—— 本节点注入任务文本的上游节点：按 id 把对应节点的交接索引（`{{artifacts.<nodeId>}}` 的紧凑索引串，前缀 `[handoff artifacts from <id>]`）追加到任务末尾。累加字段，不替代边或 `context`；每个 id 只注入一次，无交接或未结算的 id 注入为空。
@@ -265,7 +265,7 @@ JSON 与 YAML 等价，同一文档两种写法都会被接受。
 
 ## 运行时行为与产物
 
-- `run` 在独立的 Run 根会话里执行（路由默认继承发起会话的 provider/model，`runRootProvider` / `runRootModel` 可覆盖），完成或失败后向发起会话发一条精简 follow-up：runId 与结果、首个 run 产物路径（仅 completed 且存在时）与每节点失败原因，末尾附「向用户转述即可、勿调查」的行为指令；产物完整清单以侧栏 run 卡片与 `/workflow list` 为准。
+- `run` 以发起会话为 run-root 执行，agent 节点是它的子会话（路由默认跟随发起会话当前的 provider/model，`runRootProvider` / `runRootModel` 可固定），完成或失败后向发起会话发一条精简 follow-up：runId 与结果、首个 run 产物路径（仅 completed 且存在时）与每节点失败原因，末尾附「向用户转述即可、勿调查」的行为指令；产物完整清单以侧栏 run 卡片与 `/workflow list` 为准。
 - 每次 Run 一个目录：`<runsDir>/<runId>/` 下 `workflow.json`（启动时快照）、`journal.jsonl`（全部事件，journal 是唯一真源）、`artifacts/<nodeId>/`（`output` 节点产物文件）、`outputs/<nodeId>.json`（节点输出，供断点重试复用）。`artifactHandoff` 非 `off` 时另写派生的 manifest 视图：`manifest.json`（Run 根索引，按 `path` 合并全部节点的交接条目，后结算者胜并记录 `supersededBy`）、`nodes/<nodeId>/manifest.json`（节点最新 manifest）、`nodes/<nodeId>/attempts/<round>-<attempt>/manifest.json`（按 `artifactAttemptHistory` 保留最新 N 份）、`copy` 模式下 `nodes/<nodeId>/files/…`（复制进 Run 的交接文件）、`scratch/`（草稿区）、`subworkflows/<nodeId>/<childRunId>/`（子 Run 的独立目录）。`persistRuns: false` 时只留内存态 journal 与内存态 manifest 视图（不落盘）。
 - 侧栏看板展示活跃 Run 与最近 `recentRuns`（默认 5）个已结束 Run：节点状态、耗时、输出预览（`wirePreviewBytes`，默认 2048）、错误详情、入边载荷；工具栏可复制/下载 mermaid。
 - Run 级预算：`runTimeoutMs`（默认 3600000 ms）与 `maxSteps`（默认 200，跨帧累计）。

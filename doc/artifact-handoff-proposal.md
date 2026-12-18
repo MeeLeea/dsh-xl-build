@@ -24,7 +24,7 @@
 |---|---|
 | Run 目录 | `<runsDir>/<runId>/`，含 `workflow.json`、`journal.jsonl`、`artifacts/<nodeId>/`、`outputs/<nodeId>.json` |
 | 目录解析 | `runsDir` 在 `apply()` 时按 `process.cwd()` 解析一次，全进程共用；`retry` 复用同一 `runId` 并向同一 journal 追加 `run-retried` 段 |
-| 会话 | 每次 launch / retry 新建 run-root session（`cwd` = 发起会话 cwd）；每个 agent 节点每次 attempt 新建 child session；sessionId 只进记录 |
+| 会话 | 发起会话即 run-root（`cwd` = 发起会话 cwd），launch / retry 不再新建 session；每个 agent 节点每次 attempt 新建 child session；sessionId 只进记录 |
 | 工作目录 | 全部节点用 `runRootCwd` = 发起会话 cwd（origin），不做切换 |
 | 子工作流 | 与父 Run 共用产物存储与 journal：`init` 覆盖父 `workflow.json`，`outputs/` 冲突，子 `run-start` 让恢复把段 `runId` 改写成子 id |
 | 产物扫描 | 执行前基线 + 完成后只取新增 / 改写，最多 100 个，缺失不失败 |

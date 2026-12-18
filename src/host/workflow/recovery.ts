@@ -4,7 +4,8 @@
  * A run whose engine died without writing a run-end record — the host
  * restarted mid-run, a provider request never returned, the run-root session
  * was archived — leaves the journal, the run-root session's projection fold,
- * AND the initiating conversation's mirrored copy stuck on "running" forever:
+ * AND (for runs recorded with a separate run-root) the initiating
+ * conversation's mirrored copy stuck on "running" forever:
  * the xlBuild projection only settles a run when a run-end record lands, and
  * no engine exists anymore to write one. This module scans the runs directory
  * for those orphans and settles them durably as cancelled: one synthesized

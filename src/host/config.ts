@@ -70,13 +70,13 @@ export interface Config {
   /** Agent spec id used to curate memory at the end of a run. */
   memoryCurator: string
   /**
-   * LLM adapter id for the dormant run-root session a `/workflow run` executes
-   * in. Workflow children inherit their provider/model from this agent, so the
-   * value must be a real adapter id — never a subagent backend name such as
-   * `spawn`. Default: inherit the initiating session's route.
+   * LLM adapter id that pins the route of the workflow agents a `/workflow run`
+   * starts. The value must be a real adapter id — never a subagent backend name
+   * such as `spawn`. Default: the agents follow the initiating session's current
+   * route (the initiating session is the run root).
    */
   runRootProvider?: string
-  /** Model id for the run-root session. Default: inherit the initiating session's model. */
+  /** Model id that pins the workflow agents' model. Default: the initiating session's current model. */
   runRootModel?: string
   /**
    * Namespace prepended to each agent spec id to form the registered dsh agent

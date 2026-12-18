@@ -48,6 +48,17 @@ export interface AgentRunInput<P> {
   readonly parent: P
   readonly signal: AbortSignal
   readonly delivery: 'parent' | 'caller'
+  /**
+   * Per-activation LLM route replacing the one inherited from the parent;
+   * the agent spec's own model still wins over it.
+   */
+  readonly route?: AgentRouteOverride
+}
+
+/** A fully specified LLM route applied to one activation. */
+export interface AgentRouteOverride {
+  readonly provider: string
+  readonly model: string
 }
 
 /** One started activation: its child id and the promise of its terminal result. */
@@ -116,6 +127,7 @@ export function buildAgentOptions(spec: AgentSpec): AgentOptions | undefined {
  * @param task - the task text.
  * @param parent - the spawning agent.
  * @param cwd - the resolved working directory, when any.
+ * @param route - LLM route replacing the parent-inherited one, when any.
  * @returns the request handed to the subagent provider.
  */
 export function buildActivationRequest<P>(
@@ -123,8 +135,12 @@ export function buildActivationRequest<P>(
   task: string,
   parent: P,
   cwd: string | undefined,
+  route?: AgentRouteOverride,
 ): SubagentActivationRequest<P> {
-  const options = buildAgentOptions(spec)
+  const specOptions = buildAgentOptions(spec)
+  // A route override supplies the inherited defaults; the spec's own model
+  // fields still win over it.
+  const options: AgentOptions | undefined = route === undefined ? specOptions : { ...route, ...specOptions }
   let outputSchema: ObjectJsonSchema | undefined
   if (spec.outputSchema !== undefined) {
     // The provider re-validates at start; fail early with the same readable violations.
@@ -151,7 +167,7 @@ export function createAgentRunner<P>(port: SubagentStartPort<P>, gate: Activatio
   const live = new Set<GatedActivation<SubagentResult>>()
   return {
     async start(input) {
-      const request = buildActivationRequest(input.spec, input.task, input.parent, input.cwd)
+      const request = buildActivationRequest(input.spec, input.task, input.parent, input.cwd, input.route)
       const activation = await gate.start(input.signal, async (release) => {
         const started = await port.startActivation({
           provider: input.spec.provider,

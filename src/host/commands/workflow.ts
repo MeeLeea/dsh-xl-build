@@ -234,7 +234,7 @@ function withPositionalInput(
 /**
  * Required run inputs the supplied values do not cover, in declaration order.
  * Checked before a run is started so a missing input is a command answer, not
- * a failed run that still leaves a run-root session and journal behind.
+ * a failed run that still leaves a journal behind.
  * @param document - the validated workflow document.
  * @param supplied - the resolved input values (positional folding included).
  * @returns the required parameter names with no value; empty when complete.

@@ -109,7 +109,7 @@ const RunViewSchema = z.object({
   workflowId: z.string(),
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
-  /** Run-root session id recorded at run start; absent on pre-upgrade records. */
+  /** Run-root session id recorded at run start — the initiating session itself for current runs; absent on pre-upgrade records. */
   sessionId: z.string().optional(),
   /** Initiating session id recorded at run start; absent on pre-upgrade records. */
   initiatorSessionId: z.string().optional(),

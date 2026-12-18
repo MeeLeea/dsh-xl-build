@@ -70,7 +70,7 @@ export interface XlBuildInjected {
   readonly sessions: ISessions
   /** Workspaces face, when the host provides one; it scopes the column's session picker. */
   readonly workspaces: XlBuildColumnWorkspacesFace | undefined
-  /** Archives (deletes) one run-root session, stopping the run's live work. */
+  /** Archives (deletes) one legacy run's separate run-root session, stopping its live work. */
   readonly archiveRunSession: (sessionId: SessionId) => Promise<void>
 }
 
@@ -180,16 +180,17 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     setSelectedNodeId(undefined)
   }
 
-  // Deletion resolves the run's run-root session through the wire's owner
-  // map and hands it to the injected archive command; refusal bubbles to
-  // the delete control's inline alert.
+  // Deletion resolves a legacy run's separate run-root session through the
+  // wire's owner map and hands it to the injected archive command; refusal
+  // bubbles to the delete control's inline alert. Runs rooted in their own
+  // conversation never ask for it: their rows render no delete control.
   const deleteRun = async (runId: string): Promise<void> => {
     const owner = wire.runOwners?.get(runId)
     if (owner === undefined) throw new Error(t('deleteRunNoOwner'))
     await props.archiveRunSession(owner)
   }
 
-  // The title-row chat action embeds the selected run's run-root session
+  // The title-row chat action embeds the selected run's run-root
   // conversation in the panel's right column. It rides the runs page only, and
   // a run without an owner session hides it; re-opening the bound run is a
   // no-op.

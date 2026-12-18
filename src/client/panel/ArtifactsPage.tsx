@@ -26,6 +26,17 @@ function artifactCountOf(run: XlBuildRunView): number {
   return seen.size
 }
 
+/**
+ * The session a run's delete control may archive. Runs that kept a separate
+ * run-root session delete through it; a run rooted in its own conversation
+ * has nothing of its own to delete, because archiving that session would
+ * archive the conversation the user started the run from.
+ */
+function deletableOwnerOf(run: XlBuildRunView, owners: ReadonlyMap<string, SessionId> | undefined): SessionId | undefined {
+  if (run.sessionId !== undefined && run.sessionId === run.initiatorSessionId) return undefined
+  return owners?.get(run.runId)
+}
+
 /** Props the panel shell passes to the artifacts page. */
 export type ArtifactsPageProps =
   PropsLocale<'xl-build'> & {
@@ -37,7 +48,7 @@ export type ArtifactsPageProps =
     readonly onSelectRun: (runId: string) => void
     /** Run id to run-root session id, when the wire resolved owners. */
     readonly runOwners: ReadonlyMap<string, SessionId> | undefined
-    /** Archives one run's owner session; rejects on host refusal. */
+    /** Archives one run's separate run-root session; rejects on host refusal. */
     readonly onDeleteRun: (runId: string) => Promise<void>
     /** Opens a `dsh-resource://file` artifact address in the right Sidebar. */
     readonly onOpen: (address: string) => void
@@ -85,7 +96,7 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
               <div className={css.sessionAction}>
                 <RunDeleteControl
                   runId={candidate.runId}
-                  ownerSessionId={props.runOwners?.get(candidate.runId)}
+                  ownerSessionId={deletableOwnerOf(candidate, props.runOwners)}
                   onArchive={props.onDeleteRun}
                   t={t}
                 />
