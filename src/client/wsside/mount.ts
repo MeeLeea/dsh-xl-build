@@ -11,6 +11,7 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { WorkspaceSelectedHandler } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ResourceProvider } from '@deepseek-ai/dsh-client-resources/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
@@ -36,6 +37,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'ws-side.conversation': {
       kind: 'single'
       scope: 'session'
+      owner: { onWorkspaceSelected: WorkspaceSelectedHandler }
     }
   }
   interface LocaleNamespaceMap {
@@ -136,6 +138,7 @@ export function registerWsSide(ctx: ClientContext): void {
     name: 'sidebar.right.pane.tab',
     key: WS_SIDE_TAB_ID,
     children: { 'ws-side.conversation': { kind: 'single', scope: 'session' } },
+    inject: () => ({ sessions: ctx.sessions }),
   }, ChatTab)), 'ws-side: chat tab body')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',

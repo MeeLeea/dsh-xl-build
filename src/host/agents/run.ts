@@ -9,7 +9,7 @@
  */
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
+import type { SubagentActivationSpec as HostSubagentActivationSpec, SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ActivationGate, GatedActivation } from './gate.ts'
@@ -19,26 +19,22 @@ import type { AgentSpec } from './spec.ts'
 export const READ_ONLY_PREFIX = 'Read-only mode: report findings and do not modify files, '
   + 'and do not run commands that change state.'
 
-/** One activation request, structurally the host delegation request minus label/signal. */
-export interface SubagentActivationRequest<P> {
-  readonly prompt: SubagentStartRequest['prompt']
-  readonly parent: P
-  readonly cwd?: string
-  readonly agentPreset?: string
-  readonly agentOptions?: AgentOptions
-  readonly outputSchema?: ObjectJsonSchema
+/**
+ * The delegation fields of one activation: the host start request without its
+ * label and signal carriers, with the parent kept generic so the same runner
+ * serves the tool path and the engine path and tests can stub it.
+ */
+export type SubagentActivationRequest<P> = Omit<SubagentStartRequest, 'label' | 'signal' | 'parent'> & {
+  parent: P
 }
 
-/** One managed activation to start on a subagent provider. */
-export interface SubagentActivationSpec<P> {
-  readonly provider: string
-  readonly label: string
-  readonly request: SubagentActivationRequest<P>
-  readonly signal: AbortSignal
-  readonly delivery: 'parent' | 'caller'
-}
+/**
+ * The host activation spec with the parent widened to the runner's type
+ * parameter: the composition binds `Agent`, and tests stub other parents.
+ */
+export type SubagentActivationSpec<P> = Omit<HostSubagentActivationSpec, 'parent'> & { parent: P }
 
-/** The subagent start face the runner consumes. */
+/** The subagent start face the runner consumes: the host runtime's flattened activation spec. */
 export interface SubagentStartPort<P> {
   startActivation(spec: SubagentActivationSpec<P>): Promise<GatedActivation<SubagentResult>>
 }
@@ -160,7 +156,7 @@ export function createAgentRunner<P>(port: SubagentStartPort<P>, gate: Activatio
         const started = await port.startActivation({
           provider: input.spec.provider,
           label: input.spec.name,
-          request,
+          ...request,
           signal: input.signal,
           delivery: input.delivery,
         })

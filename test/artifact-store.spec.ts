@@ -80,7 +80,7 @@ describe('createRunArtifactStore.scanArtifacts', () => {
     const refs = await storeOver(cwd).scanArtifacts('n1', ['doc/*.md'])
     expect(refs.map((ref) => ref.id)).toEqual(['doc/a.md', 'doc/b.md'])
     expect(refs[1]).toMatchObject({ nodeId: 'n1', kind: 'file', title: 'b.md', bytes: 2 })
-    expect(refs[1]?.path).toBe('dsh-resource://file/session/sess-1/doc/b.md')
+    expect(refs[1]?.path).toBe(`dsh-resource://file/session/sess-1/${cwd.replace(/\\/g, '/')}/doc/b.md`)
   })
 
   it('keeps only files created or rewritten after the baseline snapshot', async () => {

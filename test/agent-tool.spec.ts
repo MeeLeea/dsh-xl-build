@@ -145,9 +145,10 @@ describe('agent runner', () => {
       label: 'Reviewer',
       delivery: 'parent',
     })
-    expect(specs[0]?.request.parent).toBe('parent-session')
-    expect(specs[0]?.request.prompt[0]).toMatchObject({ type: 'text' })
-    expect(Object.keys(specs[0]?.request ?? {}).sort()).toEqual(['parent', 'prompt'])
+    expect(specs[0]?.parent).toBe('parent-session')
+    expect(specs[0]?.prompt[0]).toMatchObject({ type: 'text' })
+    // The flat spec carries exactly the request fields plus the four carriers.
+    expect(Object.keys(specs[0] ?? {}).sort()).toEqual(['delivery', 'label', 'parent', 'prompt', 'provider', 'signal'])
   })
 
   it('disposes the activation when its own timeout elapses', async () => {

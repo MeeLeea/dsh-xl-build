@@ -123,7 +123,9 @@ describe('ChatTab', () => {
 
     expect(SessionProvider).toHaveBeenCalledTimes(1)
     expect(SessionProvider.mock.calls[0]![0]).toMatchObject({ session: reference })
-    expect(renderSlot).toHaveBeenCalledWith('ws-side.conversation', {})
+    expect(renderSlot).toHaveBeenCalledWith('ws-side.conversation', {
+      onWorkspaceSelected: expect.any(Function),
+    })
     expect(screen.getByTestId('conversation')).toBeTruthy()
   })
 

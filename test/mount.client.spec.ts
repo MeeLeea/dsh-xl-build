@@ -4,12 +4,21 @@ import { expect, it, vi } from 'vitest'
 import { submitAskText } from '../src/client/ask-submit.ts'
 import { apply as mountClient, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
-import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import { XlBuildIcon } from '../src/client/XlBuildIcon.tsx'
 import { XlBuildConversationSlotPanel } from '../src/client/panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from '../src/client/panel/WorkflowPanel.tsx'
 import { XlBuildRunCard } from '../src/client/run-card/XlBuildRunCard.tsx'
 import { xlBuildRunDefinition } from '../src/client/run-card/definition.ts'
+
+/**
+ * Resolve a possibly-thunked list label at read time — the same semantics the
+ * ui-slots runtime applies to `options.label` (`resolveSlotLabel`); inlined
+ * here because that value lives in the module-table `/client` runtime, which
+ * a plain vitest import cannot load.
+ */
+function resolveSlotLabel(label: string | (() => string) | undefined): string | undefined {
+  return typeof label === 'function' ? label() : label
+}
 
 // The npm primitives bundle pulls undeclared third-party deps that fail in
 // node; the icon never renders here, so a stub suffices.

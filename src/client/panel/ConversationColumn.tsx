@@ -21,6 +21,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { WorkspaceSelectedHandler, WorkspaceSessionAdopter } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {
   PropsLocale,
   PropsRenderFactories,
@@ -42,7 +43,11 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
-    'xl-build.conversation': { kind: 'single'; scope: 'session' }
+    'xl-build.conversation': {
+      kind: 'single'
+      scope: 'session'
+      owner: { onWorkspaceSelected: WorkspaceSelectedHandler }
+    }
   }
 }
 
@@ -64,7 +69,7 @@ export type XlBuildConversationSlotPanelProps =
  * @returns the embedded Conversation occurrence for the bound session.
  */
 export function XlBuildConversationSlotPanel(props: XlBuildConversationSlotPanelProps): ReactNode {
-  const { sessionId } = props
+  const { sessionId, onWorkspaceSelected } = props
   const session = props.useSession((value) => value)
   const conversation = props.useConversation((value) => value)
   // Settling/hero/active mirrors the center conversation shell: a retained
@@ -76,7 +81,7 @@ export function XlBuildConversationSlotPanel(props: XlBuildConversationSlotPanel
   const settling = shellPhase === 'blank' && session.openState === 'loading' && summaryBlank !== true
   const hero = shellPhase === 'blank' && (session.openState === 'open' || summaryBlank === true)
   const phase = settling ? 'settling' : hero ? 'hero' : 'active'
-  return props.renderFactorySlot('conversation.content', { variant: 'embedded', phase, hero }, {
+  return props.renderFactorySlot('conversation.content', { variant: 'embedded', phase, hero, onWorkspaceSelected }, {
     slots: { views: FixedChatConversationView },
   })
 }
@@ -286,6 +291,22 @@ export function ConversationColumn(props: ConversationColumnProps): ReactNode {
     props.onBindSession(id)
   }
 
+  // The Hero's Workspace picker: create the workspace's blank session, show
+  // it in place of the bound one (the same rebind the picker applies), and
+  // move the draft while both sessions are retained. A failed pick rejects;
+  // the Conversation reports it and the Hero restores the bound session.
+  const onWorkspaceSelected = async (workspaceId: WorkspaceId, adopt: WorkspaceSessionAdopter): Promise<void> => {
+    const created = await sessions.create({ workspaceId })
+    await sessions.refresh().catch(() => undefined)
+    const reference = retainConversation(created)
+    try {
+      pickSession(created)
+      adopt(created)
+    } finally {
+      reference.release()
+    }
+  }
+
   // Roving focus inside the open listbox: arrows cycle through options.
   const onMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
@@ -396,7 +417,7 @@ export function ConversationColumn(props: ConversationColumnProps): ReactNode {
             ? null
             : (
               <SessionProvider session={reference}>
-                {renderSlot('xl-build.conversation', {})}
+                {renderSlot('xl-build.conversation', { onWorkspaceSelected })}
               </SessionProvider>
             )}
       </div>

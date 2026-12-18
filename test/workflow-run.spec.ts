@@ -418,11 +418,14 @@ describe('startWorkflowRun', () => {
       title: 'design.md',
       bytes: 8,
     })
-    expect(scanned[0]?.path).toBe('dsh-resource://file/session/run-root-session/doc/design.md')
+    // The address keeps the absolute path, so it names the same file after
+    // the session's directory moves.
+    const designAddress = `dsh-resource://file/session/run-root-session/${workDir.replace(/\\/g, '/')}/doc/design.md`
+    expect(scanned[0]?.path).toBe(designAddress)
     const workerEnd = records.filter((record) => record.name === XL_EVENTS.nodeEnd)
       .map((record) => record.payload as { nodeId: string, artifacts: { nodeId: string, path: string }[] })
       .find((payload) => payload.nodeId === 'worker')
-    expect(workerEnd?.artifacts.map((artifact) => artifact.path)).toContain('dsh-resource://file/session/run-root-session/doc/design.md')
+    expect(workerEnd?.artifacts.map((artifact) => artifact.path)).toContain(designAddress)
 
     const notice = runNoticeText(summary, runsDir)
     // Declared node files are the run card's job; the notice never enumerates them.

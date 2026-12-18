@@ -12,8 +12,10 @@ import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
-import { appendPluginRecord, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { ShellExecRequest } from '@deepseek-ai/dsh-shell'
 import { createActivationGate } from './agents/gate.ts'
@@ -48,22 +50,6 @@ import { classifyToolFailure } from './workflow/tool-failure.ts'
 import { toolNodeIssues } from './workflow/tool-readiness.ts'
 import type { ToolReadinessIssue } from './workflow/tool-readiness.ts'
 
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    /** Narrow read of the host session-stats unit's state; the figures the live node preview shows. */
-    sessionStats: { readonly steps: number, readonly llmMs: number }
-    /** Narrow read of the host turn-outline unit's state; the drafting tail the preview shows. */
-    turnOutline: { readonly draft: string }
-    /** Narrow read of the host token-usage unit's state (token-meter); the per-node token figures the timeline shows. */
-    tokenUsage: {
-      readonly uncachedInputTokens: number
-      readonly cacheReadTokens: number
-      readonly cacheWriteTokens: number
-      readonly outputTokens: number
-    }
-  }
-}
-
 export { Config }
 
 /** Host plugin name registered with the Cordis loader. */
@@ -90,6 +76,24 @@ interface PendingAskEntry {
   readonly initiatorSessionId: string
   /** Hands the answers to the waiting engine; the losing relay is aborted. */
   readonly resolve: (answers: readonly AgentAskAnswer[]) => void
+}
+
+/** Structural read of the host `sessionStats` unit's state; absent or malformed figures skip the preview. */
+function sessionStatsProgress(view: ReadonlySessionData): { steps: number, llmMs: number } | undefined {
+  const value = view.getState('sessionStats')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { steps, llmMs } = value as { steps?: unknown, llmMs?: unknown }
+  if (typeof steps !== 'number' || typeof llmMs !== 'number') return undefined
+  return { steps, llmMs }
+}
+
+/** Structural read of the host `turnOutline` unit's drafting tail; absent or malformed reads skip the preview. */
+function turnOutlineDraft(view: ReadonlySessionData): { draft: string } | undefined {
+  const value = view.getState('turnOutline')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { draft } = value as { draft?: unknown }
+  if (typeof draft !== 'string') return undefined
+  return { draft }
 }
 
 /** Inputs the workflow run runtime needs from the host wiring. */
@@ -468,22 +472,29 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
               `tool "${node.tool}" is not allowed (allowedTools: ${allowed})`,
             )
           }
-          const result = await ctx.tools.execute({
-            callId: ToolCallId(`xl-tool-${runId}-${node.id}-${randomUUID()}`),
-            name: node.tool,
-            arguments: args,
+          const batch = await ctx.tools.execute({
+            calls: [{
+              type: 'tool-call',
+              id: ToolCallId(`xl-tool-${runId}-${node.id}-${randomUUID()}`),
+              name: node.tool,
+              arguments: JSON.stringify(args),
+            }],
             agent: initiator,
             signal,
           })
-          if (result.isError) {
+          const call = batch.results[0]
+          if (call === undefined) {
+            throw new NodeExecutionError('deterministic', `tool "${node.tool}" returned no result`)
+          }
+          if (call.result.isError) {
             const failure = classifyToolFailure({
-              message: result.error.message,
-              code: result.error.info?.code,
+              message: call.result.error.message,
+              code: call.result.error.info?.code,
               retryableToolErrors: config.retryableToolErrors,
             })
             throw new NodeExecutionError(failure.errorClass, failure.message)
           }
-          return result.value
+          return call.result.value
         },
         readMemory: (workflowId) => readMemory(workflowId, {
           memoryDir,
@@ -493,13 +504,16 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         // Live progress for one agent child, from the sessionStats and
         // turnOutline units the host registers. A host without either unit
         // (or a disposed child) reads undefined and the engine skips live
-        // previews for that node.
+        // previews for that node. States read through the session-data State
+        // Map: the draft lives only in the turnOutline unit's state, never in
+        // its client wire view.
         readNodeProgress: (childId) => {
           try {
             const child = ctx.sessions.get(SessionId(childId))
             if (child === undefined) return undefined
-            const stats = ctx.sessionProjections.stateOf(child, 'sessionStats')
-            const outline = ctx.sessionProjections.stateOf(child, 'turnOutline')
+            const view = child.readonlyView()
+            const stats = sessionStatsProgress(view)
+            const outline = turnOutlineDraft(view)
             if (stats === undefined && outline === undefined) return undefined
             return {
               steps: stats?.steps ?? 0,
@@ -519,7 +533,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           try {
             const child = ctx.sessions.get(SessionId(childId))
             if (child === undefined) return undefined
-            const state = ctx.sessionProjections.stateOf(child, 'tokenUsage')
+            const state = child.readonlyView().getState('tokenUsage')?.value
             if (state === undefined || state === null || typeof state !== 'object') return undefined
             const usage = state as { uncachedInputTokens?: unknown, cacheReadTokens?: unknown, cacheWriteTokens?: unknown, outputTokens?: unknown }
             if (typeof usage.uncachedInputTokens !== 'number' || typeof usage.cacheReadTokens !== 'number'
@@ -784,7 +798,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
  * @param ctx - host plugin context.
  * @param config - validated plugin configuration.
  */
-export function apply(ctx: Context, config: Config): void {
+export async function apply(ctx: Context, config: Config): Promise<void> {
   const builtInAgentsDir = resolveBuiltInAgentsDir()
   const registry = createAgentRegistry(
     ctx,
@@ -874,10 +888,10 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => () => presetReconciler.dispose())
   ctx.effect(() => () => curator.dispose())
 
-  ctx.effect(() => {
-    const dispose = ctx.sessionProjections.register(createXlBuildProjection(config))
-    return () => dispose()
-  })
+  // Awaiting the registration is the modern pattern every in-repo plugin
+  // uses: the loader holds the plugin's readiness on it, and the owning
+  // fiber releases the unit when the plugin unloads.
+  await ctx.sessionProjections.register(createXlBuildProjection(config))
   ctx.effect(() => {
     const dispose = ctx.tools.register(createAgentListTool(registry))
     return () => dispose()

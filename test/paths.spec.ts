@@ -1,8 +1,9 @@
 /**
  * Artifact registration (`plan.md` §7.3): every reference carries a
- * host-generated `dsh-resource://` address, relative paths resolve against
- * the run's working directory, and paths outside it stay absolute inside
- * the same session-scoped address.
+ * host-generated `dsh-resource://` address, and an absolute path always
+ * stays absolute inside the session-scoped address — the address names the
+ * same file after the Session's directory moves — while a relative path
+ * without a working directory stays relative for the Host to resolve.
  */
 import { describe, expect, it } from 'vitest'
 import { join } from 'node:path'
@@ -32,7 +33,7 @@ describe('isPathInside', () => {
 })
 
 describe('artifactRef', () => {
-  it('addresses a path inside the run working directory relatively', () => {
+  it('keeps an in-workspace absolute path inside the session address', () => {
     const ref = artifactRef({
       nodeId: 'done',
       sessionId: SESSION,
@@ -40,7 +41,7 @@ describe('artifactRef', () => {
       absPath: CWD + '/.dsh/xl-build/runs/r-1/artifacts/done/output.md',
       displayPath: 'artifacts/done/output.md',
     })
-    expect(ref.path).toBe('dsh-resource://file/session/sess-1/.dsh/xl-build/runs/r-1/artifacts/done/output.md')
+    expect(ref.path).toBe('dsh-resource://file/session/sess-1/D:/work/demo/.dsh/xl-build/runs/r-1/artifacts/done/output.md')
   })
 
   it('normalizes Windows separators before addressing', () => {
@@ -51,7 +52,7 @@ describe('artifactRef', () => {
       absPath: 'D:\\work\\demo\\.dsh\\runs\\r-1\\out.md',
       displayPath: 'artifacts/done/output.md',
     })
-    expect(ref.path).toBe('dsh-resource://file/session/sess-1/.dsh/runs/r-1/out.md')
+    expect(ref.path).toBe('dsh-resource://file/session/sess-1/D:/work/demo/.dsh/runs/r-1/out.md')
   })
 
   it('keeps an out-of-workspace absolute path inside the session address', () => {

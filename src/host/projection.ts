@@ -203,12 +203,6 @@ export const XlBuildProjectionViewSchema = z.object({
 export type XlBuildProjectionView = z.infer<typeof XlBuildProjectionViewSchema>
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    xlBuild: XlBuildProjectionState
-  }
-}
-
-declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
     xlBuild: XlBuildProjectionView
   }
@@ -523,7 +517,9 @@ export function buildXlBuildView(
  */
 export function createXlBuildProjection(
   options: XlBuildProjectionOptions,
-): ProjectionDefinition<'xlBuild'> & { wire: NonNullable<ProjectionDefinition<'xlBuild'>['wire']> } {
+): ProjectionDefinition<'xlBuild', XlBuildProjectionState> & {
+  wire: NonNullable<ProjectionDefinition<'xlBuild', XlBuildProjectionState>['wire']>
+} {
   // The registry compares consecutive view results by reference; reusing the
   // cached view for an unchanged state suppresses those publications.
   let cachedState: XlBuildProjectionState | undefined

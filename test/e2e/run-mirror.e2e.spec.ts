@@ -19,6 +19,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -45,6 +46,7 @@ async function mount(): Promise<Context> {
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(CommandRuntime)
   await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(DeepSeekAuth)
   await ctx.plugin(LlmDeepSeek, { models: [{ id: 'deepseek-v4-flash' }] })
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
@@ -174,7 +176,7 @@ describe('run mirror e2e: the initiating session watches the run', () => {
     roots.push(workdir)
     writeFixtures(workdir)
     const ctx = await mount()
-    apply(ctx, configFor(workdir))
+    await apply(ctx, configFor(workdir))
     const initiator = await ctx.agentLoop.create(
       SessionId(randomUUID()),
       { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
@@ -223,7 +225,7 @@ describe('run mirror e2e: the initiating session watches the run', () => {
     roots.push(workdir)
     writeFixtures(workdir)
     const ctx = await mount()
-    apply(ctx, configFor(workdir))
+    await apply(ctx, configFor(workdir))
     // Create this initiator through the agent registry so the test owns the
     // disposer — the same teardown path the run-root uses.
     const initiatorHandle = await ctx.agents.create({
@@ -253,7 +255,7 @@ describe('run mirror e2e: the initiating session watches the run', () => {
     roots.push(workdir)
     writeAgentFixtures(workdir)
     const ctx = await mount()
-    apply(ctx, configFor(workdir))
+    await apply(ctx, configFor(workdir))
     const initiator = await ctx.agentLoop.create(
       SessionId(randomUUID()),
       { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
