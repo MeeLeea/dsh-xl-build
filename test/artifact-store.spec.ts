@@ -4,7 +4,7 @@
  * execution created or rewrote, and the unbounded fallback.
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -266,6 +266,20 @@ describe('createRunArtifactStore handoff manifests', () => {
   /** One handoff manifest entry with an explicit digest. */
   const file = (sha256: string): HandoffFile => ({ path: 'doc/x.md', bytes: 1, sha256, role: 'handoff', copied: false })
 
+  /** Whether this host may create symlinks (Windows needs developer mode or admin). */
+  const symlinkSupported = (() => {
+    try {
+      const dir = mkdtempSync(join(tmpdir(), 'dsh-xl-sym-'))
+      const link = join(dir, 'link')
+      symlinkSync(dir, link, 'dir')
+      unlinkSync(link)
+      rmSync(dir, { recursive: true, force: true })
+      return true
+    } catch {
+      return false
+    }
+  })()
+
   it('writes the node manifest, its attempt history, and the merged run index', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
@@ -306,6 +320,45 @@ describe('createRunArtifactStore handoff manifests', () => {
     await store.writeNodeManifest({ nodeId: 'a', round: 1, attempt: 2, files: [file('aa')] })
 
     expect(readdirSync(join(runsDir, 'run-attempts', 'nodes', 'a', 'attempts'))).toEqual(['1-2'])
+  })
+
+  it('skips the disk write when a rewrite carries the same settle', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
+    const store = handoffStore(cwd, runsDir, 'run-skip', { handoff: 'reference' })
+    const manifestPath = join(runsDir, 'run-skip', 'nodes', 'a', 'manifest.json')
+
+    await store.writeNodeManifest({ nodeId: 'a', round: 2, attempt: 3, summary: 'S', files: [file('aa')] })
+    const before = readFileSync(manifestPath, 'utf8')
+
+    // The retry rewrite serializes a fresh `generatedAt`; the settle is
+    // otherwise identical, so the on-disk manifest stays untouched.
+    await store.writeNodeManifest({ nodeId: 'a', round: 2, attempt: 3, summary: 'S', files: [file('aa')] })
+    expect(readFileSync(manifestPath, 'utf8')).toBe(before)
+    expect(store.artifactIndex().find((entry) => entry.nodeId === 'a')?.files[0]?.sha256).toBe('aa')
+
+    // A changed settle rewrites the manifest with the new content.
+    await store.writeNodeManifest({ nodeId: 'a', round: 2, attempt: 3, files: [file('bb')] })
+    const after = JSON.parse(readFileSync(manifestPath, 'utf8')) as { summary?: string, files: { sha256: string }[] }
+    expect(after.summary).toBeUndefined()
+    expect(after.files[0]?.sha256).toBe('bb')
+  })
+
+  it.skipIf(!symlinkSupported)('degrades a copy source that is a symlink out of the origin to a reference', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
+    const outside = mkdtempSync(join(tmpdir(), 'dsh-xl-outside-'))
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
+    const outsideFile = join(outside, 'report.md')
+    writeFileSync(outsideFile, 'written outside the origin')
+    mkdirSync(join(cwd, 'doc'), { recursive: true })
+    symlinkSync(outsideFile, join(cwd, 'doc', 'linked.md'), 'file')
+
+    const store = handoffStore(cwd, runsDir, 'run-symlink', { handoff: 'copy' })
+    const baseline = await store.snapshotArtifacts(['doc/*.md'])
+    const scan = await store.scanDeclared('worker', [{ glob: 'doc/*.md', role: 'handoff' }], baseline)
+    expect(scan.handoff[0]).toMatchObject({ path: 'doc/linked.md', copied: false })
+    expect(scan.handoff[0]?.storedPath).toBeUndefined()
+    expect(existsSync(join(runsDir, 'run-symlink', 'nodes', 'worker', 'files'))).toBe(false)
   })
 
   it('excludes missing entries from the index but keeps them in the manifest', async () => {

@@ -11,7 +11,7 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import type { Stats } from 'node:fs'
-import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import type { ArtifactHandoffMode } from '../config.ts'
 import type { ArtifactRef, HandoffFile } from '../events.ts'
@@ -107,6 +107,42 @@ function copiable(displayPath: string): boolean {
   return displayPath.split('/').every((segment) => segment !== '' && segment !== '..')
 }
 
+/** Whether an on-disk node manifest already holds this settlement; `generatedAt` is excluded from the comparison. */
+async function manifestUnchanged(path: string, manifest: NodeManifest): Promise<boolean> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(await readFile(path, 'utf8'))
+  } catch {
+    return false
+  }
+  if (parsed === null || typeof parsed !== 'object') return false
+  const record = parsed as { readonly [key: string]: unknown }
+  return (
+    record.version === manifest.version &&
+    record.runId === manifest.runId &&
+    record.nodeId === manifest.nodeId &&
+    record.round === manifest.round &&
+    record.attempt === manifest.attempt &&
+    (record.summary ?? undefined) === manifest.summary &&
+    JSON.stringify(record.files ?? null) === JSON.stringify(manifest.files)
+  )
+}
+
+/** Whether `path` stays inside `root` (both real paths, symlinks resolved). */
+function insideRoot(root: string, path: string): boolean {
+  const rel = relative(root, path)
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
+/** The real path of `path`, or undefined when it cannot be resolved (missing link, race). */
+async function realPathOf(path: string): Promise<string | undefined> {
+  try {
+    return await realpath(path)
+  } catch {
+    return undefined
+  }
+}
+
 /** Copy one scanned file into the run directory; the run-relative stored path, or undefined on failure. */
 async function copyIntoRun(
   directory: string,
@@ -119,6 +155,11 @@ async function copyIntoRun(
   const temp = `${target}.tmp`
   try {
     await mkdir(dirname(target), { recursive: true })
+    // The segments of `storedPath` are validated, but a symlink planted at an
+    // inner directory could still redirect the copy outside the run directory;
+    // the resolved target directory must stay inside the resolved run root.
+    const [realRoot, realTargetDir] = await Promise.all([realPathOf(directory), realPathOf(dirname(target))])
+    if (realRoot === undefined || realTargetDir === undefined || !insideRoot(realRoot, realTargetDir)) return undefined
     await writeFile(temp, content)
     try {
       await rename(temp, target)
@@ -244,6 +285,7 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
     const refs: ArtifactRef[] = []
     const files: HandoffFile[] = []
     let copiedBytes = 0
+    const realCwd = await realPathOf(cwd)
     for (const artifact of matched) {
       const absPath = artifact.path
       const displayPath = scanDisplayPath(cwd, absPath)
@@ -279,7 +321,15 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
       }
       const bytes = content.byteLength
       const sha256 = createHash('sha256').update(content).digest('hex')
-      const storedPath = copyEligible(artifact.role, displayPath, bytes, copiedBytes)
+      // A matched path inside the cwd may still be a symlink out of it; the
+      // copy source must resolve inside the resolved cwd, or the entry
+      // degrades to a reference like an over-cap file does.
+      let copyAllowed = copyEligible(artifact.role, displayPath, bytes, copiedBytes)
+      if (copyAllowed) {
+        const realSource = await realPathOf(absPath)
+        if (realCwd === undefined || realSource === undefined || !insideRoot(realCwd, realSource)) copyAllowed = false
+      }
+      const storedPath = copyAllowed
         ? await copyIntoRun(directory, nodeId, displayPath, content)
         : undefined
       if (storedPath !== undefined) copiedBytes += bytes
@@ -346,12 +396,18 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
     if (!persistRuns) return
     try {
       const nodeDir = join(directory, 'nodes', input.nodeId)
-      const attemptDir = join(nodeDir, 'attempts', `${input.round}-${input.attempt}`)
-      await mkdir(attemptDir, { recursive: true })
+      const manifestPath = join(nodeDir, 'manifest.json')
       const serialized = JSON.stringify(manifest, null, 2)
-      await writeFile(join(nodeDir, 'manifest.json'), serialized, 'utf8')
-      await writeFile(join(attemptDir, 'manifest.json'), serialized, 'utf8')
-      await pruneAttempts(directory, input.nodeId, options.artifactAttemptHistory)
+      // A retry rewrite of a restored settle serializes with a fresh
+      // `generatedAt`; when everything else matches, the disk already holds
+      // this manifest and only the in-memory views and the run index refresh.
+      if (!(await manifestUnchanged(manifestPath, manifest))) {
+        const attemptDir = join(nodeDir, 'attempts', `${input.round}-${input.attempt}`)
+        await mkdir(attemptDir, { recursive: true })
+        await writeFile(manifestPath, serialized, 'utf8')
+        await writeFile(join(attemptDir, 'manifest.json'), serialized, 'utf8')
+        await pruneAttempts(directory, input.nodeId, options.artifactAttemptHistory)
+      }
       await writeFile(join(directory, 'manifest.json'), JSON.stringify(runManifestDocument(), null, 2), 'utf8')
     } catch {
       // Best-effort: a failed manifest write never fails the node; memory holds the view.
