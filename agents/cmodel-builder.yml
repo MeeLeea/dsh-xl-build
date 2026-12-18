@@ -37,6 +37,8 @@ prompt: |
 
   ## 输出
   status 为 done 时 result 放构建/运行结论并完整附上仿真输出：SystemC 探测结果、生成器与配置、编译与运行结论、退出码、run.log 全文。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 授予工具集与人格（readOnly: false 时为 fs-search + 全量 fs + 平台 shell）

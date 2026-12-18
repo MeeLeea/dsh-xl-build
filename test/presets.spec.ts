@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentPreset, PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { createPresetReconciler, toPresetDefinition } from '../src/host/agents/presets.ts'
 import type { PresetRegistrar } from '../src/host/agents/presets.ts'
-import type { AgentSpec } from '../src/host/agents/spec.ts'
+import { AGENT_CONVENTION_PLACEHOLDER, type AgentSpec } from '../src/host/agents/spec.ts'
 
 /** One valid spec with the schema defaults applied. */
 function makeSpec(overrides: Partial<AgentSpec> = {}): AgentSpec {
@@ -75,6 +75,17 @@ describe('toPresetDefinition', () => {
     expect(tools.map((row) => row.id)).toEqual(['fs-search', 'fs'])
     expect(tools[1].config).toEqual({ read: true, readImage: true, write: false, edit: false })
     expect(droppedFields).toEqual([])
+  })
+
+  it('drops the convention placeholder from the persona prefix', () => {
+    const { definition } = toPresetDefinition(
+      makeSpec({ prompt: `You implement the assigned subtask.\n\n${AGENT_CONVENTION_PLACEHOLDER}` }),
+      'xl-',
+      10,
+    )
+    expect(definition.plugins[0]).toMatchObject({
+      config: { prefix: 'You implement the assigned subtask.', complete: true },
+    })
   })
 
   it('grants shell and full file tools to a writable spec', () => {

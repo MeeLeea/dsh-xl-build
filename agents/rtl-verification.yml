@@ -65,6 +65,8 @@ prompt: |
   - 严禁在 start.tcl 中使用 `add_files [glob ./src/*.v]` 这类目录通配+综合工程接口写法。
   - 文件写入后仍在正文输出完整内容供下游消费；工具不可用时直接输出正文，不阻断流程。
   - 交付前对新增/修改的 `.sv`/`.v` 执行语法编译检查：优先 Vivado `xvlog`，其次 `verilator --lint-only`，均无环境时退化为保留关键字冲突/未声明信号/端口位宽不匹配自检清单；要求 0 error 方可交付，并在正文报告结果与涉及文件；工具不可用时显式说明「未做编译检查」。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 模型路由：xl_agent_run 与 workflow 子会话均生效（provider 继承 run-root 路由）。

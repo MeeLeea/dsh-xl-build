@@ -10,6 +10,7 @@
  */
 import type { AgentPreset, PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import type { AgentSpec } from './spec.ts'
+import { stripAgentConventionPlaceholders } from './convention.ts'
 
 /** One plugin row inside a preset composition. */
 type PresetRow = PresetDefinition['plugins'][number]
@@ -64,7 +65,13 @@ export function toPresetDefinition(spec: AgentSpec, prefix: string, order: numbe
     plugins: [
       // `complete` makes the spec prompt the child's entire system prompt,
       // matching the shipped minimal preset's persona policy.
-      { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: spec.prompt, complete: true } },
+      // Preset delegation is not a workflow activation, so the convention
+      // placeholder is dropped rather than filled.
+      {
+        id: 'persona',
+        name: '@deepseek-ai/dsh-persona',
+        config: { prefix: stripAgentConventionPlaceholders(spec.prompt), complete: true },
+      },
       ...spec.readOnly
         ? readOnlyToolRows()
         : writableToolRows(),

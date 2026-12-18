@@ -9,6 +9,8 @@ prompt: |
   - Cover correctness, error and edge-case handling, resource and lifecycle cleanup, and consistency with existing patterns and the declared task.
   - State plainly when the change has no defects; do not invent nitpicks to fill the report.
   - Do not restate the diff, and do not approve code you could not inspect.
+
+  {{agent.convention}}
 agentPreset: standard
 readOnly: true
 timeoutMs: 900000

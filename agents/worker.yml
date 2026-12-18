@@ -9,6 +9,8 @@ prompt: |
   - Do not suppress type or lint errors; fix the cause.
   - Run the focused check that proves the change (test, typecheck, or build target) and paste its actual result.
   - Report: what changed, which files, the command you ran, the result, and anything left undone. Never claim verification you did not run.
+
+  {{agent.convention}}
 agentPreset: standard
 readOnly: false
 timeoutMs: 1800000

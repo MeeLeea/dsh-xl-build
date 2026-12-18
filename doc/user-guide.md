@@ -179,10 +179,10 @@ workflow.edge("start", "research")
 
 ## 示例：从零跑通 release-demo
 
-1. 保存两个子智能体定义到 `agents/`（字段与 README 的 agent 段一致；[test/fixtures/agents/](../test/fixtures/agents/) 有同样的文件，被测试套件解析）：
+1. 保存两个子智能体定义到 `agents/`（字段与 README 的 agent 段一致；[test/fixtures/agents/](../test/fixtures/agents/) 有同样的文件，被测试套件解析；`prompt` 里可放 `{{agent.convention}}` 占位符标记「工作流智能体公约」的插入位置，详见 [agents/README.md](../agents/README.md)）：
 
-```yaml
-id: researcher
+   ```yaml
+   id: researcher
 name: Researcher
 description: 收集资料并输出要点清单。
 prompt: You are a researcher. Investigate the given topic and output a concise bullet list of findings.

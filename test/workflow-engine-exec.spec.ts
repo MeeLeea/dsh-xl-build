@@ -11,6 +11,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
 import type { AgentRunner } from '../src/host/agents/run.ts'
+import { AGENT_CONVENTION_TEXT } from '../src/host/agents/convention.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import type { WorkflowDocument } from '../src/host/workflow/domain.ts'
@@ -30,6 +31,8 @@ function completedResult(text: string): SubagentResult {
 interface StubCall {
   readonly nodeId: string
   readonly prompt: string
+  /** The role prompt the activation received. */
+  readonly role: string
   readonly signal: AbortSignal
 }
 
@@ -40,7 +43,7 @@ function recordingRunner(
 ): AgentRunner<Agent> {
   return {
     start: async (input) => {
-      calls.push({ nodeId: input.spec.id, prompt: input.task, signal: input.signal })
+      calls.push({ nodeId: input.spec.id, prompt: input.task, role: input.spec.prompt, signal: input.signal })
       return { childId: `child-${calls.length}`, result: Promise.resolve(respond(input.spec.id)) }
     },
     disposeAll: async () => {},
@@ -170,6 +173,28 @@ describe('workflow engine execution', () => {
       (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
     )?.payload as NodeEndPayload
     expect(end?.usage).toEqual(usage)
+  })
+
+  it('activates every agent node with the convention in its role prompt, not its task', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'convention-flow',
+      name: 'Convention',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+      ],
+      edges: [{ id: 'e1', from: 'start', to: 'work', kind: 'flow' }],
+      outputs: {},
+    })
+    const calls: StubCall[] = []
+    const { services } = harness(recordingRunner(calls))
+    await startWorkflowRun<Agent>({ document, inputs: {}, runId: 'convention', limits: LIMITS, services }).outcome
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.role).toBe(`You are a stub.\n\n${AGENT_CONVENTION_TEXT}`)
+    expect(calls[0]?.prompt).not.toContain(AGENT_CONVENTION_TEXT)
   })
 
   it('counts token usage even when the activation fails', async () => {

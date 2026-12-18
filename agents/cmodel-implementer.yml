@@ -40,6 +40,8 @@ prompt: |
 
   ## 输出
   status 为 done 时 result 放写入文件清单（路径 + 摘要，含 doc/ 设计文档归档路径），正文给出关键实现说明。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 授予工具集与人格（readOnly: false 时为 fs-search + 全量 fs + 平台 shell）

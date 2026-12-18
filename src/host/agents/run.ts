@@ -14,6 +14,7 @@ import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ActivationGate, GatedActivation } from './gate.ts'
 import type { AgentSpec } from './spec.ts'
+import { stripAgentConventionPlaceholders } from './convention.ts'
 
 /** Read-only declaration prefixed to a child's prompt (`plan.md` §5.2). */
 export const READ_ONLY_PREFIX = 'Read-only mode: report findings and do not modify files, '
@@ -100,7 +101,10 @@ export interface AgentRunner<P> {
  * @returns the child's user message content.
  */
 export function buildPromptBlocks(spec: AgentSpec, task: string): SubagentStartRequest['prompt'] {
-  const role = spec.readOnly ? `${READ_ONLY_PREFIX}\n\n${spec.prompt}` : spec.prompt
+  // The workflow path has already replaced the convention placeholder. Every
+  // other path drops it: a child there may legitimately message its caller.
+  const prompt = stripAgentConventionPlaceholders(spec.prompt)
+  const role = spec.readOnly ? `${READ_ONLY_PREFIX}\n\n${prompt}` : prompt
   return [
     { type: 'text', text: role },
     { type: 'text', text: task },

@@ -41,6 +41,8 @@ prompt: |
 
   ## 输出
   status 为 done 时 result 放完整设计文档，供 cmodel-implementer 直接落地；文档必须是已定稿内容，不得包含待确认、待定或留给用户拍板的条目。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 授予工具集与人格（readOnly: true 时为 fs-search + fs 读，无 shell）

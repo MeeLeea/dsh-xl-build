@@ -28,7 +28,7 @@ prompt: You review diffs and report concrete defects.
 | `id` | string | 必填 | 稳定标识，同时是 `xl_agent_run` 的 `agent` 参数、`@` 提及目标、workflow `agent` 节点的引用值。正则 `^[a-z][a-z0-9-]{1,40}$`：小写字母开头，之后只能是小写字母、数字、连字符，总长 2–41。同一目录内不可重复。 |
 | `name` | string | 必填 | 显示名，出现在 `@` 候选菜单和工具列表里。`@` 提及按 `id` 或 `name` 解析；多个 agent 同名时按 `name` 提及会报 `ambiguous-label`。 |
 | `description` | string | 必填 | 一行能力摘要，模型通过 `xl_agent_list` 看到的就是它，借此挑选执行者。**不要**把 prompt 内容塞进来。 |
-| `prompt` | string | 必填 | 角色提示词。随任务前置投递为子激活用户消息的首块（任务为第二块）；注册为 preset 后（见下节）以 persona `complete` 成为子会话的完整 system prompt。 |
+| `prompt` | string | 必填 | 角色提示词。随任务前置投递为子激活用户消息的首块（任务为第二块）；注册为 preset 后（见下节）以 persona `complete` 成为子会话的完整 system prompt。可含占位符 `{{agent.convention}}`（最多一次）：workflow 的 agent 节点激活时把它原地替换为「工作流智能体公约」（没写占位符的 prompt 会在末尾追加）；`xl_agent_run`、`@` 提及与 preset 委派不运行公约，只是丢弃占位符。内置 14 个定义的 prompt 末尾都带该占位符。 |
 | `provider` | string | 默认 `spawn` | subagent 后端注册名，必须是当前 profile 里已注册的后端（标准装配为 `spawn` / `fork`）。 |
 | `agentPreset` | string | 默认无 | 授予子智能体工具集与人格的 preset id，只有声明了该启动能力的后端（进程内 `spawn`/`fork`）接受。web profile 可用 `standard`（默认）、`minimal`、`ptc`、`cordis`。注意 `read-only` 是权限 preset 而非 agent preset，填在这里无效。 |
 | `model` | string | 默认无 | 子智能体使用的模型 id；省略则用子循环的默认模型。 |
@@ -57,6 +57,7 @@ timeoutMs: 900000
 
 - **单文件失败隔离**：解析失败或字段校验失败，只把该文件标为 `invalid` 并保留 `${文件名}: ${错误}`，其它定义照常可用；`xl_agent_list` 的 `invalid` 字段会列出它们。
 - **重复 id**：同一目录里后读到的文件被判 `invalid`（错误信息指明先在哪个文件定义）。
+- **占位符至多一次**：`prompt` 里出现两个及以上 `{{agent.convention}}` 判 `invalid`（`prompt may contain {{agent.convention}} at most once`）。
 - **用户覆盖内置**：用户目录中与内置定义同 `id` 的项会覆盖内置项；其余内置项保留。
 - **内置文件更严格**：包内 `agents/` 的文件若损坏会让插件加载直接失败，因为那是打包错误而不是用户数据。
 - **内置目录不热重载**：包内定义只在插件加载时读取一次（用户目录才被监视），改完需重启 `dsh` 才生效。
@@ -67,6 +68,7 @@ timeoutMs: 900000
 - **模型自决**：模型调 `xl_agent_list` 拿到 `id`/`name`/`description`（从不返回 `prompt`），再调 `xl_agent_run { agent, task, cwd? }`。调用立即返回 `childId`，结果由宿主回到本会话。所有激活（工具、`@`、workflow 节点、记忆整理）共用同一个准入闸门，上限 `maxConcurrentAgentTools`（默认 4），超出的按 FIFO 排队；调用方中止且仍在队列中时直接丢弃。
 - **用户点名**：输入框写 `@<id>` 或 `@<name>`（写成 `<xl-agent id="..." />` 也认），本步会记录解析结果并注入一条指令，要求第一步就调 `xl_agent_run` 执行该任务。
 - **workflow 节点**：`{ "kind": "agent", "agent": "<id>", "task": "..." }` 按 `id` 引用，与工具、`@` 走同一条执行路径。`/workflow validate` 只校验图结构，不检查 agent 是否存在；未知 id 在 run 时才失败，报 `unknown agent "<id>"`。
+  只有这条路径给角色提示词装上「工作流智能体公约」：节点的最终回复是引擎交给下游的产物，结果（文件路径、结论、验证结果）必须完整写在最终回复里；不要用 `send_message` / `list_agents` / `wait_agent` 联系 lead 或其他节点的智能体——run 的 agent 节点挂在发起会话下，这类消息会进入用户的会话并唤醒根智能体，让它与引擎并行接管 run。公约正文见 `src/host/agents/convention-text.ts`，通过 `{{agent.convention}}` 占位符或末尾追加进入 prompt。
 - **长期记忆**：`memoryCurator` 配置项（默认指向内置 `memory-curator`）按 id 解析；覆盖它就能换掉记忆整理的执行者。
 
 ## 作为 dsh agent preset 注册
@@ -77,7 +79,7 @@ preset 组合的映射规则：
 
 | YAML 字段 | 去向 |
 | --- | --- |
-| `prompt` | `persona` 行的 `prefix`，且 `complete: true`——即子会话的**全部** system prompt |
+| `prompt` | `persona` 行的 `prefix`，且 `complete: true`——即子会话的**全部** system prompt；其中的 `{{agent.convention}}` 占位符被丢弃（preset 委派不是 workflow 激活，子智能体可以正常向调用方回报） |
 | `readOnly: true` | 只读工具行：`fs-search` + `fs`（`read`/`readImage` 开，`write`/`edit` 关），**不挂 shell**——只读由组合硬执行，不靠提示词 |
 | `readOnly: false` | 可写工具行：`fs-search` + 全量 `fs` + 平台 shell（bash/pwsh 按 `process.platform` 各自禁用一个） |
 | `id`/`name`/`description` | preset 同名字段；`description` 追加 `(delegation role; not a session preset)` 注记后写入，会出现在委派工具的枚举描述里；`order` 从 900 起排（内置 preset 为 1–4），在选择器中排末尾 |

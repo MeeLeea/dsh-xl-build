@@ -63,6 +63,7 @@
 - **`allowUndeclaredArtifacts`**（boolean，默认 `false`）—— 置 `true` 时该 agent 节点即使有出边、未声明 artifacts 也不触发 V19 警告（仅 `artifactHandoff` 非 `off` 时相关）。
 - 输出：有结构化结果时是对象，否则是文本。子激活非 `completed` 结束即节点失败（Run 被中止时归为 `timeout`）。
 - **主动询问**：宿主有问答服务且 agent 定义无 `outputSchema` 时，任务文本自动附加 xl-ask 文本协议——模型在信息不足时自己输出围栏块提问、带逐题答复重跑（见「LLM 主动询问」）；有 `outputSchema` 的 agent 走其结构化 ask 字段，两条通道共用同一回路。
+- **工作流智能体公约**：agent 节点激活时，引擎把 agent 定义 `prompt` 里的 `{{agent.convention}}` 占位符替换为一段固定公约（没写占位符则追加到 prompt 末尾）：最终回复是引擎交给下游节点的产物，交付内容必须完整写在最终回复里；不要用 `send_message` / `list_agents` / `wait_agent` 联系 lead 或其他节点的智能体——节点子会话挂在发起会话（run-root）下，这类消息会进入用户的会话并唤醒根智能体，让它与引擎并行接管 run。公约只进入角色提示词（user 消息首块），不进入 task；`xl_agent_run`、`@` 提及与 preset 委派路径不运行公约。正文见 `src/host/agents/convention-text.ts`。
 
 ### `script` —— 跑一段命令
 

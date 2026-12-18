@@ -19,6 +19,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { AgentSpec } from '../agents/spec.ts'
+import { withAgentConvention } from '../agents/convention.ts'
 import type {
   ArtifactRef,
   EdgeFormat,
@@ -862,7 +863,9 @@ class WorkflowRun<P> {
     startTask: string,
     usageSink: NodeUsageSink,
   ): Promise<unknown> {
-    const spec = this.options.services.resolveAgent(node.agent)
+    // Workflow agents report through their final reply only; the convention
+    // keeps them off the session's collaboration tools (see convention.ts).
+    const spec = withAgentConvention(this.options.services.resolveAgent(node.agent))
     const selfNode = node.self === true || this.options.selfNodeId === node.id
     const askUser = this.options.services.askUser
     const maxAskRounds = this.options.limits.maxAskRounds ?? DEFAULT_MAX_ASK_ROUNDS
