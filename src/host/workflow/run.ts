@@ -40,6 +40,7 @@ import type {
   ArtifactIndexFile,
   DeclaredArtifactScan,
   NodeArtifactIndex,
+  ResumedNode,
   RunArtifactStore,
   RunSummary,
   WorkflowRunHandle,
@@ -433,7 +434,11 @@ class WorkflowRun<P> {
         durationMs: 0,
         artifacts: [...entry.artifacts],
         output: entry.output ?? null,
+        ...(entry.handoff !== undefined ? { handoff: entry.handoff } : {}),
+        ...(entry.round !== undefined ? { round: entry.round } : {}),
+        ...(entry.attempt !== undefined ? { attempt: entry.attempt } : {}),
       }))
+      await this.rewriteRestoredManifest(node, entry)
       const preview = typeof entry.output === 'string' ? entry.output : JSON.stringify(entry.output) ?? 'null'
       await this.record(XL_EVENTS.nodeDelta, nodeDeltaRecord({
         runId: this.runId,
@@ -446,6 +451,28 @@ class WorkflowRun<P> {
         ...selection !== undefined ? { nextNode: selection } : {},
       })
     }
+  }
+
+  /**
+   * Rewrite a reused node's handoff manifest from its restored journal
+   * entries, without rescanning the workspace: the journal is the source of
+   * truth and the manifest is its derived view, so a fresh engine instance —
+   * whose in-memory views start empty — rebuilds them from the restored
+   * settle. The store skips a disk write when the manifest already holds the
+   * same settle. Nodes settled without handoff records contribute nothing.
+   */
+  private async rewriteRestoredManifest(node: WorkflowNode, entry: ResumedNode): Promise<void> {
+    const store = this.options.services.artifacts
+    if (store.handoff === 'off' || entry.handoff === undefined) return
+    if (node.kind !== 'agent' && node.kind !== 'script' && node.kind !== 'subworkflow') return
+    await store.writeNodeManifest({
+      nodeId: node.id,
+      round: entry.round ?? 1,
+      attempt: entry.attempt ?? 1,
+      ...(entry.summary !== undefined ? { summary: entry.summary } : {}),
+      files: entry.handoff,
+    })
+    this.artifactsRootDirty = true
   }
 
   /** The run inputs as durable-record JSON; non-JSON values serialize to their JSON text. */

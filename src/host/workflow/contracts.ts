@@ -291,6 +291,18 @@ export interface ResumedNode {
   readonly output: unknown
   /** The node's declared artifacts, replayed into the run's artifact list. */
   readonly artifacts: readonly ArtifactRef[]
+  /**
+   * The node's last settled handoff files, restored from the journal and
+   * rewritten into the manifests without a rescan. Absent on nodes settled
+   * before `node-end.handoff` existed, or when handoff was off.
+   */
+  readonly handoff?: readonly HandoffFile[]
+  /** Loop round of the restored settle; defaults to 1 when the journal predates the field. */
+  readonly round?: number
+  /** Retry attempt of the restored settle; defaults to 1 when the journal predates the field. */
+  readonly attempt?: number
+  /** Node-level summary from the persisted node manifest, when it could be read. */
+  readonly summary?: string
 }
 
 /**

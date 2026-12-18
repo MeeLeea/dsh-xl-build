@@ -19,7 +19,7 @@ import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
 import type { RunArtifactStore, WorkflowRecordSink, WorkflowRunLimits, WorkflowRunServices, WorkflowResumeSeed } from '../src/host/workflow/contracts.ts'
 import { runNoticeText } from '../src/host/workflow/notice.ts'
 import { startWorkflowRun } from '../src/host/workflow/run.ts'
-import { XL_EVENTS, type XlEventType } from '../src/host/events.ts'
+import { XL_EVENTS, type HandoffFile, type XlEventType } from '../src/host/events.ts'
 
 /** The completed result a stub child ends with. */
 function completedResult(text: string): SubagentResult {
@@ -324,6 +324,65 @@ describe('startWorkflowRun', () => {
     expect(names).not.toContain(XL_EVENTS.runStart)
     const persisted = JSON.parse(readFileSync(join(runsDir, runId, 'outputs', 'research.json'), 'utf8')) as { output: unknown }
     expect(persisted.output).toBe('reused research')
+  })
+
+  it('rewrites a reused node handoff manifest from the restored journal settle', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-retry-handoff'
+    const started: AgentRunInput<Agent>[] = []
+    const { services, records } = testHarness(
+      stubRunner(completedResult('unused'), started),
+      runId,
+      runsDir,
+      undefined,
+      { handoff: 'reference' },
+    )
+    const handoffFiles: HandoffFile[] = [
+      { path: 'doc/design.md', bytes: 12, sha256: 'a'.repeat(64), role: 'handoff', copied: false },
+    ]
+    const seed: WorkflowResumeSeed = {
+      completed: new Map([
+        ['research', {
+          output: 'reused research',
+          artifacts: [],
+          handoff: handoffFiles,
+          round: 2,
+          attempt: 1,
+          summary: '设计说明',
+        }],
+      ]),
+      askAnswers: new Map(),
+      selections: new Map(),
+    }
+    mkdirSync(join(runsDir, runId, 'outputs'), { recursive: true })
+    writeFileSync(
+      join(runsDir, runId, 'outputs', 'research.json'),
+      JSON.stringify({ version: 1, output: 'reused research' }) + '\n',
+      'utf8',
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document: CHAIN, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services, resume: seed,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    // The reused agent never re-ran; the manifest is rebuilt from the journal.
+    expect(started).toHaveLength(0)
+
+    const manifest = JSON.parse(readFileSync(join(runsDir, runId, 'nodes', 'research', 'manifest.json'), 'utf8')) as {
+      nodeId: string, round: number, attempt: number, summary?: string, files: readonly HandoffFile[]
+    }
+    expect(manifest).toMatchObject({ nodeId: 'research', round: 2, attempt: 1, summary: '设计说明' })
+    expect(manifest.files).toEqual(handoffFiles)
+
+    // The run-root index merges the restored entry like a fresh settle.
+    const runManifest = JSON.parse(readFileSync(join(runsDir, runId, 'manifest.json'), 'utf8')) as { files: { nodeId: string, path: string }[] }
+    expect(runManifest.files).toEqual([{ ...handoffFiles[0], nodeId: 'research' }])
+
+    // The replayed node-end carries the restored handoff fields, so a later
+    // retry reuses them again instead of losing the manifest to the seed.
+    const researchEnd = records.find((record) => record.name === XL_EVENTS.nodeEnd
+      && (record.payload as { nodeId: string }).nodeId === 'research')
+    expect(researchEnd?.payload).toMatchObject({ status: 'completed', handoff: handoffFiles, round: 2, attempt: 1 })
   })
 
   it('records the task an agent actually starts with, dropping inbound its context ignores', async () => {
