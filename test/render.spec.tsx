@@ -213,3 +213,18 @@ it('names the topology through the localized label and drops the inline name', (
   expect(svg.getAttribute('aria-label')).toBe('图表')
   expect(container.innerHTML).not.toContain('workflow topology')
 })
+
+it('scales the rendered size by zoom while the viewBox keeps layout coordinates', () => {
+  const { container } = render(<WorkflowGraph layout={CHAIN} ariaLabel="board" zoom={2} />)
+  const svg = mustQuery(container, 'svg')
+  expect(svg.getAttribute('width')).toBe(String(CHAIN.width * 2))
+  expect(svg.getAttribute('height')).toBe(String(CHAIN.height * 2))
+  expect(svg.getAttribute('viewBox')).toBe('0 0 ' + CHAIN.width + ' ' + CHAIN.height)
+})
+
+it('renders at 1:1 when the zoom is absent', () => {
+  const { container } = render(<WorkflowGraph layout={CHAIN} ariaLabel="board" />)
+  const svg = mustQuery(container, 'svg')
+  expect(svg.getAttribute('width')).toBe(String(CHAIN.width))
+  expect(svg.getAttribute('height')).toBe(String(CHAIN.height))
+})

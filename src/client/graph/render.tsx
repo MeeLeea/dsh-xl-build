@@ -38,6 +38,8 @@ export interface WorkflowGraphProps {
   readonly selectedNodeId?: string | undefined
   /** Node click handler; omitting it removes the pointer affordance. */
   readonly onSelectNode?: ((nodeId: string) => void) | undefined
+  /** Display scale: the rendered size scales by it while the viewBox keeps layout coordinates. */
+  readonly zoom?: number | undefined
 }
 
 const STATUS_CLASS: Record<GraphNodeStatus, Css> = {
@@ -129,12 +131,13 @@ function edgeLabelOrdinals(edges: readonly PlacedEdge[]): number[] {
  */
 export function WorkflowGraph(props: WorkflowGraphProps): ReactElement {
   const { layout, ariaLabel, nodeAriaLabel, truncatedMark, nodeStatuses, edgeStates, selectedNodeId, onSelectNode } = props
+  const zoom = props.zoom ?? 1
   const labelOffsets = edgeLabelOrdinals(layout.edges)
   return (
     <svg
       className={styles.graph}
-      width={layout.width}
-      height={layout.height}
+      width={layout.width * zoom}
+      height={layout.height * zoom}
       viewBox={'0 0 ' + layout.width + ' ' + layout.height}
       role="group"
       aria-label={ariaLabel}
