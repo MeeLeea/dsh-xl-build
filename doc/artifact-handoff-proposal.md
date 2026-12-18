@@ -1,6 +1,6 @@
 # 节点产物交接（提案）
 
-> **状态：提案，未实现。** 当前行为见 [workflow/README.md](../workflow/README.md)；成本背景见 [token-cost.md](token-cost.md)。
+> **状态：已实施。** P0–P4 全部落地，行为以 [workflow/README.md](../workflow/README.md)「产物交接与运行目录」为准；P5 的 attempts 保留与 Windows 路径归一化已实现。与本文的两处有意取舍：`run.json` 结算摘要未落盘（结算摘要只在 journal `run-end` 与命令层返回值中，plan.md 未收录该文件）；retry 复用节点按原 `handoff` 重写清单（见 §4.2）已实现。
 
 ## 1. 问题
 
@@ -43,7 +43,6 @@
 <runsDir>/<runId>/
   workflow.json                    # 文档快照，run 开始时写一次
   journal.jsonl                    # append-only：run-start / run-retried / node-* / run-end
-  run.json                         # 结算摘要
   manifest.json                    # Run 级索引：合并各节点 handoff 条目
   outputs/<nodeId>.json            # 节点输出值，retry 复用
   scratch/                         # 草稿目录，settle 时默认删除
@@ -52,6 +51,8 @@
     attempts/<round>-<attempt>/manifest.json   # 历史结算，可配置保留数
   subworkflows/<nodeId>/<childRunId>/   # 子 Run 独立根，结构同上
 ```
+
+结算摘要不单独落盘（实施时的取舍）：journal `run-end` 与命令层返回值承载同一内容。
 
 | 角色 | 声明方式 | 引擎行为 |
 |---|---|---|
