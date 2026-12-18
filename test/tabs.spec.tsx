@@ -239,3 +239,49 @@ describe('WorkflowPanel tab strip', () => {
     expect(screen.getByText(zh.noArtifacts)).toBeTruthy()
   })
 })
+
+/** The board svg (role="group"), failing loudly when absent. */
+function topologySvg(): Element {
+  const svg = document.querySelector('svg[role="group"]')
+  if (svg === null) throw new Error('missing topology svg')
+  return svg
+}
+
+/** Wheel the graph scroll container the way the browser delivers the gesture. */
+function wheelOnGraph(deltaY: number, ctrlKey: boolean): void {
+  const scroll = topologySvg().parentElement
+  if (scroll === null) throw new Error('missing graph scroll container')
+  fireEvent.wheel(scroll, { ctrlKey, deltaY, clientX: 8, clientY: 8 })
+}
+
+describe('WorkflowPanel graph zoom', () => {
+  it('zooms the catalog preview on Ctrl+wheel and carries the scale across pages', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabCatalog }))
+    const base = Number(topologySvg().getAttribute('width'))
+    wheelOnGraph(-40, true)
+    const zoomed = Number(topologySvg().getAttribute('width'))
+    expect(zoomed).toBeCloseTo(base * Math.exp(0.4), 6)
+    // Plain wheel keeps the page scrolling and the scale alone.
+    wheelOnGraph(-40, false)
+    expect(Number(topologySvg().getAttribute('width'))).toBeCloseTo(zoomed, 6)
+    // The same scale drives the runs topology and survives the round trip.
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabRuns }))
+    expect(Number(topologySvg().getAttribute('width'))).toBeCloseTo(zoomed, 6)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabCatalog }))
+    expect(Number(topologySvg().getAttribute('width'))).toBeCloseTo(zoomed, 6)
+  })
+
+  it('keeps the board interactive while zoomed: nodes still select', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabRuns }))
+    wheelOnGraph(40, true)
+    const node = document.querySelector('[data-node-id="start"]')
+    if (node === null) throw new Error('missing start node')
+    fireEvent.click(node)
+    expect(node.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText(zh.detailHeading)).toBeTruthy()
+  })
+})

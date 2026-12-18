@@ -39,6 +39,9 @@ const GRAPH_WINDOW_DEFAULT_HEIGHT = 320
 const GRAPH_WINDOW_MIN_HEIGHT = 140
 const GRAPH_WINDOW_MAX_HEIGHT = 640
 
+/** Default topology zoom scale (1:1 to the layout coordinates). */
+const GRAPH_ZOOM_DEFAULT = 1
+
 /** Default chat column width, in px (message gutters and composer fit without wrap). */
 const CHAT_COLUMN_DEFAULT_WIDTH = 440
 /** Inclusive chat column width bounds, in px. */
@@ -122,6 +125,10 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   // The graph window height is a layout preference, not run state, so it
   // survives run and node switches and is shared with the catalog preview.
   const [graphHeight, setGraphHeight] = useState(GRAPH_WINDOW_DEFAULT_HEIGHT)
+  // The graph zoom is a view preference like the window height, so it is
+  // shared by both graph pages and survives tab switches and selection
+  // changes.
+  const [graphZoom, setGraphZoom] = useState(GRAPH_ZOOM_DEFAULT)
   // The embedded conversation column: its bound session and width are
   // layout preferences, not run state, so both survive tab switches and
   // selection changes — the column stays on the session it opened with,
@@ -263,6 +270,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                       onGraphHeightChange={setGraphHeight}
                       graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
                       graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+                      graphZoom={graphZoom}
+                      onGraphZoomChange={setGraphZoom}
                     />
                   )}
                   {activeTab === 'runs' && (run === undefined
@@ -280,6 +289,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                         onGraphHeightChange={setGraphHeight}
                         graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
                         graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+                        graphZoom={graphZoom}
+                        onGraphZoomChange={setGraphZoom}
                         openArtifact={props.openArtifact}
                       />
                       ))}

@@ -13,6 +13,7 @@ import { WorkflowGraph } from '../graph/render.tsx'
 import type { XlBuildView } from '../wire.ts'
 import { ExportMermaid } from './ExportMermaid.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
+import { useGraphZoom } from './useGraphZoom.ts'
 import css from './panel.module.css'
 
 /** One agent entry of the wire catalog. */
@@ -38,6 +39,10 @@ export type CatalogPageProps =
     /** Inclusive graph window height bounds, in px. */
     readonly graphMinHeight: number
     readonly graphMaxHeight: number
+    /** Shared graph zoom scale. */
+    readonly graphZoom: number
+    /** Changes the shared graph zoom scale. */
+    readonly onGraphZoomChange: (zoom: number) => void
   }
 
 /** Rail order: the CModel family leads, then every other agent, each alphabetical by id. */
@@ -140,6 +145,7 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
     selected.nodes.map((node) => ({ id: node.id, kind: node.kind, ...node.body !== undefined ? { body: node.body } : {} })),
     selected.edges.map((edge) => ({ id: edge.id, from: edge.from, to: edge.to, kind: edge.kind })),
   )
+  const graphScrollRef = useGraphZoom(props.graphZoom, props.onGraphZoomChange)
   return (
     <>
       <div className={css.heading}>{t('mentionSection')}</div>
@@ -223,9 +229,10 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
         <>
           <div className={css.heading}>{t('catalogStructureHeading')}</div>
           <div className={css.graphWindow} style={{ height: props.graphHeight }}>
-            <div className={css.graphScroll}>
+            <div className={css.graphScroll} ref={graphScrollRef}>
               <WorkflowGraph
                 layout={layout}
+                zoom={props.graphZoom}
                 ariaLabel={t('topologyAriaLabel')}
                 truncatedMark={t('truncatedMark')}
               />

@@ -15,6 +15,7 @@ import type { XlBuildRunView, XlBuildView } from '../wire.ts'
 import { ExportMermaid } from './ExportMermaid.tsx'
 import { NodeDetail } from './NodeDetail.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
+import { useGraphZoom } from './useGraphZoom.ts'
 import css from './panel.module.css'
 
 /** Props the panel shell passes to the runs page. */
@@ -39,6 +40,10 @@ export type RunsPageProps =
     /** Inclusive graph window height bounds, in px. */
     readonly graphMinHeight: number
     readonly graphMaxHeight: number
+    /** Shared graph zoom scale. */
+    readonly graphZoom: number
+    /** Changes the shared graph zoom scale. */
+    readonly onGraphZoomChange: (zoom: number) => void
     /** Opens a `dsh-resource://file` artifact address in the right Sidebar. */
     readonly openArtifact: (address: string) => void
   }
@@ -127,6 +132,7 @@ export function RunsPage(props: RunsPageProps): ReactNode {
   // the graph.
   const selected = run.nodes.find((node) => node.nodeId === props.selectedNodeId)
   const layout = layoutWorkflow(graphNodesOf(props.catalogWorkflow, run), graphEdgesOf(props.catalogWorkflow, run))
+  const graphScrollRef = useGraphZoom(props.graphZoom, props.onGraphZoomChange)
   return (
     <>
       <div className={css.runWindow}>
@@ -181,9 +187,10 @@ export function RunsPage(props: RunsPageProps): ReactNode {
         )}
       </div>
       <div className={css.graphWindow} style={{ height: props.graphHeight }}>
-        <div className={css.graphScroll}>
+        <div className={css.graphScroll} ref={graphScrollRef}>
           <WorkflowGraph
             layout={layout}
+            zoom={props.graphZoom}
             ariaLabel={t('topologyAriaLabel')}
             truncatedMark={t('truncatedMark')}
             nodeAriaLabel={(node, status) => t('graphNodeAria', {
