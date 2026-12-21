@@ -555,12 +555,13 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       })
       liveRuns.set(runId, { handle, runRootSessionId: runRoot.session.id })
       // The run root is the session the user returns to, so an untitled one
-      // takes the workflow's name; a title already there, the user's or an
-      // earlier run's, stays.
+      // takes the workflow's name and the run's short id; a title already
+      // there, the user's or an earlier run's, stays.
       titleRunRootSession(
         ctx.get('sessionTitle') as SessionTitleFace | undefined,
         runRoot.session,
         request.document.name,
+        runId,
         (message) => ctx.logger.warn(message),
       )
       // One contained continuation owns notice delivery and curation.

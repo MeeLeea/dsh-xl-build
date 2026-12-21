@@ -11,6 +11,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { layoutWorkflow } from '../graph/layout.ts'
 import { WorkflowGraph } from '../graph/render.tsx'
 import type { XlBuildView } from '../wire.ts'
+import { EmptyState } from './EmptyState.tsx'
 import { ExportMermaid } from './ExportMermaid.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
 import { useGraphZoom } from './useGraphZoom.ts'
@@ -150,7 +151,7 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
     <>
       <div className={css.heading}>{t('mentionSection')}</div>
       {agents.length === 0
-        ? <div className={css.empty}>{t('emptyNoAgents')}</div>
+        ? <EmptyState>{t('emptyNoAgents')}</EmptyState>
         : selectedAgent !== undefined && (
           <div className={css.agentBrowser}>
             <ul className={css.agentRail} aria-label={t('agentRailAria')}>
@@ -197,7 +198,7 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
 
       <div className={css.heading}>{t('catalogWorkflowsHeading')}</div>
       {workflows.length === 0
-        ? <div className={css.empty}>{t('emptyNoWorkflows')}</div>
+        ? <EmptyState>{t('emptyNoWorkflows')}</EmptyState>
         : (
           <ul className={css.catalogList}>
             {workflows.map((workflow) => (

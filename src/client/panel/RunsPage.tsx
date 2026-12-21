@@ -13,7 +13,9 @@ import { WorkflowGraph, type GraphEdgeState, type GraphNodeStatus } from '../gra
 import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
 import type { XlBuildRunView, XlBuildView } from '../wire.ts'
 import { ExportMermaid } from './ExportMermaid.tsx'
+import { EmptyState } from './EmptyState.tsx'
 import { NodeDetail } from './NodeDetail.tsx'
+import { RunStatus, askWaitingOf } from './RunStatus.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
 import { useGraphZoom } from './useGraphZoom.ts'
 import css from './panel.module.css'
@@ -115,11 +117,6 @@ function artifactCountOf(run: XlBuildRunView): number {
   return seen.size
 }
 
-/** True when any node of the run is waiting on a relayed ask round. */
-function askWaitingOf(run: XlBuildRunView): boolean {
-  return run.nodes.some((node) => node.askWaiting !== undefined)
-}
-
 /**
  * Render the runs page.
  * @param props - shell props plus the selected run and topology controls.
@@ -140,9 +137,9 @@ export function RunsPage(props: RunsPageProps): ReactNode {
           <span>{t('catalogWorkflowsHeading')}</span>
           <span>{t('detailKeyStatus')}</span>
           <span>{t('detailKeyId')}</span>
-          <span>{t('detailKeyDuration')}</span>
-          <span>{t('colMemory')}</span>
-          <span>{t('artifactsHeading')}</span>
+          <span className={css.runHeadNum}>{t('detailKeyDuration')}</span>
+          <span className={css.runHeadNum}>{t('colMemory')}</span>
+          <span className={css.runHeadNum}>{t('artifactsHeading')}</span>
         </div>
         <ul className={css.runList} aria-label={t('runsListAria')}>
           {view.runs.map((candidate) => (
@@ -155,18 +152,18 @@ export function RunsPage(props: RunsPageProps): ReactNode {
                 onClick={() => { props.onSelectRun(candidate.runId) }}
               >
                 <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
-                <span className={css.runCell}>
+                <RunStatus status={candidate.status} waiting={askWaitingOf(candidate)}>
                   {t(RUN_STATUS_KEYS[candidate.status])}
                   {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
-                </span>
+                </RunStatus>
                 <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
-                <span className={css.runCell}>
+                <span className={`${css.runCell} ${css.runCellNum}`}>
                   {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
                 </span>
-                <span className={css.runCell}>
+                <span className={`${css.runCell} ${css.runCellNum}`}>
                   {candidate.memoryBytes !== undefined ? t('byteSize', { bytes: candidate.memoryBytes }) : '—'}
                 </span>
-                <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
+                <span className={`${css.runCell} ${css.runCellNum}`}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
               </button>
             </li>
           ))}
@@ -215,7 +212,7 @@ export function RunsPage(props: RunsPageProps): ReactNode {
 
       <div className={css.heading}>{t('detailHeading')}</div>
       {selected === undefined
-        ? <div className={css.empty}>{t('noNodeSelected')}</div>
+        ? <EmptyState>{t('noNodeSelected')}</EmptyState>
         : <NodeDetail node={selected} t={t} onOpen={props.openArtifact} />}
     </>
   )

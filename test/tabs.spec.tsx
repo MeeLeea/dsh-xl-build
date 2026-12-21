@@ -131,7 +131,7 @@ describe('WorkflowPanel tab strip', () => {
     expect(screen.getByText('- Inspect every hunk.')).toBeTruthy()
     expect(screen.getByText(t('agentPromptMeta', { count: 3 }))).toBeTruthy()
     expect(screen.getByText(zh.catalogStructureHeading)).toBeTruthy()
-    expect(document.querySelector('svg')).toBeTruthy()
+    expect(document.querySelector('svg[role="group"]')).toBeTruthy()
     expect(screen.queryByText(zh.emptyNoRuns)).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: zh.tabRuns }))
     expect(screen.getByText(zh.emptyNoRuns)).toBeTruthy()
@@ -141,10 +141,11 @@ describe('WorkflowPanel tab strip', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
     const { container } = render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     fireEvent.click(screen.getByRole('tab', { name: zh.tabCatalog }))
-    expect(document.querySelector('svg')).toBeTruthy()
+    // The title's decorative glyph is an svg too; the topology graph is the one with role=group.
+    expect(document.querySelector('svg[role="group"]')).toBeTruthy()
     expect((screen.getByRole('button', { name: t('catalogWorkflowAria', { name: 'Release' }) }) as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true')
     fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
-    expect(container.querySelector('svg')).toBeNull()
+    expect(container.querySelector('svg[role="group"]')).toBeNull()
     expect(screen.getByRole('button', { name: 'output.md' })).toBeTruthy()
     expect(screen.getByText('done')).toBeTruthy()
   })

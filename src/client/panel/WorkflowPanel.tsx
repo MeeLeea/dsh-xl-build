@@ -29,6 +29,7 @@ import { CatalogPage } from './CatalogPage.tsx'
 import { ColumnResizeHandle } from './ColumnResizeHandle.tsx'
 import { ConversationColumn } from './ConversationColumn.tsx'
 import type { XlBuildColumnWorkspacesFace } from './ConversationColumn.tsx'
+import { EmptyState } from './EmptyState.tsx'
 import { RunsPage } from './RunsPage.tsx'
 import { TimelinePage } from './TimelinePage.tsx'
 import css from './panel.module.css'
@@ -57,6 +58,17 @@ function ChatGlyph(): ReactNode {
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M4.5 3h7A2.5 2.5 0 0 1 14 5.5v4a2.5 2.5 0 0 1-2.5 2.5H6l-2.2 2.2.7-2.2A2.5 2.5 0 0 1 2 9.5v-4A2.5 2.5 0 0 1 4.5 3Z" />
       <path d="M5.5 6.5h5M5.5 8.5h3" />
+    </svg>
+  )
+}
+
+/** Title glyph: two linked stages (a flow), drawn like the page glyphs (16-unit stroke icon). */
+function TitleGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2.5" y="2.5" width="6" height="4.5" rx="1.5" />
+      <rect x="7.5" y="9" width="6" height="4.5" rx="1.5" />
+      <path d="M5.5 7v2.5a1.5 1.5 0 0 0 1.5 1.5h.5" />
     </svg>
   )
 }
@@ -219,7 +231,10 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
       <div className={css.panelSplit}>
         <div className={css.panelMain}>
           <div className={css.panelHead}>
-            <div className={css.panelTitle}>{t('panel')}</div>
+            <div className={css.panelTitle}>
+              <span className={css.panelTitleGlyph} aria-hidden="true"><TitleGlyph /></span>
+              {t('panel')}
+            </div>
             {sideChatOwner !== undefined ? (
               <button
                 type="button"
@@ -250,12 +265,15 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
           </div>
           {view === undefined
             ? (
-              <div className={css.stateMessage} role="status">
+              <div
+                className={projectionStalled ? css.stateMessage : `${css.stateMessage} ${css.stateLoading}`}
+                role="status"
+              >
                 {projectionStalled ? t('emptyNoProjection') : t('loadingProjection')}
               </div>
             )
             : empty
-              ? <div className={css.empty}>{t('emptyNoWorkflows')}</div>
+              ? <EmptyState>{t('emptyNoWorkflows')}</EmptyState>
               : active !== undefined && (
                 <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
                   {activeTab === 'catalog' && (
@@ -275,7 +293,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                     />
                   )}
                   {activeTab === 'runs' && (run === undefined
-                    ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                    ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
                     : (
                       <RunsPage
                         view={view}
@@ -295,7 +313,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                       />
                       ))}
                   {activeTab === 'artifacts' && (run === undefined
-                    ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                    ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
                     : (
                       <ArtifactsPage
                         view={view}
@@ -308,7 +326,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                       />
                     ))}
                   {activeTab === 'timeline' && (run === undefined
-                    ? <div className={css.empty}>{t('emptyNoRuns')}</div>
+                    ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
                     : <TimelinePage run={run} t={t} />)}
                 </div>
               )}

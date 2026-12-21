@@ -13,6 +13,7 @@ import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
 import type { XlBuildNodeUsageView, XlBuildNodeView, XlBuildRunView } from '../wire.ts'
+import { EmptyState } from './EmptyState.tsx'
 import css from './panel.module.css'
 
 /** Props the panel shell passes to the timeline page. */
@@ -29,9 +30,9 @@ interface TimelineEntry {
   readonly endAt: number
 }
 
-/** Bar paint per node status; running keeps the default brand paint. */
+/** Bar paint per node status; running keeps the default accent paint and adds the pulse. */
 const BAR_CLASS: Record<XlBuildNodeView['status'], string | undefined> = {
-  running: undefined,
+  running: css.timelineBarRunning,
   completed: css.timelineBarCompleted,
   failed: css.timelineBarFailed,
   skipped: css.timelineBarSkipped,
@@ -78,7 +79,7 @@ export function TimelinePage(props: TimelinePageProps): ReactNode {
     .map((node) => ({ node, startedAt: node.startedAt, endAt: node.startedAt + (node.durationMs ?? 0) }))
     .sort((a, b) => a.startedAt - b.startedAt)
   const [first] = entries
-  if (first === undefined) return <div className={css.empty}>{t('tlEmpty')}</div>
+  if (first === undefined) return <EmptyState>{t('tlEmpty')}</EmptyState>
   const origin = first.startedAt
   const span = Math.max(1, Math.max(...entries.map((entry) => entry.endAt)) - origin)
   const usageEntries: { node: XlBuildNodeView, usage: XlBuildNodeUsageView }[] = []

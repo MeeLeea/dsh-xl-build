@@ -2,11 +2,12 @@ schemaVersion: 1
 id: rtl-chip-pipeline
 name: RTL chip pipeline
 description: >-
-  architect 产出架构规格 → reviewer 只读评审 → 循环 [rtl-designer → rtl-verification → Vivado 仿真]，
-  仿真未通过则回到 rtl-designer 修正，最多 3 轮。运行前请在 profile 的 cordis.yml 中把
-  scriptTimeoutMs 提到 ≥900000（Vivado 批处理 3-10 分钟，默认 120000 会提前杀掉），
-  runTimeoutMs 提到 ≥5400000（多轮 agent + 仿真），并在项目根目录（即 dsh 进程工作目录）启动，
-  使 agent 的相对路径与 script 节点的工作目录一致。
+  architect 产出架构规格（影响下游实现的关键决策点经 ask.questions 向发起会话的用户提问，答复编回该节点重跑并落入
+  定稿规格；无 ask 通道或多轮未获答复时不再单独中止，规格缺失时下游可能失败，需人工核对）→ reviewer 只读评审 →
+  循环 [rtl-designer → rtl-verification → Vivado 仿真]，仿真未通过则回到 rtl-designer 修正，最多 3 轮。
+  运行前请在 profile 的 cordis.yml 中把 scriptTimeoutMs 提到 ≥900000（Vivado 批处理 3-10 分钟，
+  默认 120000 会提前杀掉），runTimeoutMs 提到 ≥5400000（多轮 agent + 仿真），并在项目根目录
+  （即 dsh 进程工作目录）启动，使 agent 的相对路径与 script 节点的工作目录一致。
 entry: start
 nodes:
   - id: start
@@ -21,6 +22,11 @@ nodes:
       完成芯片架构方案设计，输出可直接交付 RTL 的规格文档 doc/arch_spec.md，架构 Spec、接口 Spec、
       寄存器规格、时钟/复位/电源域约束与风险点都写入该文件；正文只需给出文件路径与简要说明，不要
       重复文档全文。这是 workflow 的一次节点调用：不要调用 xl_agent_run 派发子任务。
+      按 architect brief 的 ask 触发规则执行：影响下游实现的系统级/微架构级决策点（实现路径、握手协议、
+      舍入饱和、复位策略、阵列规模等）需求未明示且无用户确认记录 → 一律经 ask.questions 向用户提问，
+      工程先例只能作推荐默认值，不得替代提问；未决项不得只写进规格文档，只有全部确定后才输出
+      status: "done" 并写入定稿规格；任务尾部出现「用户已答复上一轮 ask 的提问」块时逐题采用答复写入
+      规格文档对应章节并输出 status: "done"，不要重复提问。
       项目需求：{{input.requirement}}
     context: { from: memory }
     artifacts: [doc/arch_spec.md]

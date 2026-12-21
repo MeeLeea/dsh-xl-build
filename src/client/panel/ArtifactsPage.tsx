@@ -12,8 +12,10 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { RUN_STATUS_KEYS } from '../status.ts'
 import type { XlBuildRunView, XlBuildView } from '../wire.ts'
+import { EmptyState } from './EmptyState.tsx'
 import { RunBoard } from './RunBoard.tsx'
 import { RunDeleteControl } from './RunDeleteControl.tsx'
+import { RunStatus, askWaitingOf } from './RunStatus.tsx'
 import css from './panel.module.css'
 
 /** Distinct artifact count across the run and its nodes, by id. */
@@ -61,7 +63,7 @@ export type ArtifactsPageProps =
  */
 export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
   const { t, view, run } = props
-  if (view.runs.length === 0) return <div className={css.empty}>{t('emptyNoRuns')}</div>
+  if (view.runs.length === 0) return <EmptyState>{t('emptyNoRuns')}</EmptyState>
   return (
     <>
       <div className={css.runWindow}>
@@ -70,8 +72,8 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
             <span>{t('catalogWorkflowsHeading')}</span>
             <span>{t('detailKeyStatus')}</span>
             <span>{t('detailKeyId')}</span>
-            <span>{t('detailKeyDuration')}</span>
-            <span>{t('artifactsHeading')}</span>
+            <span className={css.runHeadNum}>{t('detailKeyDuration')}</span>
+            <span className={css.runHeadNum}>{t('artifactsHeading')}</span>
           </div>
           <span className={css.sessionAction} aria-hidden="true" />
         </div>
@@ -86,12 +88,15 @@ export function ArtifactsPage(props: ArtifactsPageProps): ReactNode {
                 onClick={() => { props.onSelectRun(candidate.runId) }}
               >
                 <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
-                <span className={css.runCell}>{t(RUN_STATUS_KEYS[candidate.status])}</span>
+                <RunStatus status={candidate.status} waiting={askWaitingOf(candidate)}>
+                  {t(RUN_STATUS_KEYS[candidate.status])}
+                  {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
+                </RunStatus>
                 <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
-                <span className={css.runCell}>
+                <span className={`${css.runCell} ${css.runCellNum}`}>
                   {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
                 </span>
-                <span className={css.runCell}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
+                <span className={`${css.runCell} ${css.runCellNum}`}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
               </button>
               <div className={css.sessionAction}>
                 <RunDeleteControl
