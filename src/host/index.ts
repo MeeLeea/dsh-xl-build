@@ -30,6 +30,7 @@ import { Config } from './config.ts'
 import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload } from './events.ts'
 import { isPathInside } from './paths.ts'
 import { createXlBuildProjection } from './projection.ts'
+import { titleRunRootSession, type SessionTitleFace } from './run-root-title.ts'
 import { createRunArtifactStore } from './workflow/artifact-store.ts'
 import type { AgentAskAnswer } from './workflow/ask-protocol.ts'
 import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workflow/ask-protocol.ts'
@@ -553,6 +554,15 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         services,
       })
       liveRuns.set(runId, { handle, runRootSessionId: runRoot.session.id })
+      // The run root is the session the user returns to, so an untitled one
+      // takes the workflow's name; a title already there, the user's or an
+      // earlier run's, stays.
+      titleRunRootSession(
+        ctx.get('sessionTitle') as SessionTitleFace | undefined,
+        runRoot.session,
+        request.document.name,
+        (message) => ctx.logger.warn(message),
+      )
       // One contained continuation owns notice delivery and curation.
       // `Agent.followup` is synchronous and can throw on a disposed session
       // and `handle.outcome` can reject: each is contained here so nothing
