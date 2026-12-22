@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildCatalog, catalogFingerprint, createCatalogPublisher } from '../src/host/catalog.ts'
+import { buildCatalog, catalogFingerprint, createCatalogPublisher, createCatalogSeeder } from '../src/host/catalog.ts'
 import { toMermaid } from '../src/host/workflow/mermaid.ts'
 import type { AgentRegistryEntry } from '../src/host/agents/registry.ts'
 import type { CatalogPayload } from '../src/host/events.ts'
@@ -223,5 +223,108 @@ describe('catalog publisher', () => {
     publisher.ensure({}, append)
     publisher.ensure({}, append)
     expect(written).toHaveLength(2)
+  })
+})
+
+describe('catalog creation seeder', () => {
+  /** One Session as the seeder sees it. */
+  interface SeedSession {
+    readonly id: string
+  }
+
+  /** A store holding the given Sessions and recording its flushes. */
+  function storeOf(...sessions: SeedSession[]) {
+    const flushed: string[] = []
+    return {
+      flushed,
+      get: (id: string): SeedSession | undefined => sessions.find((session) => session.id === id),
+      flush: async (session: SeedSession): Promise<void> => { flushed.push(session.id) },
+    }
+  }
+
+  /** A seeder over one valid agent whose durable writes are recorded. */
+  function setup(options: { carried?: boolean, live?: boolean, appendFails?: boolean } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-catalog-seed-'))
+    const session: SeedSession = { id: 'session-1' }
+    const written: CatalogPayload[] = []
+    const warnings: string[] = []
+    const store = storeOf(...(options.live === false ? [] : [session]))
+    const publisher = createCatalogPublisher({ registry: registryOf([VALID]), workflowsDir: dir })
+    const seeder = createCatalogSeeder<SeedSession>({
+      publisher,
+      sessions: store,
+      append: (target, catalog) => {
+        if (options.appendFails) throw new Error('disk full')
+        if (target === session) written.push(catalog)
+      },
+      carried: () => options.carried === true,
+      sessionId: (target) => target.id,
+      warn: (message) => { warnings.push(message) },
+    })
+    const cleanup = (): void => { rmSync(dir, { recursive: true, force: true }) }
+    return { session, written, warnings, store, publisher, seeder, cleanup }
+  }
+
+  it('waits for the creation announcement to finish, then seeds and flushes the Session', async () => {
+    const { session, written, store, seeder, cleanup } = setup()
+    try {
+      const pending = seeder(session)
+      // Nothing is written while the synchronous `session/created` dispatch
+      // still rejects appends.
+      expect(written).toHaveLength(0)
+      await pending
+      expect(written).toHaveLength(1)
+      expect(written[0]?.agents.map((agent) => agent.id)).toEqual(['reviewer'])
+      expect(store.flushed).toEqual([session.id])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('leaves a Session that already carries a catalog alone', async () => {
+    const { session, written, store, seeder, cleanup } = setup({ carried: true })
+    try {
+      await seeder(session)
+      expect(written).toHaveLength(0)
+      expect(store.flushed).toHaveLength(0)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('skips a Session that left the store before the seed ran', async () => {
+    const { session, written, warnings, seeder, cleanup } = setup({ live: false })
+    try {
+      await seeder(session)
+      expect(written).toHaveLength(0)
+      expect(warnings).toHaveLength(0)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('shares the publisher with the step-start seed, so the first step adds no duplicate', async () => {
+    const { session, written, publisher, seeder, cleanup } = setup()
+    try {
+      await seeder(session)
+      // The `agent/pre-step` seed for the same Session.
+      publisher.ensure(session, (catalog) => { written.push(catalog) })
+      expect(written).toHaveLength(1)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('reports a failed seed without rejecting the listener', async () => {
+    const { session, written, warnings, seeder, cleanup } = setup({ appendFails: true })
+    try {
+      await expect(seeder(session)).resolves.toBeUndefined()
+      expect(written).toHaveLength(0)
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain('session-1')
+      expect(warnings[0]).toContain('disk full')
+    } finally {
+      cleanup()
+    }
   })
 })

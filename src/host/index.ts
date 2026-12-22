@@ -12,7 +12,7 @@ import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import type { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-projection'
@@ -24,7 +24,7 @@ import { createAgentRegistry, resolveBuiltInAgentsDir, type AgentRegistry } from
 import { createAgentRunner, type AgentRunner } from './agents/run.ts'
 import { createAgentListTool, createAgentRunTool } from './agents/tool.ts'
 import type { AgentSpec } from './agents/spec.ts'
-import { createCatalogPublisher, type CatalogPublisher } from './catalog.ts'
+import { createCatalogPublisher, createCatalogSeeder, type CatalogPublisher } from './catalog.ts'
 import { createWorkflowCommand } from './commands/workflow.ts'
 import { Config } from './config.ts'
 import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload } from './events.ts'
@@ -94,6 +94,34 @@ function turnOutlineDraft(view: ReadonlySessionData): { draft: string } | undefi
   const { draft } = value as { draft?: unknown }
   if (typeof draft !== 'string') return undefined
   return { draft }
+}
+
+/** Whether a Session's log already carries an agent or workflow catalog, as a fork or a reopened Session does. */
+function carriesCatalog(session: Session): boolean {
+  const value = session.readonlyView().getState('xlBuild')?.value
+  if (typeof value !== 'object' || value === null) return false
+  const { catalog } = value as { catalog?: { agents?: unknown, workflows?: unknown } }
+  return (Array.isArray(catalog?.agents) && catalog.agents.length > 0)
+    || (Array.isArray(catalog?.workflows) && catalog.workflows.length > 0)
+}
+
+/**
+ * Publish the catalog into every Session that enters the store. The first
+ * model step republishes it when the agent or workflow sources change (see
+ * the step handler in `apply`); this is what keeps a brand-new conversation's
+ * `@` popup and run board from staying empty until its first message.
+ * @param ctx - The plugin scope that owns the listener.
+ * @param catalog - The per-Session catalog publisher shared with the step handler.
+ */
+export function seedCatalogForNewSessions(ctx: Context, catalog: Pick<CatalogPublisher, 'ensure'>): void {
+  ctx.on('session/created', createCatalogSeeder<Session>({
+    publisher: catalog,
+    sessions: ctx.sessions,
+    append: (session, payload) => { appendPluginRecord(session, XL_EVENTS.catalog, payload) },
+    carried: carriesCatalog,
+    sessionId: (session) => session.id,
+    warn: (message) => { ctx.logger.warn(message) },
+  }))
 }
 
 /** Inputs the workflow run runtime needs from the host wiring. */
@@ -273,13 +301,15 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       resolve(request: { readonly session: unknown }): ShellExecRequest['sandboxPolicy']
     } | undefined
     const scriptSandboxPolicy = sandboxPolicyService?.resolve({ session: initiator.session })
-    // Seed the workflow catalog into the initiating session, best-effort.
+    // Bring the initiating session's catalog up to date, best-effort.
     // Its `xlBuild` fold only sees records appended while the session is
-    // live, so without the seed the composer's `@` popup and the run
-    // board's agent list would come up blank in the very conversation that
-    // started the run until its next model step re-seeds one. Going through
-    // `catalog.ensure` keys the publisher's per-session fingerprint, so a
-    // later pre-step ensure for the same session cannot append a duplicate.
+    // live, and the creation seed already gave this session one; this
+    // ensure publishes a new record when the registry or the workflow
+    // directory changed since, so the composer's `@` popup and the run
+    // board's agent list match the run that is about to start instead of
+    // waiting for its next model step. Going through `catalog.ensure` keys
+    // the publisher's per-session fingerprint, so a later pre-step ensure
+    // for the same session cannot append a duplicate.
     try {
       catalog.ensure(initiator.session, (payload) => {
         appendPluginRecord(initiator.session, XL_EVENTS.catalog, payload)
@@ -837,6 +867,9 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // uses: the loader holds the plugin's readiness on it, and the owning
   // fiber releases the unit when the plugin unloads.
   await ctx.sessionProjections.register(createXlBuildProjection(config))
+  // The creation seed and the step handler below share one publisher, so the
+  // first step adds no duplicate record for a catalog that has not changed.
+  seedCatalogForNewSessions(ctx, catalog)
   ctx.effect(() => {
     const dispose = ctx.tools.register(createAgentListTool(registry))
     return () => dispose()
