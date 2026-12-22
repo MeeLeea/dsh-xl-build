@@ -2,12 +2,14 @@ schemaVersion: 1
 id: rtl-chip-pipeline
 name: RTL chip pipeline
 description: >-
-  architect 产出架构规格（影响下游实现的关键决策点经 ask.questions 向发起会话的用户提问，答复编回该节点重跑并落入
-  定稿规格；无 ask 通道或多轮未获答复时不再单独中止，规格缺失时下游可能失败，需人工核对）→ reviewer 只读评审 →
+  architect 命名项目并在工作区新建工程目录 <工作区>/<项目名>/（工作区即 dsh 进程工作目录），产出架构规格（影响下游实现的
+  关键决策点经 ask.questions 向发起会话的用户提问，答复编回该节点重跑并落入定稿规格；无 ask 通道或多轮未获答复时
+  不再单独中止，规格缺失时下游可能失败，需人工核对）→ reviewer 只读评审 →
   循环 [rtl-designer → rtl-verification → Vivado 仿真]，仿真未通过则回到 rtl-designer 修正，最多 3 轮。
-  运行前请在 profile 的 cordis.yml 中把 scriptTimeoutMs 提到 ≥900000（Vivado 批处理 3-10 分钟，
-  默认 120000 会提前杀掉），runTimeoutMs 提到 ≥5400000（多轮 agent + 仿真），并在项目根目录
-  （即 dsh 进程工作目录）启动，使 agent 的相对路径与 script 节点的工作目录一致。
+  全部产物统一写在工程目录 <工作区>/<项目名>/ 下：artifacts 以 */ 前缀通配工程目录（项目名运行期才确定，无法写死），
+  script 节点按最新的 scripts/start.tcl 自动发现工程目录。运行前请在 profile 的 cordis.yml 中把 scriptTimeoutMs
+  提到 ≥900000（Vivado 批处理 3-10 分钟，默认 120000 会提前杀掉），runTimeoutMs 提到 ≥5400000（多轮 agent + 仿真），
+  并在工作区根（即 dsh 进程工作目录）启动。
 entry: start
 nodes:
   - id: start
@@ -19,7 +21,8 @@ nodes:
     kind: agent
     agent: architect
     task: |
-      完成芯片架构方案设计，输出可直接交付 RTL 的规格文档 doc/arch_spec.md，架构 Spec、接口 Spec、
+      完成芯片架构方案设计，设计合适项目名，在工作区新建工程目录<工作区>/<项目名>/（该目录即全部后续节点的项目根目录），
+      输出可直接交付 RTL 的规格文档 <工作区>/<项目名>/doc/arch_spec.md，架构 Spec、接口 Spec、
       寄存器规格、时钟/复位/电源域约束与风险点都写入该文件；正文只需给出文件路径与简要说明，不要
       重复文档全文。这是 workflow 的一次节点调用：不要调用 xl_agent_run 派发子任务。
       按 architect brief 的 ask 触发规则执行：影响下游实现的系统级/微架构级决策点（实现路径、握手协议、
@@ -29,7 +32,7 @@ nodes:
       规格文档对应章节并输出 status: "done"，不要重复提问。
       项目需求：{{input.requirement}}
     context: { from: memory }
-    artifacts: [doc/arch_spec.md]
+    artifacts: ['*/doc/arch_spec.md']
 
   - id: reviewer
     kind: agent
@@ -38,7 +41,8 @@ nodes:
       只读评审以下架构规格，按严重度（阻塞 / 重要 / 建议）列出缺陷与具体修改建议；没有缺陷就明确说明，
       不要编造 nitpick。这是 workflow 的一次节点调用：不要修改任何文件。
       项目需求：{{input.requirement}}
-      架构规格文件索引（规格正文请读取 doc/arch_spec.md，不再随消息传递全文）：
+      架构规格文件 <工作区>/<项目名>/doc/arch_spec.md（<项目名> 以文件索引中的实际路径为准；规格正文请读取文件，
+      不再随消息传递全文）：
       {{artifacts.architect}}
 
   - id: fix-loop
@@ -55,31 +59,34 @@ nodes:
     kind: agent
     agent: rtl-designer
     task: |
-      按架构规格与评审意见完成 RTL 规格梳理与可综合 SystemVerilog 编码，交付 scripts/syn_filelist.f
-      与 src/<module>.v，并跑编译检查。这是 workflow 的一次节点调用：不要调用 xl_agent_run 派发子任务。
+      按架构规格与评审意见完成 RTL 规格梳理与可综合 SystemVerilog 编码，交付 <工作区>/<项目名>/scripts/syn_filelist.f
+      与 <工作区>/<项目名>/src/<module>.v，并跑编译检查；<项目名>/ 即你的项目根目录，其余相对路径与编译检查命令
+      都在该目录下执行。这是 workflow 的一次节点调用：不要调用 xl_agent_run 派发子任务。
       项目需求：{{input.requirement}}
-      架构规格见 doc/arch_spec.md。若上下文附有「上一轮仿真结论 / 验证报告」，说明这是修正轮：先读取
-      reports/*_simulate.log 与 logs/ 下的日志定位失败原因，只修正失败部分后重新交付，并在正文说明本轮改动。
+      架构规格见 <工作区>/<项目名>/doc/arch_spec.md。若上下文附有「上一轮仿真结论 / 验证报告」，说明这是修正轮：先读取
+      <工作区>/<项目名>/reports/*_simulate.log 与 <工作区>/<项目名>/logs/ 下的日志定位失败原因，只修正失败部分后
+      重新交付，并在正文说明本轮改动。
     context: { lastMessages: 1 }
     artifacts:
-      - scripts/syn_filelist.f
-      - src/**
+      - '*/scripts/syn_filelist.f'
+      - '*/src/**'
 
   - id: rtl-verification
     kind: agent
     agent: rtl-verification
     task: |
-      针对本轮 RTL 交付完成验证计划、Testbench/UVM、scripts/sim_filelist.f、scripts/start.tcl 与
-      scripts/run_one.tcl，并实际跑通 Vivado Xsim。这是 workflow 的一次节点调用：不要调用 xl_agent_run
-      派发子任务。
+      针对本轮 RTL 交付完成验证计划、Testbench/UVM、<工作区>/<项目名>/scripts/sim_filelist.f、
+      <工作区>/<项目名>/scripts/start.tcl 与 <工作区>/<项目名>/scripts/run_one.tcl，并实际跑通 Vivado Xsim；
+      <项目名>/ 即你的项目根目录，仿真执行与 prompt 里的 ./reports/、./cov_db/ 等相对路径产物都在该目录下落盘。
+      这是 workflow 的一次节点调用：不要调用 xl_agent_run 派发子任务。
       项目需求：{{input.requirement}}
-      架构规格见 doc/arch_spec.md。
+      架构规格见 <工作区>/<项目名>/doc/arch_spec.md。
       本轮 RTL 交付文件索引（请读取索引中的文件）：
       {{artifacts.rtl-designer}}
     artifacts:
-      - scripts/sim_filelist.f
-      - scripts/start.tcl
-      - scripts/run_one.tcl
+      - '*/scripts/sim_filelist.f'
+      - '*/scripts/start.tcl'
+      - '*/scripts/run_one.tcl'
 
   - id: sim-run
     kind: script
@@ -87,17 +94,26 @@ nodes:
     script: |
       $ErrorActionPreference = 'Continue'
       $vivado = 'D:\AMDTools\2025.2\Vivado\bin\vivado.bat'
-      $logDir = Join-Path (Get-Location) 'reports'
+      # 工程目录发现：<项目名>/ 由 architect 运行期命名，取最新的 scripts/start.tcl（本轮 rtl-verification 刚写入）
+      $startTcl = @(Get-ChildItem -Path '*/scripts/start.tcl' -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1)[0]
+      $logDir = $null
+      $logFile = $null
       $result = 'FAIL'
       $reason = ''
-      New-Item -ItemType Directory -Force -Path 'logs' | Out-Null
 
-      if (-not (Test-Path $vivado)) {
+      if ($null -eq $startTcl) {
+        $reason = '缺少 <项目名>/scripts/start.tcl（应由 rtl-verification 在工程目录 scripts/ 下生成）'
+      } elseif (-not (Test-Path $vivado)) {
         $reason = "Vivado 不存在: $vivado"
-      } elseif (-not (Test-Path 'scripts/start.tcl')) {
-        $reason = '缺少 scripts/start.tcl（应由 rtl-verification 生成）'
       } else {
-        & $vivado -mode batch -source scripts/start.tcl *> 'logs/vivado_batch.log'
+        $projDir = $startTcl.Directory.Parent.FullName
+        $logDir = Join-Path $projDir 'reports'
+        $logFile = Join-Path $projDir 'logs/vivado_batch.log'
+        New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+        New-Item -ItemType Directory -Force -Path (Join-Path $projDir 'logs') | Out-Null
+
+        & $vivado -mode batch -source $startTcl.FullName *> $logFile
         $code = $LASTEXITCODE
         if ($code -ne 0) {
           $reason = "vivado 退出码 $code"
@@ -121,19 +137,21 @@ nodes:
       Write-Output "SIM_RESULT: $result"
       if ($result -ne 'PASS') {
         Write-Output "SIM_REASON: $reason"
-        if (Test-Path 'logs/vivado_batch.log') {
-          Write-Output '--- logs/vivado_batch.log (tail) ---'
-          Get-Content 'logs/vivado_batch.log' -Tail 80 -ErrorAction SilentlyContinue
+        if ($logFile -and (Test-Path -LiteralPath $logFile)) {
+          Write-Output "--- $logFile (tail) ---"
+          Get-Content -LiteralPath $logFile -Tail 80 -ErrorAction SilentlyContinue
         }
-        Get-ChildItem -Path $logDir -Filter '*_simulate.log' -File -ErrorAction SilentlyContinue | ForEach-Object {
-          Write-Output "--- $($_.Name) (tail) ---"
-          Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
+        if ($logDir) {
+          Get-ChildItem -Path $logDir -Filter '*_simulate.log' -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Output "--- $($_.Name) (tail) ---"
+            Get-Content -LiteralPath $_.FullName -Tail 80 -ErrorAction SilentlyContinue
+          }
         }
       }
       exit 0
     artifacts:
-      - 'reports/*_simulate.log'
-      - logs/vivado_batch.log
+      - '*/reports/*_simulate.log'
+      - '*/logs/vivado_batch.log'
 
   - id: sim-router
     kind: router
@@ -147,7 +165,7 @@ nodes:
     value: |
       # RTL 芯片交付结果（仿真通过）
       ## 架构规格
-      规格文件索引（规格正文见 doc/arch_spec.md）：
+      规格文件索引（规格正文见 <工作区>/<项目名>/doc/arch_spec.md）：
       {{artifacts.architect}}
       ## 架构评审
       {{nodes.reviewer}}
@@ -159,7 +177,7 @@ nodes:
     value: |
       # RTL 芯片交付结果（仿真未通过，已达最大修正轮次）
       {{nodes.fix-loop}}
-      请查看 reports/*_simulate.log 与 logs/vivado_batch.log 定位失败原因，再人工介入或重新运行。
+      请查看 <工作区>/<项目名>/reports/*_simulate.log 与 <工作区>/<项目名>/logs/vivado_batch.log 定位失败原因，再人工介入或重新运行。
 edges:
   - { id: start-to-architect, from: start, to: architect, kind: flow }
   - { id: architect-to-reviewer, from: architect, to: reviewer, kind: flow }
@@ -172,7 +190,7 @@ edges:
       {{nodes.reviewer}}
 
       【架构规格】
-      规格文件索引（规格正文请读取 doc/arch_spec.md）：
+      规格文件索引（规格正文请读取 <工作区>/<项目名>/doc/arch_spec.md，以索引实际路径为准）：
       {{artifacts.architect}}
   - { id: loop-to-designer, from: fix-loop, to: rtl-designer, kind: flow }
   - { id: designer-to-verification, from: rtl-designer, to: rtl-verification, kind: flow }
@@ -186,7 +204,7 @@ edges:
       {{nodes.sim-run}}
 
       【上一轮验证报告】
-      验证产物文件索引（请读取索引中的脚本与日志）：
+      验证产物文件索引（脚本与日志都在 <工作区>/<项目名>/ 下，请按索引中的实际路径读取）：
       {{artifacts.rtl-verification}}
   - { id: loop-to-router, from: fix-loop, to: sim-router, kind: flow }
   - id: router-to-done
