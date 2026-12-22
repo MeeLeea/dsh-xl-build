@@ -431,8 +431,11 @@ function registerUi(ctx: ClientContext): void {
   // the client: the column owns exactly one reference for as long as it is
   // mounted, so the embedded conversation keeps streaming while the board
   // holds the center column, and the session settles back down on close.
+  // The conversation facet is what makes the client fold the session's event
+  // window into a conversation at all: a reference without it only opens the
+  // history, so the embedded view would render an empty timeline.
   const retainConversation = (sessionId: SessionId): SessionReference =>
-    ctx.sessions.retain(sessionId, { source: 'xlBuildConversation' })
+    ctx.sessions.retain(sessionId, { source: 'xlBuildConversation', facets: { conversation: true } })
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,

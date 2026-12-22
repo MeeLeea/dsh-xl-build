@@ -88,6 +88,9 @@ export function wssideChatResourceProvider(sessions: ISessions): ResourceProvide
       if (isAbortRequested(options.signal)) return
       const reference = sessions.retain(sessionId, {
         source: 'wssideConversation',
+        // The conversation facet makes the client fold this session's history
+        // for the tab; the reference alone only keeps the session open.
+        facets: { conversation: true },
         signal: options.signal,
       })
       try {

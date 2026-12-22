@@ -63,7 +63,7 @@ export function ChatTab({
   const onWorkspaceSelected = async (workspaceId: WorkspaceId, adopt: WorkspaceSessionAdopter): Promise<void> => {
     const created = await sessions.create({ workspaceId })
     await sessions.refresh().catch(() => undefined)
-    const reference = sessions.retain(created, { source: 'wssideConversation' })
+    const reference = sessions.retain(created, { source: 'wssideConversation', facets: { conversation: true } })
     try {
       tab.actions.openResource(wssideChatAddress(created), { revealIfOpened: true })
       adopt(created)
