@@ -9,6 +9,11 @@
  * center column to the conversation view first, which the sidebar companion
  * needs.
  *
+ * Artifact links open inside the board: the panel's artifact column retains
+ * the Session the address names and embeds the standalone document viewer (the
+ * `artifact-view` Component Factory of the dsh-artifact-viewer plugin) beside
+ * the pages, so the board keeps the center column.
+ *
  * It also opens the ws-side optional-services scope from apply: the
  * workspace picker tab and the side conversations it opens in the right
  * sidebar. That scope waits for the resources and sidebarRightTabs services
@@ -427,6 +432,12 @@ function registerUi(ctx: ClientContext): void {
   })), 'client-ui-xl-build: @ source')
   const workspaces = ctx.get('workspaces') as XlBuildWorkspacesFace | undefined
   const wire = createWireSource(ctx, workspaces)
+  // The artifact column retains the file's Session the same way, without a
+  // facet: the embedded viewer reads through the workspace-files Remote, which
+  // resolves the path against the Session's workspace, so a live scope is all
+  // it needs.
+  const retainArtifactSession = (sessionId: SessionId): SessionReference =>
+    ctx.sessions.retain(sessionId, { source: 'xlBuildArtifact' })
   // The panel's chat column retains its bound run-owner session directly in
   // the client: the column owns exactly one reference for as long as it is
   // mounted, so the embedded conversation keeps streaming while the board
@@ -443,7 +454,7 @@ function registerUi(ctx: ClientContext): void {
     children: { 'xl-build.conversation': { kind: 'single', scope: 'session' } },
     inject: () => ({
       wire,
-      openArtifact: (address: string) => ctx.sidebarRight.openResource(address),
+      retainArtifactSession,
       retainConversation,
       // The column's session management: the session client backs the
       // picker's list, create, and catalogue refresh; the workspaces face

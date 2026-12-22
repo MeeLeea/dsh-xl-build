@@ -18,12 +18,14 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
-import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { parseFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import type { XlBuildKey } from '../locales.ts'
 import type { WireSource, XlBuildRunView, XlBuildView } from '../wire.ts'
+import { ArtifactColumn } from './ArtifactColumn.tsx'
 import { ArtifactsPage } from './ArtifactsPage.tsx'
 import { CatalogPage } from './CatalogPage.tsx'
 import { ColumnResizeHandle } from './ColumnResizeHandle.tsx'
@@ -48,6 +50,17 @@ const CHAT_COLUMN_DEFAULT_WIDTH = 440
 /** Inclusive chat column width bounds, in px. */
 const CHAT_COLUMN_MIN_WIDTH = 320
 const CHAT_COLUMN_MAX_WIDTH = 720
+
+/** The artifact column opens wide enough for a document, within the same track as the chat column. */
+const ARTIFACT_COLUMN_DEFAULT_WIDTH = 560
+const ARTIFACT_COLUMN_MIN_WIDTH = 360
+const ARTIFACT_COLUMN_MAX_WIDTH = 960
+
+/** The artifact the embedded column shows: its address and the Session whose workspace holds it. */
+interface ArtifactTarget {
+  readonly sessionId: SessionId
+  readonly address: string
+}
 
 /** How long an undefined projection reads as loading before it reports unavailable. */
 const PROJECTION_STALL_MS = 15000
@@ -77,8 +90,12 @@ function TitleGlyph(): ReactNode {
 export interface XlBuildInjected {
   /** Wire view of the most recently active session's `xlBuild` projection; re-emits on session and projection changes. */
   readonly wire: WireSource
-  /** Opens a `dsh-resource://file` artifact address in the right Sidebar (`plan.md` §7.3). */
-  readonly openArtifact: (address: string) => void
+  /**
+   * Retains the Session an artifact address names, for the embedded artifact
+   * column: the viewer resolves the file against that Session's workspace
+   * (`plan.md` §7.3). The column releases the reference when it closes.
+   */
+  readonly retainArtifactSession: (sessionId: SessionId) => SessionReference
   /** Retains one run-owner session in the client; the returned reference pins the embedded conversation column. */
   readonly retainConversation: (sessionId: SessionId) => SessionReference
   /** Session client: the conversation column lists, creates, and rebinds sessions through it. */
@@ -93,6 +110,9 @@ export interface XlBuildInjected {
 export type WorkflowPanelProps =
   PropsRuntime<'main'> &
   PropsRenderSlots<'xl-build.conversation'> &
+  // Every renderer-created component receives the factory renderer; the panel
+  // uses it to embed the standalone artifact viewer.
+  PropsRenderFactories &
   InjectFace<XlBuildInjected> &
   PropsLocale<'xl-build'>
 
@@ -147,6 +167,11 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   // rebindable by its own header controls.
   const [chatSessionId, setChatSessionId] = useState<SessionId | undefined>(undefined)
   const [chatWidth, setChatWidth] = useState(CHAT_COLUMN_DEFAULT_WIDTH)
+  // The embedded artifact column: the artifact last opened and the column
+  // width are view preferences too, so both survive tab switches and
+  // selection changes; the column stays on the file it opened with.
+  const [artifact, setArtifact] = useState<ArtifactTarget | undefined>(undefined)
+  const [artifactWidth, setArtifactWidth] = useState(ARTIFACT_COLUMN_DEFAULT_WIDTH)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const view: XlBuildView | undefined = wire.view
@@ -207,6 +232,15 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     const owner = wire.runOwners?.get(runId)
     if (owner === undefined) throw new Error(t('deleteRunNoOwner'))
     await props.archiveRunSession(owner)
+  }
+
+  // An artifact link opens the file in the panel's artifact column. The
+  // address names the Session whose workspace holds the file; an address
+  // without a Session scope has no column to open in.
+  const openArtifact = (address: string): void => {
+    const file = parseFileAddress(address)
+    if (file?.scope !== 'session') return
+    setArtifact({ sessionId: file.sessionId as SessionId, address })
   }
 
   // The title-row chat action embeds the selected run's run-root
@@ -309,7 +343,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                         graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
                         graphZoom={graphZoom}
                         onGraphZoomChange={setGraphZoom}
-                        openArtifact={props.openArtifact}
+                        openArtifact={openArtifact}
                       />
                       ))}
                   {activeTab === 'artifacts' && (run === undefined
@@ -322,7 +356,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                         runOwners={wire.runOwners}
                         onDeleteRun={deleteRun}
                         t={t}
-                        onOpen={props.openArtifact}
+                        onOpen={openArtifact}
                       />
                     ))}
                   {activeTab === 'timeline' && (run === undefined
@@ -351,6 +385,27 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
               onClose={() => { setChatSessionId(undefined) }}
               renderSlot={props.renderSlot}
               SessionProvider={props.SessionProvider}
+              t={t}
+            />
+          </>
+        )}
+        {artifact !== undefined && (
+          <>
+            <ColumnResizeHandle
+              ariaLabel={t('resizeArtifactColumn')}
+              value={artifactWidth}
+              min={ARTIFACT_COLUMN_MIN_WIDTH}
+              max={ARTIFACT_COLUMN_MAX_WIDTH}
+              onChange={setArtifactWidth}
+            />
+            <ArtifactColumn
+              address={artifact.address}
+              sessionId={artifact.sessionId}
+              retainSession={props.retainArtifactSession}
+              renderFactorySlot={props.renderFactorySlot}
+              SessionProvider={props.SessionProvider}
+              width={artifactWidth}
+              onClose={() => { setArtifact(undefined) }}
               t={t}
             />
           </>

@@ -212,20 +212,20 @@ class FakeSessions extends Service {
   }
 
   /** Retain calls the face saw, recorded so specs can assert sources and releases. */
-  readonly retainCalls: { target: string, source: string, released: boolean }[] = []
+  readonly retainCalls: { target: string, source: string, facets: Record<string, boolean> | undefined, released: boolean }[] = []
 
   /**
    * Retain a session reference: the panel's chat column goes through this to
    * keep its run-owner session live, so the fake records the source tag and
    * hands back a reference whose release flips the record.
    */
-  retain(target: string, options: { source: string }): {
+  retain(target: string, options: { source: string, facets?: Record<string, boolean> }): {
     sessionId: string
     binding: undefined
     ready: Promise<undefined>
     release: () => void
   } {
-    const call = { target, source: options.source, released: false }
+    const call = { target, source: options.source, facets: options.facets, released: false }
     this.retainCalls.push(call)
     return {
       sessionId: target,
@@ -452,7 +452,7 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
-  const sidebar = new FakeSidebarRight(ctx)
+  new FakeSidebarRight(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -467,17 +467,22 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     const unsubscribe = face.wire.subscribe(() => {})
     expect(sessions.faceSubscribe).toHaveBeenCalledTimes(1)
     unsubscribe()
-    const address = 'dsh-resource://file/session/session-1/artifacts/done/output.md'
-    face.openArtifact(address)
-    expect(sidebar.openResource).toHaveBeenCalledWith(address)
-
+    // The artifact column retains the file's Session without a facet: the
+    // embedded viewer only needs a live scope to resolve the path against,
+    // and the column releases the reference when it closes.
+    const retained = face.retainArtifactSession('session-1')
+    expect(sessions.retainCalls.at(-1)).toMatchObject({ target: 'session-1', source: 'xlBuildArtifact', facets: undefined })
+    retained.release()
+    expect(sessions.retainCalls.at(-1)?.released).toBe(true)
     // The chat column's retention goes straight through the sessions face,
-    // tagged with the xl-build conversation source; the returned reference
-    // releases without touching the rest of the face.
+    // tagged with the xl-build conversation source and holding the conversation
+    // facet (without it the client never folds the session's history into the
+    // embedded view); the returned reference releases without touching the
+    // rest of the face.
     const reference = face.retainConversation('session-1')
-    expect(sessions.retainCalls).toEqual([{ target: 'session-1', source: 'xlBuildConversation', released: false }])
+    expect(sessions.retainCalls.at(-1)).toEqual({ target: 'session-1', source: 'xlBuildConversation', facets: { conversation: true }, released: false })
     reference.release()
-    expect(sessions.retainCalls[0]?.released).toBe(true)
+    expect(sessions.retainCalls.at(-1)?.released).toBe(true)
 
     // The column's session management rides the same faces: the session
     // client backs the picker's list/create/refresh, and the workspaces
