@@ -2,13 +2,19 @@
  * The agent/workflow catalog published into each Session as a durable record.
  *
  * The client `@` source and the run board both read candidates from the
- * `xlBuild` projection, and a projection can only fold logged events — so the
- * host writes one `catalog` record per Session whenever the catalog differs
- * from what that Session already carries. Agents appear with id, name, and
- * description only; prompts never leave the host. Workflows carry the
- * deterministic Mermaid projection of the current document so the client can
- * export it without regenerating anything.
- */
+* `xlBuild` projection, and a projection can only fold logged events — so the
+* host writes one `catalog` record per Session whenever the catalog differs
+* from what that Session already carries. Agents appear with id, name,
+* description, and the full prompt so the catalog page can display the
+* definition; the `@` source reads only id, name, and description. Workflows
+* carry the
+* deterministic Mermaid projection of the current document so the client can
+* export it without regenerating anything.
+ *
+ * A Session gets its first record when it enters the store (see
+ * {@link createCatalogSeeder}), so a brand-new conversation lists its agents
+ * before the first model step.
+*/
 import { readdirSync, statSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import type { CatalogPayload, CatalogWorkflow } from './events.ts'
@@ -43,6 +49,7 @@ export function buildCatalog(
           id: node.id,
           kind: node.kind,
           ...node.kind === 'loop' ? { body: node.body } : {},
+          ...node.kind === 'agent' ? { agent: node.agent } : {},
         })),
         edges: entry.document.edges.map((edge) => ({
           id: edge.id,
@@ -55,7 +62,14 @@ export function buildCatalog(
   return {
     version: 1,
     agents: registry.listAgents().flatMap((entry) => entry.status === 'valid'
-      ? [{ id: entry.spec.id, name: entry.spec.name, description: entry.spec.description }]
+      ? [{
+        id: entry.spec.id,
+        name: entry.spec.name,
+        description: entry.spec.description,
+        prompt: entry.spec.prompt,
+        file: entry.file,
+        origin: entry.origin,
+      }]
       : []),
     workflows,
   }
@@ -81,7 +95,7 @@ export function catalogFingerprint(catalog: CatalogPayload): string {
  */
 export function catalogSourceFingerprint(deps: CatalogSourceDeps): string {
   const agents = deps.registry.listAgents().map((entry) => entry.status === 'valid'
-    ? [entry.status, entry.file, entry.spec.id, entry.spec.name, entry.spec.description]
+    ? [entry.status, entry.file, entry.spec.id, entry.spec.name, entry.spec.description, entry.spec.prompt]
     : [entry.status, entry.file, entry.error])
   const workflows = workflowDirectorySignature(deps.workflowsDir)
   return JSON.stringify({ agents, workflows })
@@ -140,5 +154,57 @@ export function createCatalogPublisher(deps: CatalogSourceDeps & {
       if (previous !== undefined && previous.content === content) return
       append(catalog)
     },
+  }
+}
+
+/** Session-store access the creation seeder needs from the composition root. */
+export interface CatalogSeedSessions<S extends object> {
+  /** The live Session for an id, or undefined once that Session left the store. */
+  get(sessionId: string): S | undefined
+  /** Make the records appended to a Session durable. */
+  flush(session: S): Promise<unknown>
+}
+
+/** What the creation seeder needs from the composition root. */
+export interface CatalogSeederDeps<S extends object> {
+  /** The publisher the step-start and run-start seeds also go through. */
+  readonly publisher: Pick<CatalogPublisher, 'ensure'>
+  /** The host Session store. */
+  readonly sessions: CatalogSeedSessions<S>
+  /** Durable write of one catalog record. */
+  readonly append: (session: S, catalog: CatalogPayload) => void
+  /** Whether the Session's log already carries a catalog, as a fork or a reopened Session does. */
+  readonly carried: (session: S) => boolean
+  /** Stable identity used in the failure report. */
+  readonly sessionId: (session: S) => string
+  /** Report one failed seed. */
+  readonly warn: (message: string) => void
+}
+
+/**
+ * Create the `session/created` listener that gives every Session entering
+ * the store without a catalog its first `catalog` record. Without it the
+ * composer's `@` popup and the run board stay empty in a brand-new
+ * conversation until its first model step.
+ *
+ * The creation announcement rejects appends until every synchronous
+ * listener has returned, so the seed waits one microtask. The record then
+ * goes through the same publisher as the step-start seed, which therefore
+ * cannot append a duplicate for that Session.
+ * @param deps - the publisher, the store, the durable write, and the failure sink.
+ * @returns the listener for `session/created`; it never rejects.
+ */
+export function createCatalogSeeder<S extends object>(deps: CatalogSeederDeps<S>): (session: S) => Promise<void> {
+  return async (session) => {
+    await Promise.resolve()
+    try {
+      if (deps.carried(session)) return
+      // A Session detached right after its announcement cannot take a record.
+      if (deps.sessions.get(deps.sessionId(session)) !== session) return
+      deps.publisher.ensure(session, (catalog) => { deps.append(session, catalog) })
+      await deps.sessions.flush(session)
+    } catch (error) {
+      deps.warn(`xl-build: session ${deps.sessionId(session)} catalog seed failed: ${String(error)}`)
+    }
   }
 }

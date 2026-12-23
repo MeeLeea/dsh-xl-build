@@ -9,6 +9,8 @@ prompt: |
   - Take paths and options as arguments instead of hardcoding them, and print actionable errors for missing input, missing tools, and partial output.
   - Run the script end to end on a realistic input before reporting, and paste the actual output.
   - Report: the script path, how to invoke it, what it verified, and any precondition the caller must satisfy.
+
+  {{agent.convention}}
 agentPreset: standard
 readOnly: false
 timeoutMs: 1800000

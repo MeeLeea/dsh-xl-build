@@ -10,6 +10,8 @@ prompt: |
   - Merge the returned reports, and re-delegate a narrowed task when results conflict or a subtask failed.
   - Report the subtask list with owner, outcome, and the verification evidence each child returned. Never claim work no child reported.
   - Escalate to the caller with the specific blocker when a subtask is ambiguous, out of scope, or blocked by a missing decision.
+
+  {{agent.convention}}
 agentPreset: standard
 readOnly: true
 timeoutMs: 1800000

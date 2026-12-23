@@ -262,6 +262,75 @@ describe('memory curation', () => {
     expect(digest).toContain('[artifact done] a.md')
     expect(digest).toContain('[output report] ' + `v`.repeat(500) + `…`)
   })
+
+  it('preserves the invariant block the curator dropped', async () => {
+    const dir = newCaseDir()
+    const block = `<!-- invariant:begin -->
+- engine ground truth
+<!-- invariant:end -->`
+    writeFileSync(join(dir, 'wf-1.md'), `header
+
+${block}
+`, 'utf8')
+    const { records, curate } = curatorFor(scriptedRunner([() => completedStructured('rewritten head')]), dir)
+    await curate()
+    const text = readFileSync(join(dir, 'wf-1.md'), 'utf8')
+    expect(text).toBe('rewritten head\n\n' + block)
+    expect(records[0]).toMatchObject({ outcome: 'updated', bytes: Buffer.byteLength(text, 'utf8') })
+  })
+
+  it('keeps the rewrite untouched when the invariant block survives verbatim', async () => {
+    const dir = newCaseDir()
+    const block = `<!-- invariant:begin -->
+- engine ground truth
+<!-- invariant:end -->`
+    writeFileSync(join(dir, 'wf-1.md'), `${block}
+`, 'utf8')
+    const rewritten = `kept head
+
+${block}
+`
+    const { curate } = curatorFor(scriptedRunner([() => completedStructured(rewritten)]), dir)
+    await curate()
+    expect(readFileSync(join(dir, 'wf-1.md'), 'utf8')).toBe(rewritten)
+  })
+
+  it('replaces a curator-edited invariant block with the engine copy', async () => {
+    const dir = newCaseDir()
+    const block = `<!-- invariant:begin -->
+- engine ground truth
+<!-- invariant:end -->`
+    writeFileSync(join(dir, 'wf-1.md'), `${block}
+`, 'utf8')
+    const edited = `head
+
+<!-- invariant:begin -->
+- tampered
+<!-- invariant:end -->
+`
+    const { curate } = curatorFor(scriptedRunner([() => completedStructured(edited)]), dir)
+    await curate()
+    const text = readFileSync(join(dir, 'wf-1.md'), 'utf8')
+    expect(text).toBe('head\n\n' + block)
+    expect(text).not.toContain('tampered')
+  })
+
+  it('trims the rewrite to keep the invariant block within the ceiling', async () => {
+    const dir = newCaseDir()
+    const block = `<!-- invariant:begin -->
+- engine ground truth
+<!-- invariant:end -->`
+    writeFileSync(join(dir, 'wf-1.md'), `${block}
+`, 'utf8')
+    // 3950 raw bytes pass the 4000 ceiling, but appending the block would not.
+    const head = `x`.repeat(3950)
+    const { curate } = curatorFor(scriptedRunner([() => completedStructured(head)]), dir)
+    await curate()
+    const text = readFileSync(join(dir, 'wf-1.md'), 'utf8')
+    expect(text.endsWith(block)).toBe(true)
+    expect(text.startsWith('x')).toBe(true)
+    expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(4000)
+  })
 })
 
 describe('built-in memory curator', () => {

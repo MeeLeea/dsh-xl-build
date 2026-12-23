@@ -29,7 +29,6 @@ export type AgentContext = z.infer<typeof AgentContextSchema>
 
 /** Edge payload representation. */
 export const EdgeKindSchema = z.enum(['flow', 'branch', 'fan-out', 'fan-in', 'loop-back', 'error'])
-export type EdgeKind = z.infer<typeof EdgeKindSchema>
 
 export const EdgeFormatSchema = z.enum(['str', 'text', 'md', 'json'])
 export type EdgeFormat = z.infer<typeof EdgeFormatSchema>
@@ -50,6 +49,39 @@ export const WorkflowEdgeSchema = z.strictObject({
   maxBytes: z.number().int().positive().optional(),
 })
 export type WorkflowEdge = z.infer<typeof WorkflowEdgeSchema>
+
+/** Role labels a declared artifact carries into the node's handoff record. */
+export const ArtifactRoleSchema = z.enum(['handoff', 'inplace', 'draft'])
+export type ArtifactRole = z.infer<typeof ArtifactRoleSchema>
+
+/**
+ * One declared artifact: a bare glob string, or an object carrying the glob
+ * plus optional display metadata and a role label. The object form is a strict
+ * object, so a misspelled field fails at parse time instead of being dropped.
+ * A string entry is equivalent to `{ glob, role: 'handoff' }`.
+ */
+export const ArtifactDeclSchema = z.union([
+  TemplateSchema,
+  z.strictObject({
+    /** Glob relative to the run's working directory; a template. */
+    glob: TemplateSchema,
+    /** Display name carried into the handoff index. */
+    title: z.string().optional(),
+    /** One-line explanation carried into the handoff index. */
+    summary: z.string().optional(),
+    role: ArtifactRoleSchema.default('handoff'),
+  }),
+])
+export type ArtifactDecl = z.infer<typeof ArtifactDeclSchema>
+
+/**
+ * The glob pattern of one artifact declaration.
+ * @param decl - one artifact declaration, in string or object form.
+ * @returns the pattern matched against the origin directory.
+ */
+export function artifactGlob(decl: ArtifactDecl): string {
+  return typeof decl === 'string' ? decl : decl.glob
+}
 
 const BaseNodeShape = {
   id: IdSchema,
@@ -79,11 +111,24 @@ export const AgentNodeSchema = z.strictObject({
   outputSchema: z.record(z.string(), z.unknown()).optional(),
   /**
    * Files this node is expected to leave behind, as glob patterns relative to
-   * the run's working directory. Each entry is a template so a pattern can
-   * cite input params or earlier node results; the engine resolves matching
-   * files into clickable artifacts when the node completes.
+   * the run's working directory — or as `{ glob, title?, summary?, role? }`
+   * objects carrying handoff metadata. Each glob is a template so a pattern
+   * can cite input params or earlier node results; the engine resolves
+   * matching files into clickable artifacts when the node completes.
    */
-  artifacts: z.array(TemplateSchema).default([]),
+  artifacts: z.array(ArtifactDeclSchema).default([]),
+  /**
+   * Upstream node ids whose handoff indexes and summaries this node injects
+   * into its task. Additive: it never replaces edges or `context`.
+   */
+  inputs: z.array(IdSchema).default([]),
+  /**
+   * Declares that this node's out-edge handoff may go undeclared, silencing
+   * the V19 warning when artifact handoff is on.
+   */
+  allowUndeclaredArtifacts: z.boolean().default(false),
+  /** Node-level summary for the node's handoff manifest; a template. */
+  summary: TemplateSchema.optional(),
 })
 
 export const ScriptNodeSchema = z.strictObject({
@@ -96,8 +141,18 @@ export const ScriptNodeSchema = z.strictObject({
   script: z.string().min(1).optional(),
   args: z.array(z.string()).default([]),
   stdin: z.enum(['edges', 'none']).default('none'),
-  /** Files this script leaves behind, as glob patterns relative to the run's working directory. */
-  artifacts: z.array(TemplateSchema).default([]),
+  /**
+   * Environment variables for the command, keyed by variable name. Each value
+   * is a template, so a script can read input params or earlier node results
+   * without quoting them into the command line.
+   */
+  env: z.record(z.string(), TemplateSchema).default({}),
+  /**
+   * Files this script leaves behind, as glob patterns relative to the run's
+   * working directory — or as `{ glob, title?, summary?, role? }` objects
+   * carrying handoff metadata, exactly as on an `agent` node.
+   */
+  artifacts: z.array(ArtifactDeclSchema).default([]),
 }).refine(
   (node) => (node.command === undefined) !== (node.script === undefined),
   { message: 'exactly one of command or script is required' },
@@ -108,8 +163,11 @@ export const ToolNodeSchema = z.strictObject({
   kind: z.literal('tool'),
   /** Host tool name to invoke. */
   tool: z.string().min(1),
-  /** Tool arguments as templates. */
-  args: z.record(z.string(), z.string()).default({}),
+  /**
+   * Tool arguments. A string value is a template rendered before the call;
+   * every other JSON value is passed through unchanged.
+   */
+  args: z.record(z.string(), z.json()).default({}),
 })
 
 export const RouterNodeSchema = z.strictObject({
@@ -154,7 +212,6 @@ export const AskOptionSpecSchema = z.strictObject({
   label: z.string().min(1),
   description: z.string().optional(),
 })
-export type AskOptionSpec = z.infer<typeof AskOptionSpecSchema>
 
 /** One question an ask node puts to the run's initiating user. */
 export const AskQuestionSpecSchema = z.strictObject({
@@ -166,7 +223,6 @@ export const AskQuestionSpecSchema = z.strictObject({
   /** Answer choices; absent lets the user answer free-form. */
   options: z.array(AskOptionSpecSchema).min(1).optional(),
 })
-export type AskQuestionSpec = z.infer<typeof AskQuestionSpecSchema>
 
 export const AskNodeSchema = z.strictObject({
   ...BaseNodeShape,
@@ -202,7 +258,6 @@ export const WorkflowNodeSchema = z.discriminatedUnion('kind', [
   NoteNodeSchema,
 ])
 export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>
-export type WorkflowNodeKind = WorkflowNode['kind']
 
 export const WorkflowDefaultsSchema = z.strictObject({
   nodeTimeoutMs: z.number().int().positive().default(600_000),
@@ -221,6 +276,11 @@ const WorkflowDocumentRawSchema = z.strictObject({
   description: z.string().optional(),
   entry: IdSchema,
   defaults: WorkflowDefaultsSchema.optional(),
+  /**
+   * Tool names this document may call, a subset of the host's `allowedTools`.
+   * Absent uses every tool the host allows; an empty list forbids tool nodes.
+   */
+  tools: z.array(z.string().min(1)).optional(),
   nodes: z.array(WorkflowNodeSchema).min(1),
   edges: z.array(WorkflowEdgeSchema),
   outputs: z.record(z.string(), z.string()).default({}),

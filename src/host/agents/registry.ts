@@ -6,7 +6,7 @@
  * it never blocks the other definitions. Reload replaces the registry snapshot,
  * so a run that already started keeps the `AgentSpec` object it captured.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, watch } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { load as loadYaml } from 'js-yaml'
@@ -17,6 +17,9 @@ import type { AgentSpec } from './spec.ts'
 /** Extensions the agent directory loader accepts. */
 export const AGENT_FILE_EXTENSIONS: ReadonlySet<string> = new Set(['.yml', '.yaml', '.json'])
 
+/** Which definition directory an agent loads from: the watched user directory or the shipped one. */
+export type AgentOrigin = 'user' | 'builtIn'
+
 /**
  * Local watcher debounce. This is a refresh cadence, not a deployment
  * difference, so it stays out of `Config`.
@@ -25,8 +28,22 @@ export const RELOAD_DEBOUNCE_MS = 150
 
 /** One loaded definition file, either usable or diagnosed. */
 export type AgentRegistryEntry =
-  | { readonly status: 'valid', readonly file: string, readonly spec: AgentSpec }
-  | { readonly status: 'invalid', readonly file: string, readonly error: string }
+  | { readonly status: 'valid', readonly origin: AgentOrigin, readonly file: string, readonly spec: AgentSpec }
+  | { readonly status: 'invalid', readonly origin: AgentOrigin, readonly file: string, readonly error: string }
+
+/** Where one agent's definition file lives, resolved for the catalog page's editor. */
+export interface AgentDefinitionLocation {
+  /** Which directory holds the file. */
+  readonly origin: AgentOrigin
+  /** File name inside that directory, as the registry loaded it. */
+  readonly file: string
+  /** Absolute path the editor reads and writes back. */
+  readonly absolutePath: string
+  /** Modification time at resolution; the write route refuses to overwrite a different file. */
+  readonly mtimeMs: number
+  /** File size in bytes at resolution. */
+  readonly size: number
+}
 
 /** Read-only view of the current agent definitions. */
 export interface AgentRegistry {
@@ -34,6 +51,12 @@ export interface AgentRegistry {
   listAgents(): readonly AgentRegistryEntry[]
   /** Resolve one agent by id against the current snapshot. */
   resolveAgent(id: string): AgentSpec | undefined
+  /**
+   * Resolve one agent's definition file location against the current snapshot.
+   * The path never comes from the caller: it is the exact file the snapshot
+   * loaded, so the editor cannot be pointed at an arbitrary file.
+   */
+  locateAgent(id: string): AgentDefinitionLocation | undefined
   /**
    * Observe snapshot reloads: the listener runs after each reload that
    * replaces the entries. The returned disposer removes the listener.
@@ -52,7 +75,7 @@ function describe(error: unknown): string {
 }
 
 /** Format zod issues as `path: message` pairs for a readable file error. */
-function formatIssues(error: { issues: { path: PropertyKey[], message: string }[] }): string {
+export function formatIssues(error: { issues: { path: PropertyKey[], message: string }[] }): string {
   return error.issues
     .map((issue) => `${issue.path.length > 0 ? issue.path.join('.') : '<root>'}: ${issue.message}`)
     .join('; ')
@@ -107,7 +130,7 @@ function mergeBuiltIn(user: AgentRegistryEntry[], builtIn: AgentRegistryEntry[])
  * @param dir - absolute agents directory.
  * @returns one entry per accepted-extension file, sorted by file name.
  */
-export function loadAgentDirectory(dir: string): AgentRegistryEntry[] {
+export function loadAgentDirectory(dir: string, origin: AgentOrigin): AgentRegistryEntry[] {
   let names: string[]
   try {
     names = readdirSync(dir, { withFileTypes: true })
@@ -127,21 +150,21 @@ export function loadAgentDirectory(dir: string): AgentRegistryEntry[] {
     try {
       parsed = parseDocument(readFileSync(join(dir, file), 'utf8'), file)
     } catch (error) {
-      entries.push({ status: 'invalid', file, error: `${file}: ${(error as Error).message}` })
+    entries.push({ status: 'invalid', origin, file, error: `${file}: ${(error as Error).message}` })
       continue
     }
     const result = AgentSpecSchema.safeParse(parsed)
     if (!result.success) {
-      entries.push({ status: 'invalid', file, error: `${file}: ${formatIssues(result.error)}` })
+    entries.push({ status: 'invalid', origin, file, error: `${file}: ${formatIssues(result.error)}` })
       continue
     }
     const previous = owners.get(result.data.id)
     if (previous !== undefined) {
-      entries.push({ status: 'invalid', file, error: `${file}: duplicate agent id "${result.data.id}" (already defined in ${previous})` })
+    entries.push({ status: 'invalid', origin, file, error: `${file}: duplicate agent id "${result.data.id}" (already defined in ${previous})` })
       continue
     }
     owners.set(result.data.id, file)
-    entries.push({ status: 'valid', file, spec: result.data })
+    entries.push({ status: 'valid', origin, file, spec: result.data })
   }
   return entries
 }
@@ -170,18 +193,18 @@ export function createAgentRegistry(
   mkdirSync(dir, { recursive: true })
 
   const builtInEntries = builtIn === undefined ? [] : (() => {
-    const loaded = loadAgentDirectory(builtIn.dir)
+    const loaded = loadAgentDirectory(builtIn.dir, 'builtIn')
     const broken = loaded.find((entry) => entry.status === 'invalid')
     if (broken !== undefined) throw new Error(`built-in agent definition is invalid: ${broken.error}`)
     return loaded
   })()
-  let entries = mergeBuiltIn(loadAgentDirectory(dir), builtInEntries)
+  let entries = mergeBuiltIn(loadAgentDirectory(dir, 'user'), builtInEntries)
   const listeners = new Set<() => void>()
   let timer: ReturnType<typeof setTimeout> | undefined
   const reload = (): void => {
     let next: AgentRegistryEntry[]
     try {
-      next = mergeBuiltIn(loadAgentDirectory(dir), builtInEntries)
+    next = mergeBuiltIn(loadAgentDirectory(dir, 'user'), builtInEntries)
     } catch (error) {
       // Reload runs from a debounce timer and a watcher error handler, so a
       // rethrow here would escape as an uncaught exception. Keep the previous
@@ -220,6 +243,18 @@ export function createAgentRegistry(
     resolveAgent: (id) => {
       const entry = entries.find((candidate) => candidate.status === 'valid' && candidate.spec.id === id)
       return entry?.status === 'valid' ? entry.spec : undefined
+    },
+    locateAgent: (id) => {
+      const entry = entries.find((candidate) => candidate.status === 'valid' && candidate.spec.id === id)
+      if (entry?.status !== 'valid') return undefined
+      const absolutePath = join(entry.origin === 'builtIn' && builtIn !== undefined ? builtIn.dir : dir, entry.file)
+      let stats: ReturnType<typeof statSync>
+      try {
+        stats = statSync(absolutePath)
+      } catch {
+        return undefined
+      }
+      return { origin: entry.origin, file: entry.file, absolutePath, mtimeMs: stats.mtimeMs, size: stats.size }
     },
     onChange: (listener) => {
       listeners.add(listener)

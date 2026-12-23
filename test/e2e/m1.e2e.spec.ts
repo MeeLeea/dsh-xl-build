@@ -1,5 +1,5 @@
 /**
- * M1 acceptance (doc/impl-plan.md §3.2 M1-6): one real model turn resolves a
+ * One real model turn resolves a
  * `@subagent` mention, calls `xl_agent_run`, and the child's completion is
  * delivered back into the parent session; `/workflow list` runs the real
  * command path. Self-skips without DEEPSEEK_API_KEY.
@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -40,6 +41,7 @@ async function mount(workdir: string): Promise<Context> {
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(CommandRuntime)
   await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(DeepSeekAuth)
   await ctx.plugin(LlmDeepSeek, { models: [{ id: 'deepseek-v4-flash' }] })
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
@@ -58,7 +60,6 @@ function configFor(workdir: string): Config {
     maxSteps: 50,
     scriptTimeoutMs: 120_000,
     allowedScriptRuntimes: ['shell', 'ptc'],
-    retryableToolErrors: [],
     wirePreviewBytes: 2_048,
     recentRuns: 5,
     persistRuns: false,
@@ -131,7 +132,7 @@ describe.skipIf(!process.env.DEEPSEEK_API_KEY)('m1 e2e: real model delegates thr
     roots.push(workdir)
     writeFixtures(workdir)
     const ctx = await mount(workdir)
-    apply(ctx, configFor(workdir))
+    await apply(ctx, configFor(workdir))
     const agent = await ctx.agentLoop.create(
       SessionId(randomUUID()),
       { provider: 'deepseek-official', model: 'deepseek-v4-flash' },

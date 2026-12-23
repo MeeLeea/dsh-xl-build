@@ -42,7 +42,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 /workflow export <id> --mermaid           # 导出 plan.md §6.6 的 mermaid 文本
 ```
 
-`run` 默认开独立会话执行整张图；运行完成会向发起会话发一条 follow-up（runId + 摘要 + 产出链接）。`--self <nodeId>` 把该节点标记为 `self: true`——子智能体在父会话可见、可继续对话（注意下文“self 的记忆限制”）。
+`run` 以发起会话为 run-root 执行整张图（workflow agent 是发起会话的可继续子会话，可从顶栏智能体菜单打开）；运行完成会在本会话发出一条 follow-up（runId + 摘要 + 产出链接）。`--self <nodeId>` 把该节点标记为 `self: true`——子智能体在父会话可见、可继续对话（注意下文“self 的记忆限制”）。
 
 运行看板（会话侧栏）展示活跃 Run 与最近已结束 Run：节点状态、耗时、输出预览、错误详情、入边载荷；节点产物一行是 `dsh-resource://` 链接，点击在侧栏打开；工具栏可复制/下载 mermaid。
 
@@ -74,7 +74,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 }
 ```
 
-节点种类：`input` / `agent` / `script` / `tool` / `router` / `join` / `loop` / `subworkflow` / `output` / `note`；边种类：`flow` / `branch` / `fan-out` / `fan-in` / `loop-back` / `error`。字段与校验规则以 [doc/plan.md](plan.md) §6 为准（V1–V17）。
+节点种类：`input` / `agent` / `script` / `tool` / `router` / `join` / `loop` / `subworkflow` / `output` / `note`；边种类：`flow` / `branch` / `fan-out` / `fan-in` / `loop-back` / `error`。字段与校验规则以 [doc/plan.md](plan.md) §6 为准（V1–V22）。
 
 ### Python DSL
 
@@ -126,10 +126,11 @@ workflow.edge("start", "research")
 | `runsDir` | `.dsh/xl-build/runs` | Run 产物目录（`persistRuns` 开启时） |
 | `maxConcurrentNodes` | `4` | 单个 Run 内同时执行的节点数 |
 | `maxConcurrentAgentTools` | `4` | `xl_agent_run` 路径同时未结算的激活数 |
-| `runTimeoutMs` | `1800000` | 单个 Run 的墙钟预算 |
+| `runTimeoutMs` | `3600000` | 单个 Run 的墙钟预算 |
 | `maxSteps` | `200` | 单个 Run 的引擎步数上限（跨帧累计） |
 | `scriptTimeoutMs` | `120000` | 单个 script 节点的墙钟预算 |
 | `allowedScriptRuntimes` | `['shell', 'ptc']` | script 节点允许请求的 runtime 白名单 |
+| `allowedTools` | `[]` | tool 节点允许调用的宿主工具名白名单；空数组表示禁用全部 tool 节点（文档级 `tools` 只能收窄） |
 | `retryableToolErrors` | `[]` | 允许重试的工具错误码；空数组表示从不重试 |
 | `wirePreviewBytes` | `2048` | 投影里单个节点输出预览的字节预算 |
 | `recentRuns` | `5` | 投影保留的已结束 Run 数 |
@@ -139,25 +140,49 @@ workflow.edge("start", "research")
 | `memoryMaxBytes` | `16000` | 单个工作流记忆文件的字节上限（读截断与写门槛共用） |
 | `memoryCurator` | `memory-curator` | 策展记忆的 agent spec id（内置定义，同名用户定义优先） |
 | `presetIdPrefix` | `xl-` | 把每个 agent spec id 注册为 dsh agent preset 时前置的命名空间 |
-| `runRootProvider` | （继承发起会话） | `/workflow run` 休眠根会话的 LLM 适配器 id；workflow 子代理从它继承路由 |
-| `runRootModel` | （继承发起会话） | 根会话的模型 id |
+| `runRootProvider` | （继承发起会话） | 固定 workflow 子代理的 LLM 适配器 id；不填则跟随发起会话当前使用的 provider |
+| `runRootModel` | （继承发起会话） | 固定 workflow 子代理的模型 id；不填则跟随发起会话当前使用的 model |
+| `artifactHandoff` | `off` | 节点产出文件的交接模式：`off`（默认，只扫链接）/ `reference`（记 path/bytes/SHA-256，下游读 origin）/ `copy`（另复制进 Run 目录） |
+| `artifactMaxBytes` | `8388608`（8 MiB） | 单个交接文件的字节上限；超限降级为引用 |
+| `artifactMaxTotalBytes` | `67108864`（64 MiB） | 单个节点已复制交接文件的总字节上限；超限降级为引用 |
+| `artifactIndexMaxBytes` | `64000` | `{{artifacts.*.files}}` 索引渲染的字节预算 |
+| `keepScratch` | `false` | Run 结算后是否保留 `scratch/` 草稿区（默认删除） |
+| `artifactAttemptHistory` | `1` | 每个节点保留的 `attempts/<round>-<attempt>/` manifest 份数 |
 
 ## 产出与链接行为
 
-- 每次 Run 独立目录：`<runsDir>/<runId>/` 下 `workflow.json`（启动时快照）、`journal.jsonl`（全部事件）、`artifacts/<nodeId>/`（节点产物文件）。`persistRuns: false` 时只保留内存态 journal。
+- 每次 Run 独立目录：`<runsDir>/<runId>/` 下 `workflow.json`（启动时快照）、`journal.jsonl`（全部事件，journal 是唯一真源）、`artifacts/<nodeId>/`（`output` 节点产物文件）、`outputs/<nodeId>.json`（节点输出，供断点重试复用）。`artifactHandoff` 非 `off` 时另写派生的 manifest 视图：`manifest.json`（Run 根索引）、`nodes/<nodeId>/manifest.json`（节点最新 manifest）、`nodes/<nodeId>/attempts/<round>-<attempt>/manifest.json`（按 `artifactAttemptHistory` 保留最新 N 份）、`copy` 模式下 `nodes/<nodeId>/files/…`、`scratch/`（草稿区）、`subworkflows/<nodeId>/<childRunId>/`（子 Run 独立目录）。`persistRuns: false` 时只保留内存态 journal 与内存态 manifest 视图。
 - 节点产物以 `dsh-resource://file/session/<会话>/<runsDir>/<runId>/...` 地址出现在看板节点详情里，点击经侧栏打开；地址由宿主生成，客户端原样打开。
-- `agent` / `script` 节点可用 `artifacts` 字段声明产出文件（glob pattern 相对 Run 工作目录，可用 `*` / `**` 与 `{{...}}` 模板；详见 [workflow/README.md](../workflow/README.md) 的「节点字段」）：节点完成后引擎扫描命中文件，按同样的地址形式上报——看板节点详情出现可点开的链接，完成 follow-up 以 `Files: ` 行摘要。没写出来的文件只是不出现在列表里，不影响节点成败。
-- 运行完成向发起会话发 follow-up：文本含 runId、各节点一行摘要、产物路径与链接。
+- `agent` / `script` 节点可用 `artifacts` 声明产出文件：每条是 glob 字符串或 `{ glob, title?, summary?, role? }` 对象（`role` 取 `handoff` / `inplace` / `draft`，默认 `handoff`；同一文件归声明顺序最靠前的声明）。glob 相对 Run 工作目录，可用 `*` / `**` 与 `{{...}}` 模板；详见 [workflow/README.md](../workflow/README.md) 的「节点字段」。节点完成后引擎扫描命中文件，按同样的地址形式上报——看板节点详情出现可点开的链接（完成通知不枚举产物清单，以 run 卡片为准）。没写出来的文件只是不出现在列表里，不影响节点成败。`artifactHandoff` 非 `off` 时另按 `role` 分类、记摘要并写交接 manifest 与索引（见下文「产物交接」）。
+- 运行完成向发起会话发 follow-up：文本含 runId 与结果、首个产物路径（若有）与失败原因，末尾附「向用户转述即可、勿调查」的行为指令；产物完整清单以 run 卡片与 `/workflow list` 为准。
 - Run 进行中，全部事件记录同时镜像进发起会话：聊天时间线把它们折叠成一张实时 Run 卡片（各节点状态、memory 摘要、最终 outcome），在发起它的会话里即可追踪，不必打开看板。镜像是尽力而为——发起会话中途关闭只停止镜像，不影响 Run 本体与落盘 journal。
 - mermaid 文本由宿主按 [plan.md](plan.md) §6.6 的固定投影生成（`/workflow export` 与看板工具栏的复制/下载 `.mmd` 同一来源），形状不随版本漂移。
 - 看板输出预览按 `wirePreviewBytes` 截断；完整输出在产物文件与 journal 里。
 
+## 产物交接
+
+`artifactHandoff`（默认 `off`）决定节点声明的产出文件如何在下游可用——完整字段与 manifest 结构见 [workflow/README.md](../workflow/README.md) 的「产物交接与运行目录」，这里只给使用者视图的要点：
+
+- **`off`（默认）**：只做只读扫描，命中文件作为链接进 journal 与 Run summary；不写 manifest，`{{artifacts.*}}` 与 `{{run.scratchDir}}` 渲染为空，V19 不触发。
+- **`reference`**：每个命中文件记录 origin 相对 `path`、字节大小与 SHA-256 写进节点 manifest；下游仍读 origin 文件，摘要用于**检测**改写（不是恢复）。
+- **`copy`**：在 `reference` 基础上把 `handoff` 文件复制进 Run 目录，条目带 `storedPath` 与 `copied: true`，读取规则 `storedPath ?? path`。单文件超 `artifactMaxBytes`、单节点复制总量超 `artifactMaxTotalBytes` 的文件优雅降级为引用；内容不截断、节点不失败。
+
+**manifest 与索引**：journal 是唯一真源，`nodes/<nodeId>/manifest.json`、Run 根 `manifest.json` 与 `{{artifacts.*}}` 都是它的派生视图；`{{artifacts.<nodeId>}}` 是紧凑索引串，`.files` 是 `{ files, truncated }` 对象（按 `artifactIndexMaxBytes` 截断），`.list` 是 `handoff` 路径，`.summary` 是节点摘要。所引用的节点必须是当前节点的祖先 agent/script（V20），且不得引用自身（V21）。
+
+**`inputs`**：`agent` 节点可用 `inputs`（上游节点 id 数组）把对应节点的交接索引注入自己的任务文本；无交接或未结算的 id 注入为空。
+
+**子 Run**：`subworkflow` 交接开启时在 `subworkflows/<nodeId>/<childRunId>/` 建独立目录与 journal，父 Run 的 journal 不接收子记录，父 manifest 只收集子 Run 的 `handoff` 条目（`storedPath` 带该前缀、`copied: false`）。孤儿恢复会扫描嵌套 journal。
+
+**scratch 与禁用模板**：交接开启时 `scratch/` 是草稿区，Run 结算默认删除，`keepScratch: true` 保留。`{{run.scratchDir}}` 仅在 `runsDir` 位于 Run 工作目录内时启用；否则沙箱拒绝写入，启动时打一条警告并禁用该根（渲染为空）。
+
+**校验严重度**：V1–V18 与 V20–V22 是 error，V19（有出边但未声明 artifacts 的 agent，仅在交接开启时）是 warning。`/workflow validate` 报告 warning 但成功退出；`/workflow run` 只在存在 error 时拒绝。
+
 ## 示例：从零跑通 release-demo
 
-1. 保存两个子智能体定义到 `agents/`（字段与 README 的 agent 段一致；[test/fixtures/agents/](../test/fixtures/agents/) 有同样的文件，被测试套件解析）：
+1. 保存两个子智能体定义到 `agents/`（字段与 README 的 agent 段一致；[test/fixtures/agents/](../test/fixtures/agents/) 有同样的文件，被测试套件解析；`prompt` 里可放 `{{agent.convention}}` 占位符标记「工作流智能体公约」的插入位置，详见 [agents/README.md](../agents/README.md)）：
 
-```yaml
-id: researcher
+   ```yaml
+   id: researcher
 name: Researcher
 description: 收集资料并输出要点清单。
 prompt: You are a researcher. Investigate the given topic and output a concise bullet list of findings.

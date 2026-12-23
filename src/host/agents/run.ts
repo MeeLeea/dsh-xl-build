@@ -9,36 +9,33 @@
  */
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
+import type { SubagentActivationSpec as HostSubagentActivationSpec, SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ActivationGate, GatedActivation } from './gate.ts'
 import type { AgentSpec } from './spec.ts'
+import { stripAgentConventionPlaceholders } from './convention.ts'
 
-/** Read-only declaration prefixed to a child's prompt (`plan.md` §5.2). */
+/** Read-only declaration prefixed to a child's prompt. */
 export const READ_ONLY_PREFIX = 'Read-only mode: report findings and do not modify files, '
   + 'and do not run commands that change state.'
 
-/** One activation request, structurally the host delegation request minus label/signal. */
-export interface SubagentActivationRequest<P> {
-  readonly prompt: SubagentStartRequest['prompt']
-  readonly parent: P
-  readonly cwd?: string
-  readonly agentPreset?: string
-  readonly agentOptions?: AgentOptions
-  readonly outputSchema?: ObjectJsonSchema
+/**
+ * The delegation fields of one activation: the host start request without its
+ * label and signal carriers, with the parent kept generic so the same runner
+ * serves the tool path and the engine path and tests can stub it.
+ */
+export type SubagentActivationRequest<P> = Omit<SubagentStartRequest, 'label' | 'signal' | 'parent'> & {
+  parent: P
 }
 
-/** One managed activation to start on a subagent provider. */
-export interface SubagentActivationSpec<P> {
-  readonly provider: string
-  readonly label: string
-  readonly request: SubagentActivationRequest<P>
-  readonly signal: AbortSignal
-  readonly delivery: 'parent' | 'caller'
-}
+/**
+ * The host activation spec with the parent widened to the runner's type
+ * parameter: the composition binds `Agent`, and tests stub other parents.
+ */
+export type SubagentActivationSpec<P> = Omit<HostSubagentActivationSpec, 'parent'> & { parent: P }
 
-/** The subagent start face the runner consumes. */
+/** The subagent start face the runner consumes: the host runtime's flattened activation spec. */
 export interface SubagentStartPort<P> {
   startActivation(spec: SubagentActivationSpec<P>): Promise<GatedActivation<SubagentResult>>
 }
@@ -52,6 +49,17 @@ export interface AgentRunInput<P> {
   readonly parent: P
   readonly signal: AbortSignal
   readonly delivery: 'parent' | 'caller'
+  /**
+   * Per-activation LLM route replacing the one inherited from the parent;
+   * the agent spec's own model still wins over it.
+   */
+  readonly route?: AgentRouteOverride
+}
+
+/** A fully specified LLM route applied to one activation. */
+export interface AgentRouteOverride {
+  readonly provider: string
+  readonly model: string
 }
 
 /** One started activation: its child id and the promise of its terminal result. */
@@ -63,6 +71,11 @@ export interface AgentExecution {
    * subagent seam's own settlement contract.
    */
   readonly result: Promise<SubagentResult>
+  /**
+   * Cancel the activation: its result settles as aborted even when the child
+   * itself is hung. Idempotent and safe after the result has settled.
+   */
+  readonly dispose: () => Promise<void>
 }
 
 /** The only entry point that starts an agent activation. */
@@ -88,7 +101,10 @@ export interface AgentRunner<P> {
  * @returns the child's user message content.
  */
 export function buildPromptBlocks(spec: AgentSpec, task: string): SubagentStartRequest['prompt'] {
-  const role = spec.readOnly ? `${READ_ONLY_PREFIX}\n\n${spec.prompt}` : spec.prompt
+  // The workflow path has already replaced the convention placeholder. Every
+  // other path drops it: a child there may legitimately message its caller.
+  const prompt = stripAgentConventionPlaceholders(spec.prompt)
+  const role = spec.readOnly ? `${READ_ONLY_PREFIX}\n\n${prompt}` : prompt
   return [
     { type: 'text', text: role },
     { type: 'text', text: task },
@@ -115,6 +131,7 @@ export function buildAgentOptions(spec: AgentSpec): AgentOptions | undefined {
  * @param task - the task text.
  * @param parent - the spawning agent.
  * @param cwd - the resolved working directory, when any.
+ * @param route - LLM route replacing the parent-inherited one, when any.
  * @returns the request handed to the subagent provider.
  */
 export function buildActivationRequest<P>(
@@ -122,8 +139,12 @@ export function buildActivationRequest<P>(
   task: string,
   parent: P,
   cwd: string | undefined,
+  route?: AgentRouteOverride,
 ): SubagentActivationRequest<P> {
-  const options = buildAgentOptions(spec)
+  const specOptions = buildAgentOptions(spec)
+  // A route override supplies the inherited defaults; the spec's own model
+  // fields still win over it.
+  const options: AgentOptions | undefined = route === undefined ? specOptions : { ...route, ...specOptions }
   let outputSchema: ObjectJsonSchema | undefined
   if (spec.outputSchema !== undefined) {
     // The provider re-validates at start; fail early with the same readable violations.
@@ -150,12 +171,12 @@ export function createAgentRunner<P>(port: SubagentStartPort<P>, gate: Activatio
   const live = new Set<GatedActivation<SubagentResult>>()
   return {
     async start(input) {
-      const request = buildActivationRequest(input.spec, input.task, input.parent, input.cwd)
+      const request = buildActivationRequest(input.spec, input.task, input.parent, input.cwd, input.route)
       const activation = await gate.start(input.signal, async (release) => {
         const started = await port.startActivation({
           provider: input.spec.provider,
           label: input.spec.name,
-          request,
+          ...request,
           signal: input.signal,
           delivery: input.delivery,
         })
@@ -176,7 +197,7 @@ export function createAgentRunner<P>(port: SubagentStartPort<P>, gate: Activatio
           live.delete(activation)
         },
       )
-      return { childId: activation.childId, result: activation.result }
+      return { childId: activation.childId, result: activation.result, dispose: () => activation.dispose() }
     },
     async disposeAll() {
       const pending = [...live]

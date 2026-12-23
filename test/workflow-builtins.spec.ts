@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { runWorkflowCommand } from '../src/host/commands/workflow.ts'
-import type { WorkflowRunRuntime } from '../src/host/workflow/run.ts'
+import type { WorkflowRunRuntime } from '../src/host/workflow/contracts.ts'
 import { parseWorkflowText } from '../src/host/workflow/loaders.ts'
 import { validateWorkflow } from '../src/host/workflow/validate.ts'
 import {

@@ -1,31 +1,21 @@
 /**
  * Retry policy for node failures.
  *
- * Two independent gates: the failure class, and — for tool failures — whether
- * the reporting code is whitelisted in `Config.retryableToolErrors`. The
- * whitelist defaults to empty, so tool errors are never retried unless a
- * deployment opts specific codes in; `deterministic` and `auth` failures are
- * never retried because repeating them cannot change the outcome.
+ * Two gates: the failure class, and the node's attempt cap. `deterministic`
+ * and `auth` failures are never retried because repeating them cannot change
+ * the outcome. Tool-error codes are settled before a failure reaches this
+ * policy: the tool executor reports only a whitelisted code as `transient`
+ * (see `tool-failure.ts`), so this policy never widens what may retry.
  */
-import type { NodeErrorClass } from '../events.ts'
-
-/** Why a retry was refused, for the journal and the run report. */
-export type RetryRefusal =
-  | 'not-retryable-class'
-  | 'attempts-exhausted'
-  | 'tool-error-not-whitelisted'
+import type { NodeErrorClass, RetryRefusal } from '../events.ts'
 
 /** What one retry decision needs. */
 export interface RetryDecisionInput {
   readonly errorClass: NodeErrorClass
-  /** Code reported by the failing tool, when the failure came from a tool. */
-  readonly errorCode?: string
   /** Attempts made so far, one-based. */
   readonly attempt: number
   /** Attempt cap for this node (`node.maxAttempts ?? document.defaults.maxAttempts`). */
   readonly maxAttempts: number
-  /** Tool error codes allowed to retry; empty means tool errors never retry. */
-  readonly retryableToolErrors: readonly string[]
 }
 
 /** The retry decision plus the reason when it is refused. */
@@ -43,9 +33,6 @@ const PERMANENT_CLASSES: ReadonlySet<NodeErrorClass> = new Set(['deterministic',
  */
 export function shouldRetry(input: RetryDecisionInput): RetryDecision {
   if (PERMANENT_CLASSES.has(input.errorClass)) return { retry: false, reason: 'not-retryable-class' }
-  if (input.errorCode !== undefined && !input.retryableToolErrors.includes(input.errorCode)) {
-    return { retry: false, reason: 'tool-error-not-whitelisted' }
-  }
   if (input.attempt >= input.maxAttempts) return { retry: false, reason: 'attempts-exhausted' }
   return { retry: true }
 }

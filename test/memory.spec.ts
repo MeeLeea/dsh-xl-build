@@ -15,7 +15,9 @@ import type { AgentRunInput, AgentRunner } from '../src/host/agents/run.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import { readMemory, type ReadMemoryOptions } from '../src/host/workflow/memory.ts'
-import { createRunArtifactStore, startWorkflowRun, type WorkflowRunLimits, type WorkflowRunServices } from '../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
+import type { WorkflowRunLimits, WorkflowRunServices } from '../src/host/workflow/contracts.ts'
+import { startWorkflowRun } from '../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../src/host/events.ts'
 
 const LIMITS: WorkflowRunLimits = {
@@ -24,7 +26,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 5000,
   scriptTimeoutMs: 1000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 /** The completed result a stub child ends with. */
@@ -83,6 +84,8 @@ function testHarness(runner: AgentRunner<Agent>, readMemory: (workflowId: string
     }),
     record: async (name, payload) => { records.push({ name, payload }) },
     artifacts: createRunArtifactStore({ runsDir: '', runId: 'run-mem', persistRuns: false, sessionId: 'run-root-session', cwd: process.cwd() }),
+    artifactsFor: () => createRunArtifactStore({ runsDir: '', runId: 'run-mem-child', persistRuns: false, sessionId: 'run-root-session', cwd: process.cwd() }),
+    recordFor: () => async (name, payload) => { records.push({ name, payload }) },
     loadSubworkflow: (id) => { throw new Error(`workflow "${id}" is not saved`) },
     readMemory,
   }

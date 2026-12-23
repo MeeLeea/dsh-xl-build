@@ -15,12 +15,15 @@ import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/c
 
 /** Protocol record names of the xl-build run family (mirrors src/host/events.ts). */
 const RUN_START = 'plugin:xl-build/run-start'
+const RUN_RETRIED = 'plugin:xl-build/run-retried'
 const NODE_START = 'plugin:xl-build/node-start'
 const NODE_END = 'plugin:xl-build/node-end'
 const NODE_ERROR = 'plugin:xl-build/node-error'
 const RUN_END = 'plugin:xl-build/run-end'
 const MEMORY_UPDATED = 'plugin:xl-build/memory-updated'
-const UPDATE_TYPES = new Set([NODE_START, NODE_END, NODE_ERROR, RUN_END, MEMORY_UPDATED])
+const ASK_WAITING = 'plugin:xl-build/ask-waiting'
+const ASK_SETTLED = 'plugin:xl-build/ask-settled'
+const UPDATE_TYPES = new Set([RUN_RETRIED, NODE_START, NODE_END, NODE_ERROR, RUN_END, MEMORY_UPDATED, ASK_WAITING, ASK_SETTLED])
 
 /** Status shown on the run card for the run itself and each member. */
 export type XlBuildRunCardStatus =
@@ -48,12 +51,33 @@ export interface XlBuildRunCardMemory {
   readonly reason?: string
 }
 
+/** One pending question the run is waiting on, rendered inside the ask line. */
+export interface XlBuildRunCardAskQuestion {
+  readonly id: string
+  readonly question: string
+  readonly header?: string
+  readonly options?: readonly { readonly label: string, readonly description?: string }[]
+}
+
+/** Pending ask state rendered as the card's ask line. */
+export interface XlBuildRunCardAskWaiting {
+  readonly nodeId: string
+  readonly round: number
+  readonly questions: readonly XlBuildRunCardAskQuestion[]
+}
+
 /** Final keyed Chat payload for one xl-build run. */
 export interface XlBuildRunCardData {
   /** Workflow id shown on the card title. */
   readonly name: string
   readonly status: XlBuildRunCardStatus
   readonly memory?: XlBuildRunCardMemory
+  /** Pending ask questions relayed to the user; present while an answer is awaited. */
+  readonly askWaiting?: XlBuildRunCardAskWaiting
+  /** Present while a settled failed/cancelled run can be retried from its journal. */
+  readonly retryable?: true
+  /** Present once a run-retried record re-opened this run: the nodes whose outputs were reused. */
+  readonly retried?: { readonly reusedNodeIds: readonly string[] }
   readonly members: readonly XlBuildRunCardMember[]
 }
 
@@ -84,6 +108,46 @@ function numberField(data: unknown, key: string): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
+/** One rendered question option: a label plus its optional description. */
+type AskOptionView = { readonly label: string, readonly description?: string }
+
+/**
+ * Leniently read the ask-waiting questions array: each question keeps its id,
+ * text, and optional header/options; malformed entries or a missing array
+ * return `undefined` so the fold ignores the record.
+ */
+function askQuestionsOf(data: unknown): readonly XlBuildRunCardAskQuestion[] | undefined {
+  const value = fieldOf(data, 'questions')
+  if (!Array.isArray(value)) return undefined
+  const questions: XlBuildRunCardAskQuestion[] = []
+  for (const entry of value) {
+    if (typeof entry !== 'object' || entry === null) return undefined
+    const record = entry as Record<string, unknown>
+    const id = typeof record.id === 'string' ? record.id : undefined
+    const question = typeof record.question === 'string' ? record.question : undefined
+    if (id === undefined || question === undefined) return undefined
+    const header = typeof record.header === 'string' ? record.header : undefined
+    let options: AskOptionView[] | undefined
+    if (Array.isArray(record.options)) {
+      options = []
+      for (const option of record.options) {
+        if (typeof option !== 'object' || option === null) return undefined
+        const optionRecord = option as Record<string, unknown>
+        if (typeof optionRecord.label !== 'string') return undefined
+        const description = typeof optionRecord.description === 'string' ? optionRecord.description : undefined
+        options.push({ label: optionRecord.label, ...(description !== undefined ? { description } : {}) })
+      }
+    }
+    questions.push({
+      id,
+      question,
+      ...(header !== undefined ? { header } : {}),
+      ...(options !== undefined ? { options } : {}),
+    })
+  }
+  return questions
+}
+
 interface MemberState {
   readonly seq: number
   readonly nodeId: string
@@ -98,6 +162,9 @@ export interface RunState {
   readonly members: readonly MemberState[]
   readonly outcome?: 'completed' | 'failed' | 'cancelled'
   readonly memory?: XlBuildRunCardMemory
+  readonly askWaiting?: XlBuildRunCardAskWaiting | undefined
+  /** Present once a run-retried record re-opened this run. */
+  readonly retried?: { readonly reusedNodeIds: readonly string[] }
 }
 
 function upsertMember(state: RunState, member: MemberState): RunState {
@@ -135,6 +202,8 @@ function projectRun(
 ): XlBuildRunCardData {
   const interrupted = state.outcome === undefined && turnAbandoned(location)
   const status: XlBuildRunCardStatus = state.outcome ?? (interrupted ? 'interrupted' : 'running')
+  const retryable = (state.outcome === 'failed' || state.outcome === 'cancelled')
+    && state.askWaiting === undefined
   const members = state.members.map((member): XlBuildRunCardMember => ({
     seq: member.seq,
     label: member.nodeId,
@@ -142,7 +211,15 @@ function projectRun(
     attempt: member.attempt,
     status: member.status === 'running' && interrupted ? 'interrupted' : member.status,
   }))
-  return { name: state.workflowId, status, members, ...state.memory !== undefined ? { memory: state.memory } : {} }
+  return {
+    name: state.workflowId,
+    status,
+    members,
+    ...retryable ? { retryable: true as const } : {},
+    ...state.retried !== undefined ? { retried: state.retried } : {},
+    ...state.memory !== undefined ? { memory: state.memory } : {},
+    ...state.askWaiting !== undefined ? { askWaiting: state.askWaiting } : {},
+  }
 }
 
 /** Durable xl-build run family folded into one keyed Chat node. */
@@ -195,6 +272,23 @@ export const xlBuildRunDefinition: ConversationNodeDefinition<RunState> = {
       if (nodeId === undefined) return state
       return withMemberStatus(state, nodeId, 'failed')
     }
+    if (type === RUN_RETRIED) {
+      // The run re-opened at a breakpoint: the settled marks clear, the member
+      // list restarts from the retry attempt (every reused node re-records its
+      // start/end), and the memory keeps only what start injected.
+      const reused = fieldOf(data, 'reusedNodeIds')
+      const reusedNodeIds = Array.isArray(reused)
+        ? reused.filter((id): id is string => typeof id === 'string')
+        : []
+      const injectedBytes = state.memory?.injectedBytes
+      return {
+        workflowId: stringField(data, 'workflowId') ?? state.workflowId,
+        members: [],
+        askWaiting: undefined,
+        retried: { reusedNodeIds },
+        ...injectedBytes !== undefined ? { memory: { injectedBytes } satisfies XlBuildRunCardMemory } : {},
+      }
+    }
     if (type === RUN_END) {
       const outcome = stringField(data, 'outcome')
       if (outcome === undefined || !RUN_OUTCOMES.has(outcome)) return state
@@ -212,6 +306,23 @@ export const xlBuildRunDefinition: ConversationNodeDefinition<RunState> = {
         ...(reason !== undefined ? { reason } : {}),
       }
       return { ...state, memory }
+    }
+    if (type === ASK_WAITING) {
+      const nodeId = stringField(data, 'nodeId')
+      if (nodeId === undefined) return state
+      const round = numberField(data, 'round')
+      if (round === undefined) return state
+      const questions = askQuestionsOf(data)
+      if (questions === undefined) return state
+      return { ...state, askWaiting: { nodeId, round, questions } }
+    }
+    if (type === ASK_SETTLED) {
+      if (state.askWaiting === undefined) return state
+      const nodeId = stringField(data, 'nodeId')
+      if (nodeId !== undefined && nodeId !== state.askWaiting.nodeId) return state
+      const round = numberField(data, 'round')
+      if (round !== undefined && round !== state.askWaiting.round) return state
+      return { ...state, askWaiting: undefined }
     }
     return state
   },

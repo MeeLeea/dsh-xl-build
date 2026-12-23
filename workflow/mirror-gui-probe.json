@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "id": "mirror-gui-probe",
+  "name": "Mirror GUI probe",
+  "description": "发起会话目录透传的冒烟工作流：单个只读 agent 节点，一次轻量 LLM 调用，用于在 GUI 中验证徽标/菜单/@卡片。",
+  "entry": "start",
+  "nodes": [
+    {
+      "id": "start",
+      "kind": "input",
+      "params": [
+        {
+          "name": "topic",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "research",
+      "kind": "agent",
+      "agent": "reviewer",
+      "task": "这是 workflow 引擎的一次冒烟调用：不要调用任何派发工具，不要读取或修改任何文件。直接用一句话（中文）总结下面的主题。\n主题：{{input.topic}}\n"
+    },
+    {
+      "id": "done",
+      "kind": "output",
+      "value": "{{nodes.research}}\n"
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-to-research",
+      "from": "start",
+      "to": "research",
+      "kind": "flow"
+    },
+    {
+      "id": "research-to-done",
+      "from": "research",
+      "to": "done",
+      "kind": "flow"
+    }
+  ],
+  "outputs": {
+    "report": "{{nodes.done}}"
+  }
+}

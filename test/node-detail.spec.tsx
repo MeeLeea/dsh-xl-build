@@ -1,6 +1,7 @@
 /**
  * Rendered shape of the node detail block: failed nodes expose the error
- * class and attempt count required by the M3 exit criteria.
+ * class and attempt count required by the M3 exit criteria, and the detail
+ * splits into two cards around a named seam.
  */
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
@@ -22,10 +23,9 @@ const failed: XlBuildNodeView = {
   inputTruncated: false,
   outputPreview: 'boom',
   outputTruncated: true,
-  error: { class: 'deterministic', message: 'provider boom', attempt: 2 },
+  error: { class: 'deterministic', message: 'provider boom' },
   artifacts: [{
     id: 'artifacts/research/report.md',
-    nodeId: 'research',
     kind: 'file',
     path: 'dsh-resource://file/session/sess-1/artifacts/research/report.md',
     bytes: 120,
@@ -60,6 +60,18 @@ describe('NodeDetail', () => {
     expect(markup).toContain('report.md')
     expect(markup).not.toContain('dsh-resource://')
     expect(markup).toContain(zh.detailArtifacts)
+    expect(markup).toContain(zh.detailSplitAria)
+    expect(markup).not.toContain(zh.detailKeyNoRetry)
+  })
+
+  it('a refused retry names its reason', () => {
+    const refused: XlBuildNodeView = {
+      ...failed,
+      error: { class: 'deterministic', message: 'provider boom', refusal: 'not-retryable-class' },
+    }
+    const markup = renderToStaticMarkup(<NodeDetail node={refused} t={t} />)
+    expect(markup).toContain(zh.detailKeyNoRetry)
+    expect(markup).toContain(zh.refusalNotRetryableClass)
   })
 
   it('a completed node keeps the previews and drops the error and artifact rows', () => {

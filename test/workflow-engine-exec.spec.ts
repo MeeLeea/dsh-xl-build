@@ -11,19 +11,16 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
 import type { AgentRunner } from '../src/host/agents/run.ts'
+import { AGENT_CONVENTION_TEXT } from '../src/host/agents/convention.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import type { WorkflowDocument } from '../src/host/workflow/domain.ts'
-import {
-  createRunArtifactStore,
-  startWorkflowRun,
-  type AgentAskAnswer,
-  type AgentAskQuestion,
-  type WorkflowRunLimits,
-  type WorkflowRunServices,
-} from '../src/host/workflow/run.ts'
-import { XL_EVENTS, type XlEventType, type NodeDeltaPayload } from '../src/host/events.ts'
-import type { NodeProgress } from '../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
+import type { AgentAskAnswer, AgentAskQuestion } from '../src/host/workflow/ask-protocol.ts'
+import type { AskRoundRequest, WorkflowRunLimits, WorkflowRunServices, WorkflowResumeSeed } from '../src/host/workflow/contracts.ts'
+import type { NodeProgress } from '../src/host/workflow/preview.ts'
+import { startWorkflowRun } from '../src/host/workflow/run.ts'
+import { XL_EVENTS, type XlEventType, type NodeDeltaPayload, type NodeEndPayload, type NodeUsage } from '../src/host/events.ts'
 
 /** The completed result a stub child ends with. */
 function completedResult(text: string): SubagentResult {
@@ -34,6 +31,8 @@ function completedResult(text: string): SubagentResult {
 interface StubCall {
   readonly nodeId: string
   readonly prompt: string
+  /** The role prompt the activation received. */
+  readonly role: string
   readonly signal: AbortSignal
 }
 
@@ -44,7 +43,7 @@ function recordingRunner(
 ): AgentRunner<Agent> {
   return {
     start: async (input) => {
-      calls.push({ nodeId: input.spec.id, prompt: input.task, signal: input.signal })
+      calls.push({ nodeId: input.spec.id, prompt: input.task, role: input.spec.prompt, signal: input.signal })
       return { childId: `child-${calls.length}`, result: Promise.resolve(respond(input.spec.id)) }
     },
     disposeAll: async () => {},
@@ -57,7 +56,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 5000,
   scriptTimeoutMs: 1000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 /** One durable record as the sink captured it. */
@@ -87,7 +85,9 @@ function harness(
   loadSubworkflow?: (id: string) => WorkflowDocument,
   readNodeProgress?: (childId: string) => NodeProgress | undefined,
   askUser?: WorkflowRunServices<Agent>['askUser'],
-  structuredAgents?: readonly string[],
+ structuredAgents?: readonly string[],
+ readNodeUsage?: (childId: string) => NodeUsage | undefined,
+  readNodeModel?: (childId: string) => { provider: string, model: string, reasoningEffort?: string } | undefined,
 ): {
   readonly services: WorkflowRunServices<Agent>
   readonly records: JournalRecord[]
@@ -114,10 +114,20 @@ function harness(
       sessionId: 'run-root-session',
       cwd: process.cwd(),
     }),
+    artifactsFor: () => createRunArtifactStore({
+      runsDir: 'unused',
+      runId: 'unused-child',
+      persistRuns: false,
+      sessionId: 'run-root-session',
+      cwd: process.cwd(),
+    }),
+    recordFor: () => async (name, payload) => { records.push({ name, payload }) },
     loadSubworkflow: loadSubworkflow ?? (() => { throw new Error('no subworkflow catalog') }),
     readMemory: () => '',
     ...(readNodeProgress !== undefined ? { readNodeProgress } : {}),
-    ...(askUser !== undefined ? { askUser } : {}),
+   ...(readNodeUsage !== undefined ? { readNodeUsage } : {}),
+    ...(readNodeModel !== undefined ? { readNodeModel } : {}),
+   ...(askUser !== undefined ? { askUser } : {}),
   }
   return { services, records }
 }
@@ -130,6 +140,149 @@ function startedNodes(records: readonly JournalRecord[]): string[] {
 }
 
 describe('workflow engine execution', () => {
+  it('records settled token usage on the node-end record', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'usage-flow',
+      name: 'Usage',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+        { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+        { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.done}}' },
+    })
+    const usage = { uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 0, outputTokens: 560 }
+    const { services, records } = harness(
+      recordingRunner([]),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (childId) => (childId === 'child-1' ? usage : undefined),
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'usage', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    const end = records.find(
+      (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
+    )?.payload as NodeEndPayload
+   expect(end?.usage).toEqual(usage)
+ })
+
+  it('records the model route each activation ran on, on the node-end record', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'model-flow',
+      name: 'Model',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+        { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+        { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.done}}' },
+    })
+    const route = { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }
+    const { services, records } = harness(
+      recordingRunner([]),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (childId) => (childId === 'child-1' ? route : undefined),
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'model', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    const end = records.find(
+      (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
+    )?.payload as NodeEndPayload
+    expect(end?.models).toEqual([route])
+  })
+
+ it('activates every agent node with the convention in its role prompt, not its task', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'convention-flow',
+      name: 'Convention',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+      ],
+      edges: [{ id: 'e1', from: 'start', to: 'work', kind: 'flow' }],
+      outputs: {},
+    })
+    const calls: StubCall[] = []
+    const { services } = harness(recordingRunner(calls))
+    await startWorkflowRun<Agent>({ document, inputs: {}, runId: 'convention', limits: LIMITS, services }).outcome
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.role).toBe(`You are a stub.\n\n${AGENT_CONVENTION_TEXT}`)
+    expect(calls[0]?.prompt).not.toContain(AGENT_CONVENTION_TEXT)
+  })
+
+  it('counts token usage even when the activation fails', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'usage-fail',
+      name: 'UsageFail',
+      entry: 'start',
+      // One attempt only, so the sink's total is exactly the single fold.
+      defaults: { maxAttempts: 1 },
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+      ],
+      outputs: {},
+    })
+    const usage = { uncachedInputTokens: 700, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 80 }
+    const failing: AgentRunner<Agent> = {
+      start: async (input) => ({
+        childId: `child-${input.spec.id}`,
+        result: Promise.resolve({ output: [], stopReason: 'error', diagnostic: 'stub failure' }),
+      }),
+      disposeAll: async () => {},
+    }
+    const { services, records } = harness(
+      failing,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => usage,
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'usage-fail', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    const end = records.find(
+      (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
+    )?.payload as NodeEndPayload
+    expect(end?.status).toBe('failed')
+    // The finally-fold reads usage after the child settles, failure included.
+    expect(end?.usage).toEqual(usage)
+  })
+
   it('merges every upstream payload into the join output', async () => {
     const document = parseWorkflowDocument({
       schemaVersion: 1,
@@ -295,8 +448,8 @@ describe('workflow engine execution', () => {
       disposeAll: async () => {},
     }
     const asked: AgentAskQuestion[][] = []
-    const askUser = vi.fn(async (questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> => {
-      asked.push([...questions])
+    const askUser = vi.fn(async (round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> => {
+      asked.push([...round.questions])
       return [{ id: 'root', selected: ['D:/skills/sc_model'], custom: '直接用这个' }]
     })
     const { services, records } = harness(runner, undefined, undefined, askUser, ['work'])
@@ -356,8 +509,8 @@ describe('workflow engine execution', () => {
       disposeAll: async () => {},
     }
     const asked: AgentAskQuestion[][] = []
-    const askUser = vi.fn(async (questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> => {
-      asked.push([...questions])
+    const askUser = vi.fn(async (round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> => {
+      asked.push([...round.questions])
       return [{ id: 'root', selected: ['D:/skills/sc_model'], custom: '直接用这个' }]
     })
     const { services, records } = harness(runner, undefined, undefined, askUser)
@@ -416,8 +569,8 @@ describe('workflow engine execution', () => {
       },
       disposeAll: async () => {},
     }
-    const askUser = vi.fn(async (questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> => {
-      return [{ id: 'q', selected: ['不知道'], custom: '' }]
+    const askUser = vi.fn(async (round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> => {
+      return [{ id: round.questions[0]!.id, selected: ['不知道'], custom: '' }]
     })
     const { services, records } = harness(runner, undefined, undefined, askUser)
     const summary = await startWorkflowRun<Agent>({
@@ -443,6 +596,166 @@ describe('workflow engine execution', () => {
       '等待用户答复: 还缺什么？',
       '前置说明\n\n收尾',
     ])
+  })
+
+  it('writes ask-waiting and ask-settled records around a relayed ask round', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'ask-record-flow',
+      name: 'AskRecord',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+        { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+        { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.done}}' },
+    })
+    const prompts: string[] = []
+    const runner: AgentRunner<Agent> = {
+      start: async (input) => {
+        prompts.push(input.task)
+        return {
+          childId: `child-${prompts.length}`,
+          result: Promise.resolve(prompts.length === 1
+            ? { output: [], stopReason: 'completed', structured: { status: 'ask', ask: { questions: [
+              { id: 'pack', question: '要打包吗？', options: [{ label: 'yes' }, { label: 'no' }] },
+            ] } } }
+            : { output: [], stopReason: 'completed', structured: { status: 'done', result: 'settled' } }),
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const rounds: AskRoundRequest[] = []
+    const askUser = async (round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> => {
+      rounds.push(round)
+      return [{ id: 'pack', selected: ['yes'] }]
+    }
+    const { services, records } = harness(runner, undefined, undefined, askUser, ['work'])
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'ask-record', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    // The relay carried the run and node identity for the host registry.
+    expect(rounds).toEqual([{
+      runId: 'ask-record',
+      nodeId: 'work',
+      round: 0,
+      questions: [{ id: 'pack', question: '要打包吗？', options: [{ label: 'yes' }, { label: 'no' }] }],
+    }])
+    // The waiting record precedes the relay; the settled record follows with the answers.
+    const waiting = records.find((record) => record.name === XL_EVENTS.askWaiting)
+      ?.payload as { version: number, runId: string, nodeId: string, round: number, questions: unknown[] }
+    expect(waiting).toEqual({
+      version: 1,
+      runId: 'ask-record',
+      nodeId: 'work',
+      round: 0,
+      questions: [{ id: 'pack', question: '要打包吗？', options: [{ label: 'yes' }, { label: 'no' }] }],
+    })
+    const settled = records.find((record) => record.name === XL_EVENTS.askSettled)
+      ?.payload as { version: number, runId: string, nodeId: string, round: number, outcome: string, answers?: unknown[] }
+    expect(settled).toEqual({
+      version: 1,
+      runId: 'ask-record',
+      nodeId: 'work',
+      round: 0,
+      outcome: 'answered',
+      answers: [{ id: 'pack', selected: ['yes'] }],
+    })
+    // Waiting precedes settled in journal order.
+    const waitingIndex = records.findIndex((record) => record.name === XL_EVENTS.askWaiting)
+    const settledIndex = records.findIndex((record) => record.name === XL_EVENTS.askSettled)
+    expect(waitingIndex).toBeGreaterThanOrEqual(0)
+    expect(settledIndex).toBeGreaterThan(waitingIndex)
+  })
+
+  it('settles the ask round aborted when the relay rejects, recording the aborted outcome', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'ask-abort-flow',
+      name: 'AskAbort',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'ask', id: 'confirm', questions: [{ id: 'go', question: '继续吗?', options: [{ label: 'go' }] }] },
+        { kind: 'output', id: 'out', value: '{{nodes.confirm.text}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'confirm', kind: 'flow' },
+        { id: 'e2', from: 'confirm', to: 'out', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.out}}' },
+    })
+    const askUser = (_round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> =>
+      Promise.reject(new Error('relay exploded'))
+    const { services, records } = harness(recordingRunner([]), undefined, undefined, askUser)
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'ask-abort', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    const settled = records.find((record) => record.name === XL_EVENTS.askSettled)
+      ?.payload as { outcome: string }
+    expect(settled?.outcome).toBe('aborted')
+    const errored = records.find((record) => record.name === XL_EVENTS.nodeError
+      && (record.payload as { nodeId: string }).nodeId === 'confirm')
+    expect((errored?.payload as { message: string }).message).toContain('ask round failed: relay exploded')
+  })
+
+  it('replays a seeded ask answer on retry without an askUser port', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'ask-seeded-flow',
+      name: 'AskSeeded',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'ask', id: 'confirm', questions: [{ id: 'go', question: '继续吗?', options: [{ label: 'go' }, { label: 'stop' }] }] },
+        { kind: 'output', id: 'out', value: '{{nodes.confirm.text}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'confirm', kind: 'flow' },
+        { id: 'e2', from: 'confirm', to: 'out', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.out}}' },
+    })
+    // No askUser port in the services: only a round that must ask needs one.
+    const { services, records } = harness(recordingRunner([]))
+    const seed: WorkflowResumeSeed = {
+      completed: new Map(),
+      askAnswers: new Map([
+        ['confirm:0', [{ id: 'go', selected: ['go'] }]],
+      ]),
+      selections: new Map(),
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'ask-seeded', limits: LIMITS, services, resume: seed,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    expect(summary.outputs.result).toContain('go')
+    // The round pair is recorded so the new segment's fold keeps the questions
+    // and answers visible, with the seeded answers verbatim.
+    const waiting = records.find((record) => record.name === XL_EVENTS.askWaiting)?.payload as { nodeId: string, round: number }
+    expect(waiting).toMatchObject({ nodeId: 'confirm', round: 0 })
+    const settled = records.find((record) => record.name === XL_EVENTS.askSettled)?.payload as {
+      nodeId: string, round: number, outcome: string, answers: AgentAskAnswer[]
+    }
+    expect(settled).toMatchObject({ nodeId: 'confirm', round: 0, outcome: 'answered' })
+    expect(settled?.answers).toEqual([{ id: 'go', selected: ['go'] }])
+    const waitingIndex = records.findIndex((record) => record.name === XL_EVENTS.askWaiting)
+    const settledIndex = records.findIndex((record) => record.name === XL_EVENTS.askSettled)
+    expect(settledIndex).toBeGreaterThan(waitingIndex)
+    // The run still retried rather than started, and nothing failed.
+    expect(records.some((record) => record.name === XL_EVENTS.runRetried)).toBe(true)
+    expect(records.some((record) => record.name === XL_EVENTS.runStart)).toBe(false)
+    expect(records.some((record) => record.name === XL_EVENTS.nodeError)).toBe(false)
   })
 
   it('omits the text ask protocol when the host exposes no askUser port', async () => {
@@ -546,7 +859,7 @@ describe('workflow engine execution', () => {
       },
       disposeAll: async () => {},
     }
-    const askUser = vi.fn(async (): Promise<readonly AgentAskAnswer[]> => [])
+    const askUser = vi.fn(async (_round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> => [])
     const { services, records } = harness(runner, undefined, undefined, askUser, ['work'])
     const summary = await startWorkflowRun<Agent>({
       document,
@@ -596,8 +909,8 @@ describe('workflow engine execution', () => {
       disposeAll: async () => {},
     }
     const asked: AgentAskQuestion[][] = []
-    const askUser = vi.fn(async (questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> => {
-      asked.push([...questions])
+    const askUser = vi.fn(async (round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> => {
+      asked.push([...round.questions])
       return [{ id: 'ask', selected: ['生成'] }]
     })
     const { services } = harness(runner, undefined, undefined, askUser, ['work'])
@@ -655,8 +968,8 @@ describe('workflow engine execution', () => {
       outputs: { result: '{{nodes.yes-out}}', skipped: '{{nodes.no-out}}' },
     })
     const asked: AgentAskQuestion[][] = []
-    const askUser = async (questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> => {
-      asked.push([...questions])
+    const askUser = async (round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> => {
+      asked.push([...round.questions])
       return [
         { id: 'pack', selected: ['yes'] },
         { id: 'q2', selected: [], custom: '带上日志' },
@@ -774,7 +1087,7 @@ describe('workflow engine execution', () => {
     }
     let resolveAsk: (answers: readonly AgentAskAnswer[]) => void = () => {}
     let askedCount = 0
-    const askUser = (_questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> =>
+    const askUser = (_round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> =>
       new Promise((resolve) => { askedCount += 1; resolveAsk = resolve })
     const { services, records } = harness(runner, undefined, undefined, askUser)
     const handle = startWorkflowRun<Agent>({
@@ -828,7 +1141,7 @@ describe('workflow engine execution', () => {
       outputs: { result: '{{nodes.out}}' },
     })
     let resolveAsk: (answers: readonly AgentAskAnswer[]) => void = () => {}
-    const askUser = (_questions: readonly AgentAskQuestion[]): Promise<readonly AgentAskAnswer[]> =>
+    const askUser = (_round: AskRoundRequest): Promise<readonly AgentAskAnswer[]> =>
       new Promise((resolve) => { resolveAsk = resolve })
     const { services, records } = harness(recordingRunner([]), undefined, undefined, askUser)
     const handle = startWorkflowRun<Agent>({

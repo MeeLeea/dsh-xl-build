@@ -4,7 +4,7 @@
  * engine never silently skips a broken branch.
  *
  * Rules V1-V4 live here (document shape and local edge rules); the graph-wide
- * rules V5-V17 live in `validate-graph.ts` and run from this entry point, so
+ * rules V5-V22 live in `validate-graph.ts` and run from this entry point, so
  * callers have exactly one validator to call.
  */
 import type { WorkflowDocument, WorkflowNode } from './domain.ts'
@@ -17,6 +17,8 @@ export type { ValidateOptions, WorkflowCatalog } from './validate-graph.ts'
 export interface ValidationIssue {
   /** Rule id from the validation table (`V1`, `V2`, ...). */
   readonly rule: string
+  /** `error` rejects the document; `warning` is reported but does not block. */
+  readonly severity: 'error' | 'warning'
   readonly message: string
   readonly nodeId?: string
   readonly edgeId?: string
@@ -38,22 +40,23 @@ export function validateWorkflow(document: WorkflowDocument, options: ValidateOp
 
   // V1: ids are globally unique; the naming pattern is already enforced by the schema.
   for (const node of document.nodes) {
-    if (nodeIds.has(node.id)) issues.push({ rule: 'V1', message: `duplicate node id "${node.id}"`, nodeId: node.id })
+    if (nodeIds.has(node.id)) issues.push({ rule: 'V1', severity: 'error', message: `duplicate node id "${node.id}"`, nodeId: node.id })
     nodeIds.add(node.id)
   }
   for (const edge of document.edges) {
-    if (edgeIds.has(edge.id)) issues.push({ rule: 'V1', message: `duplicate edge id "${edge.id}"`, edgeId: edge.id })
+    if (edgeIds.has(edge.id)) issues.push({ rule: 'V1', severity: 'error', message: `duplicate edge id "${edge.id}"`, edgeId: edge.id })
     edgeIds.add(edge.id)
   }
 
   // V2: the entry exists and nothing but a loop-back edge enters it.
   if (!nodeIds.has(document.entry)) {
-    issues.push({ rule: 'V2', message: `entry "${document.entry}" is not a node` })
+    issues.push({ rule: 'V2', severity: 'error', message: `entry "${document.entry}" is not a node` })
   } else {
     for (const edge of document.edges) {
       if (edge.to === document.entry && edge.kind !== 'loop-back') {
         issues.push({
           rule: 'V2',
+          severity: 'error',
           message: `entry "${document.entry}" has a non-loop-back in-edge`,
           edgeId: edge.id,
         })
@@ -64,13 +67,13 @@ export function validateWorkflow(document: WorkflowDocument, options: ValidateOp
   // V3: every edge endpoint exists, and no node is its own source and target.
   for (const edge of document.edges) {
     if (!nodeIds.has(edge.from)) {
-      issues.push({ rule: 'V3', message: `edge "${edge.id}" starts at unknown node "${edge.from}"`, edgeId: edge.id })
+      issues.push({ rule: 'V3', severity: 'error', message: `edge "${edge.id}" starts at unknown node "${edge.from}"`, edgeId: edge.id })
     }
     if (!nodeIds.has(edge.to)) {
-      issues.push({ rule: 'V3', message: `edge "${edge.id}" ends at unknown node "${edge.to}"`, edgeId: edge.id })
+      issues.push({ rule: 'V3', severity: 'error', message: `edge "${edge.id}" ends at unknown node "${edge.to}"`, edgeId: edge.id })
     }
     if (edge.from === edge.to) {
-      issues.push({ rule: 'V3', message: `edge "${edge.id}" is a self-loop; use a loop node instead`, edgeId: edge.id })
+      issues.push({ rule: 'V3', severity: 'error', message: `edge "${edge.id}" is a self-loop; use a loop node instead`, edgeId: edge.id })
     }
   }
 
@@ -82,13 +85,13 @@ export function validateWorkflow(document: WorkflowDocument, options: ValidateOp
   for (const node of document.nodes) {
     const outgoing = outDegree.get(node.id) ?? 0
     if (TERMINAL_KINDS.has(node.kind) && outgoing > 0) {
-      issues.push({ rule: 'V4', message: `${node.kind} node "${node.id}" must not have out-edges`, nodeId: node.id })
+      issues.push({ rule: 'V4', severity: 'error', message: `${node.kind} node "${node.id}" must not have out-edges`, nodeId: node.id })
     }
     if (!TERMINAL_KINDS.has(node.kind) && outgoing === 0) {
-      issues.push({ rule: 'V4', message: `${node.kind} node "${node.id}" has no out-edge`, nodeId: node.id })
+      issues.push({ rule: 'V4', severity: 'error', message: `${node.kind} node "${node.id}" has no out-edge`, nodeId: node.id })
     }
     if (node.kind === 'note' && document.edges.some((edge) => edge.to === node.id)) {
-      issues.push({ rule: 'V4', message: `note node "${node.id}" must not have in-edges`, nodeId: node.id })
+      issues.push({ rule: 'V4', severity: 'error', message: `note node "${node.id}" must not have in-edges`, nodeId: node.id })
     }
   }
 

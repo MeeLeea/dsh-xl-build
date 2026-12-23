@@ -1,194 +1,431 @@
 /**
- * The xl-build main panel: run selector, live topology in a drag-resizable
- * window, node detail with collapsible input/output previews, and the run's
- * artifact list. The panel is root-scoped and carries no Session binding; it
- * renders whatever the injected wire face currently exposes and computes no
- * run state of its own.
+ * The xl-build main panel: an in-panel tab strip over two pages —
+ * catalog, and runs (the run history table, the selected run's artifact
+ * board and timeline as side-by-side cards, its topology, and node
+ * detail) — plus the selection state shared across pages (active tab, run,
+ * node, and the resizable block heights). The panel is root-scoped and
+ * carries no Session binding; it renders whatever the injected wire face
+ * currently exposes and computes no run state of its own. The title row
+ * carries the active page's icon actions on its right: the runs page's
+ * chat action embeds the selected run's owner session conversation in the
+ * column beside the pages.
+ *
+ * Beside the pages rides an embedded conversation column: the board
+ * declares the session-scoped 'xl-build.conversation' child slot on its
+ * main-slot registration, so the host supplies a SessionProvider +
+ * renderSlot pair, and the column binds a retained session into the native
+ * Conversation without leaving the panel. The column header manages that
+ * binding itself: it creates sessions beside the bound one and picks
+ * another from the bound session's workspace, rebinding the column.
  */
-import { useState, useSyncExternalStore } from 'react'
-import type { ReactNode } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
+import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import { layoutWorkflow, type LayoutEdgeInput, type LayoutNodeInput } from '../graph/layout.ts'
-import { WorkflowGraph, type GraphEdgeState, type GraphNodeStatus } from '../graph/render.tsx'
-import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
+import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { parseFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
+import type { XlBuildKey } from '../locales.ts'
+import type { WorkspacesFace } from '../shared/workspaces.ts'
 import type { WireSource, XlBuildRunView, XlBuildView } from '../wire.ts'
-import { ExportMermaid } from './ExportMermaid.tsx'
-import { NodeDetail } from './NodeDetail.tsx'
+import { ArtifactColumn } from './ArtifactColumn.tsx'
+import { CatalogPage } from './CatalogPage.tsx'
+import { ConversationColumn } from './ConversationColumn.tsx'
+import { EmptyState } from './EmptyState.tsx'
+import { BlockLayoutProvider, useBlockLayoutStore } from './ResizableBlock.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
-import { RunBoard } from './RunBoard.tsx'
+import { RunsPage } from './RunsPage.tsx'
 import css from './panel.module.css'
 
-/** Default topology window height, in px. */
-const GRAPH_WINDOW_DEFAULT_HEIGHT = 240
-/** Inclusive topology window height bounds, in px. */
-const GRAPH_WINDOW_MIN_HEIGHT = 140
-const GRAPH_WINDOW_MAX_HEIGHT = 640
+/** Default topology zoom scale (1:1 to the layout coordinates). */
+const GRAPH_ZOOM_DEFAULT = 1
+
+/** Default chat column width, in px (message gutters and composer fit without wrap). */
+const CHAT_COLUMN_DEFAULT_WIDTH = 440
+/** Inclusive chat column width bounds, in px. */
+const CHAT_COLUMN_MIN_WIDTH = 320
+const CHAT_COLUMN_MAX_WIDTH = 720
+
+/** The artifact column opens wide enough for a document, within the same track as the chat column. */
+const ARTIFACT_COLUMN_DEFAULT_WIDTH = 560
+const ARTIFACT_COLUMN_MIN_WIDTH = 360
+const ARTIFACT_COLUMN_MAX_WIDTH = 960
+
+/** The artifact the embedded column shows: its address and the Session whose workspace holds it. */
+interface ArtifactTarget {
+  readonly sessionId: SessionId
+  readonly address: string
+}
+
+/** Default prompt column width, in px (aligned with the artifact column's document width). */
+const PROMPT_COLUMN_DEFAULT_WIDTH = 560
+/** Inclusive prompt column width bounds, in px. */
+const PROMPT_COLUMN_MIN_WIDTH = 360
+const PROMPT_COLUMN_MAX_WIDTH = 960
+
+/**
+ * The agent system-prompt column loads on demand, so the CodeMirror editor
+ * stays out of the panel's startup chunk.
+ */
+const AgentPromptColumn = lazy(async () => ({ default: (await import('./AgentPromptColumn.tsx')).AgentPromptColumn }))
+
+/** How long an undefined projection reads as loading before it reports unavailable. */
+const PROJECTION_STALL_MS = 15000
+
+/** Speech-bubble glyph for the title-row chat action, drawn like the page glyphs (16-unit stroke icon). */
+function ChatGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4.5 3h7A2.5 2.5 0 0 1 14 5.5v4a2.5 2.5 0 0 1-2.5 2.5H6l-2.2 2.2.7-2.2A2.5 2.5 0 0 1 2 9.5v-4A2.5 2.5 0 0 1 4.5 3Z" />
+      <path d="M5.5 6.5h5M5.5 8.5h3" />
+    </svg>
+  )
+}
+
+/** Title glyph: two linked stages (a flow), drawn like the page glyphs (16-unit stroke icon). */
+function TitleGlyph(): ReactNode {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2.5" y="2.5" width="6" height="4.5" rx="1.5" />
+      <rect x="7.5" y="9" width="6" height="4.5" rx="1.5" />
+      <path d="M5.5 7v2.5a1.5 1.5 0 0 0 1.5 1.5h.5" />
+    </svg>
+  )
+}
 
 /** Face the mount injects into the panel. */
 export interface XlBuildInjected {
-  /** Wire view of the most recently active session's \`xlBuild\` projection; re-emits on session and projection changes. */
+  /** Wire view of the most recently active session's `xlBuild` projection; re-emits on session and projection changes. */
   readonly wire: WireSource
-  /** Opens a \`dsh-resource://file\` artifact address in the right Sidebar (\`plan.md\` §7.3). */
-  readonly openArtifact: (address: string) => void
+  /**
+   * Retains the Session an artifact address names, for the embedded artifact
+   * column: the viewer resolves the file against that Session's workspace
+   * The column releases the reference when it closes.
+   */
+  readonly retainArtifactSession: (sessionId: SessionId) => SessionReference
+  /** Retains one run-owner session in the client; the returned reference pins the embedded conversation column. */
+  readonly retainConversation: (sessionId: SessionId) => SessionReference
+  /** Session client: the conversation column lists, creates, and rebinds sessions through it. */
+  readonly sessions: ISessions
+  /** Workspaces face, when the host provides one; it scopes the column's session picker. */
+  readonly workspaces: WorkspacesFace | undefined
+  /** Archives (deletes) one legacy run's separate run-root session, stopping its live work. */
+  readonly archiveRunSession: (sessionId: SessionId) => Promise<void>
 }
 
 /** Props the host passes to the panel component. */
 export type WorkflowPanelProps =
   PropsRuntime<'main'> &
+  PropsRenderSlots<'xl-build.conversation'> &
+  // Every renderer-created component receives the factory renderer; the panel
+  // uses it to embed the standalone artifact viewer.
+  PropsRenderFactories &
   InjectFace<XlBuildInjected> &
   PropsLocale<'xl-build'>
 
-/** Node statuses as the graph renderer reads them. */
-function nodeStatusesOf(run: XlBuildRunView): Record<string, GraphNodeStatus> {
-  return Object.fromEntries(run.nodes.map((node) => [node.nodeId, node.status]))
+/** Page ids in tab order. */
+const TAB_ORDER = ['catalog', 'runs'] as const
+
+/** One tab strip entry: locale key and element ids for the ARIA wiring. */
+interface TabDescriptor {
+  readonly id: (typeof TAB_ORDER)[number]
+  readonly labelKey: XlBuildKey
+  readonly tabId: string
+  readonly panelId: string
 }
 
-/** Every recorded transfer reads as transferred; truncation is surfaced through the view data. */
-function edgeStatesOf(run: XlBuildRunView): Record<string, GraphEdgeState> {
-  return Object.fromEntries(run.edges.map((edge) => [edge.edgeId, {
-    status: 'transferred',
-    format: edge.format,
-    bytes: edge.bytes,
-  }]))
-}
-
-/**
- * Nodes for the topology layout. The catalog document carries the full graph
- * (start, joins, tail, and edges the journal never records — e.g. an input
- * node's null-payload transfer); the run view only carries what actually
- * executed. Prefer the document so an in-flight or cancelled run still shows
- * every node it never reached; fall back to the run view when the catalog
- * predates the structural projection.
- * @param catalogWorkflow - catalog entry matching the run's workflow, if any.
- * @param run - the selected run view.
- * @returns layout node inputs for the topology board.
- */
-function graphNodesOf(
-  catalogWorkflow: XlBuildView['catalog']['workflows'][number] | undefined,
-  run: XlBuildRunView,
-): LayoutNodeInput[] {
-  if (catalogWorkflow === undefined || catalogWorkflow.nodes.length === 0) {
-    return run.nodes.map((node) => ({ id: node.nodeId, kind: node.kind }))
-  }
-  return catalogWorkflow.nodes.map((node) => ({
-    id: node.id,
-    kind: node.kind,
-    ...node.body !== undefined ? { body: node.body } : {},
-  }))
-}
+const TABS: readonly TabDescriptor[] = [
+  { id: 'catalog', labelKey: 'tabCatalog', tabId: 'xl-build-tab-catalog', panelId: 'xl-build-panel-catalog' },
+  { id: 'runs', labelKey: 'tabRuns', tabId: 'xl-build-tab-runs', panelId: 'xl-build-panel-runs' },
+]
 
 /**
- * Edges for the topology layout, mirroring graphNodesOf: the document
- * edges whenever the catalog carries them, else the run view's recorded
- * transfers.
- * @param catalogWorkflow - catalog entry matching the run's workflow, if any.
- * @param run - the selected run view.
- * @returns layout edge inputs for the topology board.
- */
-function graphEdgesOf(
-  catalogWorkflow: XlBuildView['catalog']['workflows'][number] | undefined,
-  run: XlBuildRunView,
-): LayoutEdgeInput[] {
-  if (catalogWorkflow === undefined || catalogWorkflow.nodes.length === 0) {
-    return run.edges.map((edge) => ({ id: edge.edgeId, from: edge.from, to: edge.to, kind: edge.kind }))
-  }
-  return catalogWorkflow.edges.map((edge) => ({ id: edge.id, from: edge.from, to: edge.to, kind: edge.kind }))
-}
-
-/** One selector row: workflow, localized outcome, and a short run id. */
-function runLabel(run: XlBuildRunView, t: PropsLocale<'xl-build'>['t']): string {
-  return run.workflowId + ' \u00b7 ' + t(RUN_STATUS_KEYS[run.status]) + ' \u00b7 ' + run.runId.slice(0, 8)
-}
-
-/**
- * Render the run board.
+ * Render the main panel shell.
  * @param props - host props plus the wire face and the panel locale.
- * @returns the panel content for the current wire view.
+ * @returns the tab strip and the active page for the current wire view.
  */
 export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const { t } = props
   // InjectFace passes the injected face's members through verbatim.
   const wire = useSyncExternalStore(props.wire.subscribe, props.wire.getSnapshot)
+  // The runs page is the working view; the catalog page is the only page with
+  // content before any run exists, so it opens the panel instead.
+  const [activeTab, setActiveTab] = useState<(typeof TAB_ORDER)[number]>(
+    () => ((wire.view?.runs.length ?? 0) > 0 ? 'runs' : 'catalog'),
+  )
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined)
-  // The topology window height is a layout preference, not run state, so it
-  // survives run and node switches.
-  const [graphHeight, setGraphHeight] = useState(GRAPH_WINDOW_DEFAULT_HEIGHT)
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | undefined>(undefined)
+  // Every page block height and card split is a layout preference, not run
+  // state: the store survives tab switches (each page unmounts) and shares
+  // the topology block between the catalog preview and the runs page.
+  const blockLayout = useBlockLayoutStore()
+  // The graph zoom is a view preference like the window height, so it is
+  // shared by both graph pages and survives tab switches and selection
+  // changes.
+  const [graphZoom, setGraphZoom] = useState(GRAPH_ZOOM_DEFAULT)
+  // The embedded conversation column: its bound session and width are
+  // layout preferences, not run state, so both survive tab switches and
+  // selection changes — the column stays on the session it opened with,
+  // rebindable by its own header controls.
+  const [chatSessionId, setChatSessionId] = useState<SessionId | undefined>(undefined)
+  const [chatWidth, setChatWidth] = useState(CHAT_COLUMN_DEFAULT_WIDTH)
+  // The embedded artifact column: the artifact last opened and the column
+  // width are view preferences too, so both survive tab switches and
+  // selection changes; the column stays on the file it opened with.
+  const [artifact, setArtifact] = useState<ArtifactTarget | undefined>(undefined)
+  const [artifactWidth, setArtifactWidth] = useState(ARTIFACT_COLUMN_DEFAULT_WIDTH)
+  // The agent prompt column: the agent whose prompt is open rides beside the
+  // pages like the other columns; its width is a view preference too.
+  const [promptAgentId, setPromptAgentId] = useState<string | undefined>(undefined)
+  const [promptWidth, setPromptWidth] = useState(PROMPT_COLUMN_DEFAULT_WIDTH)
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const view: XlBuildView | undefined = wire.view
-  if (view === undefined || (view.runs.length === 0 && view.catalog.workflows.length === 0)) {
-    return <div className={css.empty}>{t('emptyNoWorkflows')}</div>
-  }
-  if (view.runs.length === 0) {
-    return <div className={css.empty}>{t('emptyNoRuns')}</div>
+  // The wire exposes no explicit "loaded" flag: an undefined view stays
+  // undefined until a valid projection arrives, so it reads as loading and
+  // becomes unavailable only after a bounded wait.
+  const [projectionStalled, setProjectionStalled] = useState(false)
+  useEffect(() => {
+    if (view !== undefined) {
+      setProjectionStalled(false)
+      return
+    }
+    const timer = setTimeout(() => { setProjectionStalled(true) }, PROJECTION_STALL_MS)
+    return () => { clearTimeout(timer) }
+  }, [view])
+
+  const empty = view !== undefined && view.runs.length === 0 && view.catalog.workflows.length === 0
+
+  // Selection is by run id, so a newly arriving run never silently replaces
+  // the user's choice; a vanished run falls back to the first.
+  const run: XlBuildRunView | undefined = view !== undefined && view.runs.length > 0
+    ? (view.runs.find((candidate) => candidate.runId === selectedRunId) ?? view.runs[0])
+    : undefined
+  const catalogWorkflow = view === undefined || run === undefined
+    ? undefined
+    : view.catalog.workflows.find((workflow) => workflow.id === run.workflowId)
+
+  /**
+   * Roving-tabindex keyboard control per the tablist contract: arrows cycle,
+   * Home/End jump, and activation follows focus.
+   */
+  const onTabsKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return
+    event.preventDefault()
+    const current = TABS.findIndex((tab) => tab.id === activeTab)
+    let next = current
+    if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = TABS.length - 1
+    else if (event.key === 'ArrowLeft') next = (current + TABS.length - 1) % TABS.length
+    else next = (current + 1) % TABS.length
+    const tab = TABS[next]
+    if (tab === undefined) return
+    setActiveTab(tab.id)
+    tabRefs.current[next]?.focus()
   }
 
-  // Selection is by run id, so a newly arriving run never silently replaces the
-  // user's choice; a vanished run falls back to the first without extra state.
-  const run = (view.runs.find((candidate) => candidate.runId === selectedRunId) ?? view.runs[0]) as XlBuildRunView
-  const catalogWorkflow = view.catalog.workflows.find((workflow) => workflow.id === run.workflowId)
-  // The detail pane still reads the run view: an unstarted document node has no
-  // recorded execution, so it selects nothing while still rendering on the graph.
-  const selected = run.nodes.find((node) => node.nodeId === selectedNodeId)
-  const layout = layoutWorkflow(graphNodesOf(catalogWorkflow, run), graphEdgesOf(catalogWorkflow, run))
+  const selectRun = (runId: string): void => {
+    setSelectedRunId(runId)
+    // A new run's topology selection starts clean.
+    setSelectedNodeId(undefined)
+  }
 
+  // Deletion resolves the run's owner session through the wire's owner map
+  // — a legacy run's separate run-root, or the initiating conversation
+  // itself for a run rooted in it — and hands it to the injected archive
+  // command; refusal bubbles to the delete control's inline alert.
+  const deleteRun = async (runId: string): Promise<void> => {
+    const owner = wire.runOwners?.get(runId)
+    if (owner === undefined) throw new Error(t('deleteRunNoOwner'))
+    await props.archiveRunSession(owner)
+  }
+
+  // An artifact link opens the file in the panel's artifact column. The
+  // address names the Session whose workspace holds the file; an address
+  // without a Session scope has no column to open in.
+  const openArtifact = (address: string): void => {
+    const file = parseFileAddress(address)
+    if (file?.scope !== 'session') return
+    setArtifact({ sessionId: file.sessionId as SessionId, address })
+  }
+
+  // The title-row chat action embeds the selected run's run-root
+  // conversation in the panel's right column. It rides the runs page only, and
+  // a run without an owner session hides it; re-opening the bound run is a
+  // no-op.
+  const sideChatOwner = activeTab === 'runs' && run !== undefined ? wire.runOwners?.get(run.runId) : undefined
+
+  // The column header names the run that owns the bound session, so it
+  // stays truthful across selection changes and falls back to the session's
+  // own display title once no run owns the bound session (e.g. after
+  // archiving, or after the picker binds a session outside the runs).
+  const chatRun = chatSessionId !== undefined
+    ? view?.runs.find((candidate) => wire.runOwners?.get(candidate.runId) === chatSessionId)
+    : undefined
+  const chatTitle = chatRun !== undefined ? `${chatRun.workflowId} · ${chatRun.runId}` : undefined
+
+  // The prompt column resolves its agent through the wire, so a catalog
+  // refresh keeps the column truthful; a vanished agent closes the column.
+  const promptAgent = promptAgentId === undefined
+    ? undefined
+    : view?.catalog.agents.find((agent) => agent.id === promptAgentId)
+
+  const activeIndex = TABS.findIndex((tab) => tab.id === activeTab)
+  const active = TABS[activeIndex]
   return (
     <div className={css.panel}>
-      <div className={css.toolbar}>
-        <label className={css.selectorLabel} htmlFor="xl-run-selector">{t('runSelector')}</label>
-        <select
-          id="xl-run-selector"
-          className={css.selector}
-          value={run.runId}
-          onChange={(event) => {
-            setSelectedRunId(event.target.value)
-            setSelectedNodeId(undefined)
-          }}
-        >
-          {view.runs.map((candidate) => (
-            <option key={candidate.runId} value={candidate.runId}>{runLabel(candidate, t)}</option>
-          ))}
-        </select>
-        {catalogWorkflow !== undefined && (
-          <ExportMermaid mermaid={catalogWorkflow.mermaid} filename={catalogWorkflow.id + '.mmd'} t={t} />
+      <div className={css.panelSplit}>
+        <div className={css.panelMain}>
+          <div className={css.panelHead}>
+            <div className={css.panelTitle}>
+              <span className={css.panelTitleGlyph} aria-hidden="true"><TitleGlyph /></span>
+              {t('panel')}
+            </div>
+            {sideChatOwner !== undefined ? (
+              <button
+                type="button"
+                className={css.panelIconAction}
+                title={t('chatColumnHint')}
+                aria-label={t('chatColumnAction')}
+                onClick={() => { setChatSessionId(sideChatOwner) }}
+              >
+                <ChatGlyph />
+              </button>
+            ) : null}
+          </div>
+          <div className={css.tabs} role="tablist" aria-label={t('tabsAria')} onKeyDown={onTabsKeyDown}>
+            {TABS.map((tab, index) => (
+              <button
+                key={tab.id}
+                ref={(element) => { tabRefs.current[index] = element }}
+                id={tab.tabId}
+                className={tab.id === activeTab ? `${css.tab} ${css.tabActive}` : css.tab}
+                role="tab"
+                type="button"
+                aria-selected={tab.id === activeTab}
+                aria-controls={tab.panelId}
+                tabIndex={tab.id === activeTab ? 0 : -1}
+                onClick={() => { setActiveTab(tab.id) }}
+              >{t(tab.labelKey)}</button>
+            ))}
+          </div>
+          {view === undefined
+            ? (
+              <div
+                className={projectionStalled ? css.stateMessage : `${css.stateMessage} ${css.stateLoading}`}
+                role="status"
+              >
+                {projectionStalled ? t('emptyNoProjection') : t('loadingProjection')}
+              </div>
+            )
+            : empty
+              ? <EmptyState>{t('emptyNoWorkflows')}</EmptyState>
+              : active !== undefined && (
+                <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
+                  <BlockLayoutProvider store={blockLayout}>
+                    {activeTab === 'catalog' && (
+                      <CatalogPage
+                        view={view}
+                        t={t}
+                        selectedWorkflowId={selectedWorkflowId}
+                        onSelectWorkflow={setSelectedWorkflowId}
+                        graphZoom={graphZoom}
+                        onGraphZoomChange={setGraphZoom}
+                        promptAgentId={promptAgentId}
+                        onOpenAgent={setPromptAgentId}
+                      />
+                    )}
+                    {activeTab === 'runs' && (run === undefined
+                      ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
+                      : (
+                        <RunsPage
+                          view={view}
+                          t={t}
+                          run={run}
+                          catalogWorkflow={catalogWorkflow}
+                          selectedNodeId={selectedNodeId}
+                          onSelectRun={selectRun}
+                          onSelectNode={setSelectedNodeId}
+                          graphZoom={graphZoom}
+                          onGraphZoomChange={setGraphZoom}
+                          openArtifact={openArtifact}
+                          runOwners={wire.runOwners}
+                          onDeleteRun={deleteRun}
+                        />
+                        ))}
+                  </BlockLayoutProvider>
+                </div>
+              )}
+        </div>
+        {chatSessionId !== undefined && (
+          <>
+            <ResizeHandle
+              orientation="x"
+              ariaLabel={t('resizeChatColumn')}
+              value={chatWidth}
+              min={CHAT_COLUMN_MIN_WIDTH}
+              max={CHAT_COLUMN_MAX_WIDTH}
+              onChange={setChatWidth}
+            />
+            <ConversationColumn
+              sessionId={chatSessionId}
+              retainConversation={props.retainConversation}
+              sessions={props.sessions}
+              workspaces={props.workspaces}
+              onBindSession={setChatSessionId}
+              title={chatTitle}
+              width={chatWidth}
+              onClose={() => { setChatSessionId(undefined) }}
+              renderSlot={props.renderSlot}
+              SessionProvider={props.SessionProvider}
+              t={t}
+            />
+          </>
+        )}
+        {artifact !== undefined && (
+          <>
+            <ResizeHandle
+              orientation="x"
+              ariaLabel={t('resizeArtifactColumn')}
+              value={artifactWidth}
+              min={ARTIFACT_COLUMN_MIN_WIDTH}
+              max={ARTIFACT_COLUMN_MAX_WIDTH}
+              onChange={setArtifactWidth}
+            />
+            <ArtifactColumn
+              address={artifact.address}
+              sessionId={artifact.sessionId}
+              retainSession={props.retainArtifactSession}
+              renderFactorySlot={props.renderFactorySlot}
+              SessionProvider={props.SessionProvider}
+              width={artifactWidth}
+              onClose={() => { setArtifact(undefined) }}
+              t={t}
+            />
+          </>
+        )}
+        {promptAgent !== undefined && (
+          <>
+            <ResizeHandle
+              orientation="x"
+              ariaLabel={t('resizePromptColumn')}
+              value={promptWidth}
+              min={PROMPT_COLUMN_MIN_WIDTH}
+              max={PROMPT_COLUMN_MAX_WIDTH}
+              onChange={setPromptWidth}
+            />
+            <Suspense fallback={null}>
+              <AgentPromptColumn
+                agent={promptAgent}
+                width={promptWidth}
+                onClose={() => { setPromptAgentId(undefined) }}
+                t={t}
+              />
+            </Suspense>
+          </>
         )}
       </div>
-
-      <div className={css.heading}>{t('topologyHeading')}</div>
-      <div className={css.graphWindow} style={{ height: graphHeight }}>
-        <div className={css.graphScroll}>
-          <WorkflowGraph
-            layout={layout}
-            ariaLabel={t('topologyAriaLabel')}
-            truncatedMark={t('truncatedMark')}
-            nodeAriaLabel={(node, status) => t('graphNodeAria', {
-              id: node.id,
-              kind: node.kind,
-              status: status === undefined ? t('runStatus.idle') : t(NODE_STATUS_KEYS[status]),
-            })}
-            nodeStatuses={nodeStatusesOf(run)}
-            edgeStates={edgeStatesOf(run)}
-            selectedNodeId={selected?.nodeId}
-            onSelectNode={setSelectedNodeId}
-          />
-        </div>
-        <ResizeHandle
-          ariaLabel={t('resizeGraph')}
-          value={graphHeight}
-          min={GRAPH_WINDOW_MIN_HEIGHT}
-          max={GRAPH_WINDOW_MAX_HEIGHT}
-          onChange={setGraphHeight}
-        />
-      </div>
-
-      <div className={css.heading}>{t('detailHeading')}</div>
-      {selected === undefined
-        ? <div className={css.empty}>{t('noNodeSelected')}</div>
-        : <NodeDetail node={selected} t={t} onOpen={props.openArtifact} />}
-
-      <div className={css.heading}>{t('artifactsHeading')}</div>
-      <RunBoard run={run} t={t} onOpen={props.openArtifact} />
     </div>
   )
 }

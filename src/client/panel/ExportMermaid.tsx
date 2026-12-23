@@ -1,15 +1,16 @@
 /**
  * Mermaid export actions: copy the host-published projection to the clipboard
  * or download it as a .mmd file. The text arrives with the catalog wire view —
- * the client never regenerates it (plan.md §6.6).
+ * the client never regenerates it. The clipboard helper is
+ * shared with the runs page's row id-copy buttons.
  */
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import css from './panel.module.css'
 
-/** How long the copied confirmation stays on the button. */
-const COPIED_RESET_MS = 1500
+/** How long a copied confirmation stays on the action that copied. */
+export const COPIED_RESET_MS = 1500
 
 /** Props the panel passes down: the workflow's Mermaid text, file name, and locale. */
 export type ExportMermaidProps = PropsLocale<'xl-build'> & {
@@ -20,7 +21,7 @@ export type ExportMermaidProps = PropsLocale<'xl-build'> & {
 }
 
 /** Write one text payload to the clipboard, falling back to a hidden textarea when the async clipboard is unavailable. */
-function copyText(text: string): Promise<boolean> {
+export function copyText(text: string): Promise<boolean> {
   if (navigator.clipboard !== undefined) {
     return navigator.clipboard.writeText(text).then(() => true, () => copyViaTextarea(text))
   }

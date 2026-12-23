@@ -12,6 +12,9 @@ import { z } from 'zod'
 import type { Config } from './config.ts'
 import {
   ArtifactRefSchema,
+  AskQuestionSchema,
+  AskSettledRecordSchema,
+  AskWaitingRecordSchema,
   CatalogAgentSchema,
   CatalogRecordSchema,
   CatalogWorkflowSchema,
@@ -22,10 +25,14 @@ import {
   NodeErrorClassSchema,
   NodeErrorRecordSchema,
   NodeInputRecordSchema,
+  NodeModelSchema,
   NodeStartRecordSchema,
   NodeStatusSchema,
+  NodeUsageSchema,
+  RetryRefusalSchema,
   MemoryUpdatedRecordSchema,
   RunEndRecordSchema,
+  RunRetriedRecordSchema,
   RunStartRecordSchema,
   XL_EVENTS,
   isXlEventType,
@@ -39,7 +46,6 @@ export interface XlBuildRecordEvent {
 }
 
 const RunStatusSchema = z.enum(['running', 'completed', 'failed', 'cancelled'])
-export type RunStatus = z.infer<typeof RunStatusSchema>
 
 const NodeStateSchema = z.object({
   nodeId: z.string(),
@@ -53,10 +59,20 @@ const NodeStateSchema = z.object({
     class: NodeErrorClassSchema,
     message: z.string(),
     attempt: z.number().int().nonnegative(),
+    refusal: RetryRefusalSchema.optional(),
   }).optional(),
   durationMs: z.number().nonnegative().optional(),
   outputDigest: z.string().optional(),
   artifacts: z.array(ArtifactRefSchema),
+  /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
+  usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelSchema).optional(),
+  /** Pending ask questions this node's activation relayed; present while an answer is awaited, cleared on settle. */
+  askWaiting: z.object({
+    round: z.number().int().nonnegative(),
+    questions: z.array(AskQuestionSchema),
+  }).optional(),
 })
 export type XlBuildNodeState = z.infer<typeof NodeStateSchema>
 
@@ -68,13 +84,16 @@ const EdgeStateSchema = z.object({
   format: EdgeFormatSchema,
   bytes: z.number().int().nonnegative(),
 })
-export type XlBuildEdgeState = z.infer<typeof EdgeStateSchema>
 
 const RunStateSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
+  /** Run-root session id recorded at run start; absent on pre-upgrade records. */
+  sessionId: z.string().optional(),
+  /** Initiating session id recorded at run start; absent on pre-upgrade records. */
+  initiatorSessionId: z.string().optional(),
   status: RunStatusSchema,
   nodes: z.record(z.string(), NodeStateSchema),
   edges: z.record(z.string(), EdgeStateSchema),
@@ -82,6 +101,11 @@ const RunStateSchema = z.object({
   totalDurationMs: z.number().nonnegative().optional(),
   /** Seq of the `run-end` record; orders settled runs without reading the clock. */
   settledSeq: z.number().int().optional(),
+  /** Present once a `run-retried` record re-opened this run: the nodes whose outputs were reused. */
+  retried: z.object({
+    reusedNodeIds: z.array(z.string()),
+    retriedAt: z.number().int().nonnegative(),
+  }).optional(),
   /** Bytes of workflow memory injected at run start (absent when memory is disabled). */
   memoryBytes: z.number().int().nonnegative().optional(),
   /** Curator verdict after run end; absent while the run is active or memory is disabled. */
@@ -97,7 +121,10 @@ const CatalogStateSchema = z.object({
   agents: z.array(CatalogAgentSchema),
   workflows: z.array(CatalogWorkflowSchema),
 })
-export type XlBuildCatalog = z.infer<typeof CatalogStateSchema>
+
+const CatalogViewSchema = CatalogStateSchema.extend({
+  workflows: z.array(CatalogWorkflowSchema.omit({ description: true })),
+})
 
 export const XlBuildProjectionStateSchema = z.object({
   runs: z.array(RunStateSchema),
@@ -118,10 +145,19 @@ const NodeViewSchema = z.object({
   error: z.object({
     class: NodeErrorClassSchema,
     message: z.string(),
-    attempt: z.number().int().nonnegative(),
+    refusal: RetryRefusalSchema.optional(),
   }).optional(),
   durationMs: z.number().nonnegative().optional(),
-  artifacts: z.array(ArtifactRefSchema),
+  artifacts: z.array(ArtifactRefSchema.omit({ nodeId: true })),
+  /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
+  usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelSchema).optional(),
+  /** Pending ask questions this node's activation relayed; present while an answer is awaited. */
+  askWaiting: z.object({
+    round: z.number().int().nonnegative(),
+    questions: z.array(AskQuestionSchema),
+  }).optional(),
 })
 export type XlBuildNodeView = z.infer<typeof NodeViewSchema>
 
@@ -133,18 +169,24 @@ const EdgeViewSchema = z.object({
   format: EdgeFormatSchema,
   bytes: z.number().int().nonnegative(),
 })
-export type XlBuildEdgeView = z.infer<typeof EdgeViewSchema>
 
 const RunViewSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
-  workflowHash: z.string(),
-  selfNodeId: z.string().optional(),
+  /** Run-root session id recorded at run start; absent on pre-upgrade records. */
+  sessionId: z.string().optional(),
+  /** Initiating session id recorded at run start; absent on pre-upgrade records. */
+  initiatorSessionId: z.string().optional(),
   status: RunStatusSchema,
   nodes: z.array(NodeViewSchema),
   edges: z.array(EdgeViewSchema),
-  artifacts: z.array(ArtifactRefSchema),
+  artifacts: z.array(ArtifactRefSchema.omit({ nodeId: true })),
   totalDurationMs: z.number().nonnegative().optional(),
+  /** Present once a `run-retried` record re-opened this run: the nodes whose outputs were reused. */
+  retried: z.object({
+    reusedNodeIds: z.array(z.string()),
+    retriedAt: z.number().int().nonnegative(),
+  }).optional(),
   /** Bytes of workflow memory injected at run start (absent when memory is disabled). */
   memoryBytes: z.number().int().nonnegative().optional(),
   /** Curator verdict after run end; absent while the run is active or memory is disabled. */
@@ -157,16 +199,10 @@ const RunViewSchema = z.object({
 export type XlBuildRunView = z.infer<typeof RunViewSchema>
 
 export const XlBuildProjectionViewSchema = z.object({
-  catalog: CatalogStateSchema,
+  catalog: CatalogViewSchema,
   runs: z.array(RunViewSchema),
 })
 export type XlBuildProjectionView = z.infer<typeof XlBuildProjectionViewSchema>
-
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    xlBuild: XlBuildProjectionState
-  }
-}
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
@@ -243,12 +279,55 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         edges: {},
         artifacts: [],
         ...parsed.data.selfNodeId !== undefined ? { selfNodeId: parsed.data.selfNodeId } : {},
+        ...parsed.data.sessionId !== undefined ? { sessionId: parsed.data.sessionId } : {},
+        ...parsed.data.initiatorSessionId !== undefined ? { initiatorSessionId: parsed.data.initiatorSessionId } : {},
         ...parsed.data.memoryBytes !== undefined ? { memoryBytes: parsed.data.memoryBytes } : {},
       }
       const existing = state.runs.findIndex((candidate) => candidate.runId === run.runId)
       if (existing < 0) return { ...state, runs: [...state.runs, run] }
       const runs = state.runs.slice()
       runs[existing] = run
+      return { ...state, runs }
+    }
+    case XL_EVENTS.runRetried: {
+      const parsed = RunRetriedRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const retry: Pick<XlBuildRunState, 'status' | 'nodes' | 'edges' | 'artifacts' | 'retried'> = {
+        status: 'running',
+        retried: { reusedNodeIds: parsed.data.reusedNodeIds, retriedAt: parsed.data.retriedAt },
+        nodes: {},
+        edges: {},
+        artifacts: [],
+      }
+      // The retried run-root session starts from this record (no run-start of
+      // its own), so an absent run is created here; a run known from the
+      // original attempt is re-opened with its settled marks cleared.
+      const existing = state.runs.findIndex((candidate) => candidate.runId === parsed.data.runId)
+      if (existing < 0) {
+        const run: XlBuildRunState = {
+          runId: parsed.data.runId,
+          workflowId: parsed.data.workflowId,
+          workflowHash: parsed.data.workflowHash,
+          ...retry,
+          ...parsed.data.sessionId !== undefined ? { sessionId: parsed.data.sessionId } : {},
+          ...parsed.data.initiatorSessionId !== undefined ? { initiatorSessionId: parsed.data.initiatorSessionId } : {},
+        }
+        return { ...state, runs: [...state.runs, run] }
+      }
+      const runs = state.runs.slice()
+      const prior = runs[existing] as XlBuildRunState
+      // Rebuild rather than spread: the settled attempt's duration, settle
+      // order, and curator verdict belong to the attempt that just ended.
+      runs[existing] = {
+        runId: prior.runId,
+        workflowId: parsed.data.workflowId,
+        workflowHash: parsed.data.workflowHash,
+        ...retry,
+        ...prior.selfNodeId !== undefined ? { selfNodeId: prior.selfNodeId } : {},
+        ...prior.memoryBytes !== undefined ? { memoryBytes: prior.memoryBytes } : {},
+        ...parsed.data.sessionId !== undefined ? { sessionId: parsed.data.sessionId } : {},
+        ...parsed.data.initiatorSessionId !== undefined ? { initiatorSessionId: parsed.data.initiatorSessionId } : {},
+      }
       return { ...state, runs }
     }
     case XL_EVENTS.nodeStart: {
@@ -299,6 +378,8 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         durationMs: parsed.data.durationMs,
         artifacts: parsed.data.artifacts,
         outputDigest: parsed.data.outputDigest,
+        ...parsed.data.usage !== undefined ? { usage: parsed.data.usage } : {},
+        ...parsed.data.models !== undefined ? { models: parsed.data.models } : {},
       })))
     }
     case XL_EVENTS.nodeError: {
@@ -307,8 +388,30 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       return withRun(state, parsed.data.runId, (run) => withNode(run, parsed.data.nodeId, (node) => ({
         ...node,
         status: 'failed',
-        error: { class: parsed.data.class, message: parsed.data.message, attempt: parsed.data.attempt },
+        error: {
+          class: parsed.data.class,
+          message: parsed.data.message,
+          attempt: parsed.data.attempt,
+          ...parsed.data.refusal !== undefined ? { refusal: parsed.data.refusal } : {},
+        },
       })))
+    }
+    case XL_EVENTS.askWaiting: {
+      const parsed = AskWaitingRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      return withRun(state, parsed.data.runId, (run) => withNode(run, parsed.data.nodeId, (node) => ({
+        ...node,
+        askWaiting: { round: parsed.data.round, questions: parsed.data.questions },
+      })))
+    }
+    case XL_EVENTS.askSettled: {
+      const parsed = AskSettledRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      return withRun(state, parsed.data.runId, (run) => withNode(run, parsed.data.nodeId, (node) => (
+        node.askWaiting !== undefined && node.askWaiting.round === parsed.data.round
+          ? { ...node, askWaiting: undefined }
+          : node
+      )))
     }
     case XL_EVENTS.runEnd: {
       const parsed = RunEndRecordSchema.safeParse(event.data)
@@ -360,6 +463,17 @@ export function truncatePreview(text: string, maxBytes: number): { text: string,
   return { text: kept, truncated: true }
 }
 
+/** Strip run/node ownership from an artifact for the client view. */
+function toArtifactView(artifact: z.infer<typeof ArtifactRefSchema>) {
+  return {
+    id: artifact.id,
+    kind: artifact.kind,
+    path: artifact.path,
+    ...artifact.bytes !== undefined ? { bytes: artifact.bytes } : {},
+    ...artifact.title !== undefined ? { title: artifact.title } : {},
+  }
+}
+
 /** Build the client view over a state snapshot. */
 export function buildXlBuildView(
   state: XlBuildProjectionState,
@@ -371,11 +485,19 @@ export function buildXlBuildView(
     .sort((left, right) => (right.settledSeq ?? -1) - (left.settledSeq ?? -1))
     .slice(0, options.recentRuns)
   return {
-    catalog: state.catalog,
+    catalog: {
+      agents: state.catalog.agents,
+      workflows: state.catalog.workflows.map((workflow) => ({
+        id: workflow.id,
+        name: workflow.name,
+        mermaid: workflow.mermaid,
+        nodes: workflow.nodes,
+        edges: workflow.edges,
+      })),
+    },
     runs: [...active, ...settled].map((run) => ({
       runId: run.runId,
       workflowId: run.workflowId,
-      workflowHash: run.workflowHash,
       status: run.status,
       nodes: Object.values(run.nodes).map((node) => {
         const input = truncatePreview(node.inputText, options.wirePreviewBytes)
@@ -390,14 +512,25 @@ export function buildXlBuildView(
           inputTruncated: input.truncated,
           outputPreview: output.text,
           outputTruncated: output.truncated,
-          artifacts: node.artifacts,
-          ...node.error !== undefined ? { error: node.error } : {},
+          artifacts: node.artifacts.map(toArtifactView),
+          ...node.error !== undefined ? {
+            error: {
+              class: node.error.class,
+              message: node.error.message,
+              ...node.error.refusal !== undefined ? { refusal: node.error.refusal } : {},
+            },
+          } : {},
           ...node.durationMs !== undefined ? { durationMs: node.durationMs } : {},
+          ...node.usage !== undefined ? { usage: node.usage } : {},
+          ...node.models !== undefined ? { models: node.models } : {},
+          ...node.askWaiting !== undefined ? { askWaiting: node.askWaiting } : {},
         }
       }),
       edges: Object.values(run.edges),
-      artifacts: run.artifacts,
-      ...run.selfNodeId !== undefined ? { selfNodeId: run.selfNodeId } : {},
+      artifacts: run.artifacts.map(toArtifactView),
+      ...run.retried !== undefined ? { retried: run.retried } : {},
+      ...run.sessionId !== undefined ? { sessionId: run.sessionId } : {},
+      ...run.initiatorSessionId !== undefined ? { initiatorSessionId: run.initiatorSessionId } : {},
       ...run.totalDurationMs !== undefined ? { totalDurationMs: run.totalDurationMs } : {},
       ...run.memoryBytes !== undefined ? { memoryBytes: run.memoryBytes } : {},
       ...run.memoryUpdated !== undefined ? { memoryUpdated: run.memoryUpdated } : {},
@@ -412,14 +545,16 @@ export function buildXlBuildView(
  */
 export function createXlBuildProjection(
   options: XlBuildProjectionOptions,
-): ProjectionDefinition<'xlBuild'> & { wire: NonNullable<ProjectionDefinition<'xlBuild'>['wire']> } {
+): ProjectionDefinition<'xlBuild', XlBuildProjectionState> & {
+  wire: NonNullable<ProjectionDefinition<'xlBuild', XlBuildProjectionState>['wire']>
+} {
   // The registry compares consecutive view results by reference; reusing the
   // cached view for an unchanged state suppresses those publications.
   let cachedState: XlBuildProjectionState | undefined
   let cachedView: XlBuildProjectionView | undefined
   return {
     key: 'xlBuild',
-    stateVersion: 1,
+    stateVersion: 3,
     stateSchema: XlBuildProjectionStateSchema,
     init: () => emptyXlBuildProjection(),
     apply: (state, event) => applyXlBuildRecord(state, event),
