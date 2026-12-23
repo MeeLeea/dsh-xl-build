@@ -1,12 +1,13 @@
 /**
- * Graph-level workflow validation (V5-V17): reachability, cycles, loop
- * closure, references, scale caps, and failure edges. The id and edge-shape
- * rules (V1-V4) live in `validate.ts`, which calls this module.
+ * Graph-level workflow validation (V5-V22): reachability, cycles, loop
+ * closure, references, scale caps, failure edges, the tool allowlist, and the
+ * artifact handoff rules. The id and edge-shape rules (V1-V4) live in
+ * `validate.ts`, which calls this module.
  *
  * V8 and V15 are read together: V8 proves the graph minus loop-back edges is
  * acyclic, V15 proves each loop body is a self-contained subgraph.
  */
-import type { AgentContext, WorkflowDocument, WorkflowEdge, WorkflowNode } from './domain.ts'
+import { artifactGlob, type AgentContext, type WorkflowDocument, type WorkflowEdge, type WorkflowNode } from './domain.ts'
 import { templateRefs } from './template.ts'
 import type { ValidationIssue } from './validate.ts'
 
@@ -19,6 +20,17 @@ export interface WorkflowCatalog {
 export interface ValidateOptions {
   /** Catalog of loadable workflows; required when the document has subworkflow nodes. */
   readonly catalog?: WorkflowCatalog
+  /**
+   * Host tool names a `tool` node may call. Omitted skips the V18 allowlist
+   * rule, which callers outside a configured host (tests, offline tools) do.
+   */
+  readonly allowedTools?: readonly string[]
+  /**
+   * Artifact handoff mode. `off` (the default when absent) skips V19; any
+   * other value requires every out-edge `agent` to declare artifacts or opt
+   * out with `allowUndeclaredArtifacts`.
+   */
+  readonly artifactHandoff?: 'off' | 'reference' | 'copy'
 }
 
 /** Scale caps from the validation table (V14). */
@@ -49,17 +61,59 @@ function reachableFrom(start: string, edges: readonly WorkflowEdge[], accept: (e
   return seen
 }
 
+/** Ids that can reach `target` over non-loop-back edges, excluding `target` itself. */
+function ancestorsOf(target: string, edges: readonly WorkflowEdge[]): Set<string> {
+  const ancestors = new Set<string>()
+  const seen = new Set<string>([target])
+  const queue = [target]
+  while (queue.length > 0) {
+    const current = queue.shift()
+    if (current === undefined) continue
+    for (const edge of edges) {
+      if (edge.kind === 'loop-back' || edge.to !== current || seen.has(edge.from)) continue
+      seen.add(edge.from)
+      ancestors.add(edge.from)
+      queue.push(edge.from)
+    }
+  }
+  return ancestors
+}
+
+/** Whether an artifact glob can resolve outside the origin directory. */
+function escapesOrigin(glob: string): boolean {
+  const normalized = glob.replaceAll('\\', '/')
+  if (normalized.startsWith('/')) return true
+  if (/^[A-Za-z]:/.test(normalized)) return true
+  return normalized.split('/').some((segment) => segment === '..')
+}
+
 /** Every template string a document contains, with the node or edge that owns it. */
 function templateStrings(document: WorkflowDocument): { text: string, nodeId?: string, edgeId?: string }[] {
   const found: { text: string, nodeId?: string, edgeId?: string }[] = []
   for (const node of document.nodes) {
-    if (node.kind === 'agent') found.push({ text: node.task, nodeId: node.id })
+    if (node.kind === 'agent') {
+      found.push({ text: node.task, nodeId: node.id })
+      if (node.summary !== undefined) found.push({ text: node.summary, nodeId: node.id })
+    }
     if (node.kind === 'agent' || node.kind === 'script') {
-      for (const pattern of node.artifacts) found.push({ text: pattern, nodeId: node.id })
+      for (const decl of node.artifacts) {
+        if (typeof decl === 'string') {
+          found.push({ text: decl, nodeId: node.id })
+          continue
+        }
+        found.push({ text: decl.glob, nodeId: node.id })
+        if (decl.title !== undefined) found.push({ text: decl.title, nodeId: node.id })
+        if (decl.summary !== undefined) found.push({ text: decl.summary, nodeId: node.id })
+      }
+    }
+    if (node.kind === 'script') {
+      for (const value of Object.values(node.env)) found.push({ text: value, nodeId: node.id })
     }
     if (node.kind === 'output') found.push({ text: node.value, nodeId: node.id })
     if (node.kind === 'tool') {
-      for (const value of Object.values(node.args)) found.push({ text: value, nodeId: node.id })
+      for (const value of Object.values(node.args)) {
+        if (typeof value === 'string') found.push({ text: value, nodeId: node.id })
+      }
     }
     if (node.kind === 'subworkflow') {
       for (const value of Object.values(node.inputs)) found.push({ text: value, nodeId: node.id })
@@ -103,8 +157,8 @@ function findReferenceCycle(document: WorkflowDocument, catalog: WorkflowCatalog
 /**
  * Validate the graph-level rules of one parsed workflow document.
  * @param document - the document to check; V1-V4 are assumed already checked.
- * @param options - the catalog used by subworkflow rules.
- * @returns every V5-V17 violation found.
+ * @param options - the catalog used by subworkflow rules and the host tool allowlist.
+ * @returns every V5-V18 violation found.
  */
 export function validateWorkflowGraph(document: WorkflowDocument, options: ValidateOptions = {}): ValidationIssue[] {
   const issues: ValidationIssue[] = []
@@ -119,13 +173,14 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
   const outOf = (id: string): readonly WorkflowEdge[] => outEdges.get(id) ?? []
   const inOf = (id: string): readonly WorkflowEdge[] => inEdges.get(id) ?? []
   const isLoopBack = (edge: WorkflowEdge): boolean => edge.kind === 'loop-back'
+  const handoff = options.artifactHandoff ?? 'off'
 
   // V5: every node is reachable from the entry.
   if (nodesById.has(document.entry)) {
     const reachableIds = reachableFrom(document.entry, document.edges, () => true)
     for (const node of document.nodes) {
       if (!reachableIds.has(node.id)) {
-        issues.push({ rule: 'V5', message: `node "${node.id}" is not reachable from the entry`, nodeId: node.id })
+        issues.push({ rule: 'V5', severity: 'error', message: `node "${node.id}" is not reachable from the entry`, nodeId: node.id })
       }
     }
   }
@@ -136,25 +191,25 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
       const outgoing = outOf(node.id)
       for (const edge of outgoing) {
         if (edge.kind !== 'branch') {
-          issues.push({ rule: 'V6', message: `router "${node.id}" out-edge "${edge.id}" must be kind branch`, edgeId: edge.id })
+          issues.push({ rule: 'V6', severity: 'error', message: `router "${node.id}" out-edge "${edge.id}" must be kind branch`, edgeId: edge.id })
         }
       }
       const elseEdges = outgoing.filter((edge) => edge.condition === undefined)
       if (elseEdges.length !== 1) {
-        issues.push({ rule: 'V6', message: `router "${node.id}" needs exactly one else branch, found ${elseEdges.length}`, nodeId: node.id })
+        issues.push({ rule: 'V6', severity: 'error', message: `router "${node.id}" needs exactly one else branch, found ${elseEdges.length}`, nodeId: node.id })
       } else if (elseEdges[0]?.to !== node.else) {
-        issues.push({ rule: 'V6', message: `router "${node.id}" else target "${node.else}" has no matching edge`, nodeId: node.id })
+        issues.push({ rule: 'V6', severity: 'error', message: `router "${node.id}" else target "${node.else}" has no matching edge`, nodeId: node.id })
       }
     }
     if (node.kind === 'join') {
       for (const edge of inOf(node.id)) {
         if (edge.kind !== 'fan-in') {
-          issues.push({ rule: 'V7', message: `join "${node.id}" in-edge "${edge.id}" must be kind fan-in`, edgeId: edge.id })
+          issues.push({ rule: 'V7', severity: 'error', message: `join "${node.id}" in-edge "${edge.id}" must be kind fan-in`, edgeId: edge.id })
         }
       }
       for (const edge of outOf(node.id)) {
         if (edge.kind !== 'flow') {
-          issues.push({ rule: 'V7', message: `join "${node.id}" out-edge "${edge.id}" must be kind flow`, edgeId: edge.id })
+          issues.push({ rule: 'V7', severity: 'error', message: `join "${node.id}" out-edge "${edge.id}" must be kind flow`, edgeId: edge.id })
         }
       }
     }
@@ -180,7 +235,7 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
     }
   }
   if (settled !== document.nodes.length) {
-    issues.push({ rule: 'V8', message: 'the graph excluding loop-back edges contains a cycle' })
+    issues.push({ rule: 'V8', severity: 'error', message: 'the graph excluding loop-back edges contains a cycle' })
   }
 
   // V10/V9: loop bodies exist, are not the loop itself, and own their loop-back edges.
@@ -188,11 +243,11 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
   for (const node of document.nodes) {
     if (node.kind !== 'loop') continue
     if (!nodesById.has(node.body)) {
-      issues.push({ rule: 'V10', message: `loop "${node.id}" body "${node.body}" is not a node`, nodeId: node.id })
+      issues.push({ rule: 'V10', severity: 'error', message: `loop "${node.id}" body "${node.body}" is not a node`, nodeId: node.id })
       continue
     }
     if (node.body === node.id) {
-      issues.push({ rule: 'V10', message: `loop "${node.id}" cannot contain itself`, nodeId: node.id })
+      issues.push({ rule: 'V10', severity: 'error', message: `loop "${node.id}" cannot contain itself`, nodeId: node.id })
       continue
     }
     // The body extends from `body` up to (not through) each round's end: a node
@@ -211,12 +266,12 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
     if (!isLoopBack(edge)) continue
     const target = nodesById.get(edge.to)
     if (target?.kind !== 'loop') {
-      issues.push({ rule: 'V9', message: `loop-back edge "${edge.id}" must end at a loop node`, edgeId: edge.id })
+      issues.push({ rule: 'V9', severity: 'error', message: `loop-back edge "${edge.id}" must end at a loop node`, edgeId: edge.id })
       continue
     }
     const bodySet = bodySets.get(target.id)
     if (bodySet !== undefined && !bodySet.has(edge.from)) {
-      issues.push({ rule: 'V9', message: `loop-back edge "${edge.id}" starts outside loop "${target.id}" body`, edgeId: edge.id })
+      issues.push({ rule: 'V9', severity: 'error', message: `loop-back edge "${edge.id}" starts outside loop "${target.id}" body`, edgeId: edge.id })
     }
   }
 
@@ -225,7 +280,7 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
     for (const edge of document.edges) {
       if (isLoopBack(edge) || edge.from === loopId) continue
       if (bodySet.has(edge.from) !== bodySet.has(edge.to)) {
-        issues.push({ rule: 'V15', message: `edge "${edge.id}" crosses the body boundary of loop "${loopId}"`, edgeId: edge.id })
+        issues.push({ rule: 'V15', severity: 'error', message: `edge "${edge.id}" crosses the body boundary of loop "${loopId}"`, edgeId: edge.id })
       }
     }
   }
@@ -234,16 +289,16 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
   for (const node of document.nodes) {
     if (node.kind !== 'subworkflow') continue
     if (options.catalog === undefined) {
-      issues.push({ rule: 'V11', message: `cannot verify subworkflow "${node.workflow}" without a workflow catalog`, nodeId: node.id })
+      issues.push({ rule: 'V11', severity: 'error', message: `cannot verify subworkflow "${node.workflow}" without a workflow catalog`, nodeId: node.id })
       continue
     }
     if (options.catalog.get(node.workflow) === undefined) {
-      issues.push({ rule: 'V11', message: `subworkflow "${node.workflow}" does not exist`, nodeId: node.id })
+      issues.push({ rule: 'V11', severity: 'error', message: `subworkflow "${node.workflow}" does not exist`, nodeId: node.id })
     }
   }
   const cycle = findReferenceCycle(document, options.catalog)
   if (cycle !== undefined) {
-    issues.push({ rule: 'V11', message: `subworkflow reference cycle: ${cycle.join(' -> ')}` })
+    issues.push({ rule: 'V11', severity: 'error', message: `subworkflow reference cycle: ${cycle.join(' -> ')}` })
   }
 
   // V12: a json edge requires the upstream node to declare an output schema.
@@ -251,7 +306,7 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
     if (edge.format !== 'json') continue
     const upstream = nodesById.get(edge.from)
     if (upstream?.kind !== 'agent' || upstream.outputSchema === undefined) {
-      issues.push({ rule: 'V12', message: `json edge "${edge.id}" requires an upstream output schema`, edgeId: edge.id })
+      issues.push({ rule: 'V12', severity: 'error', message: `json edge "${edge.id}" requires an upstream output schema`, edgeId: edge.id })
     }
   }
 
@@ -262,7 +317,7 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
       const [root, name] = ref.split('.')
       if (root === 'memory') continue
       if (root === undefined || name === undefined || name === '') {
-        issues.push({ rule: 'V13', message: `unusable template reference "{{${ref}}}"`, ...entry })
+        issues.push({ rule: 'V13', severity: 'error', message: `unusable template reference "{{${ref}}}"`, ...entry })
         continue
       }
       const exists = root === 'input'
@@ -271,24 +326,28 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
           ? nodesById.has(name)
           : root === 'edges'
             ? edgeIds.has(name)
-            : false
+            : root === 'artifacts'
+              ? nodesById.has(name)
+              : root === 'run'
+                ? name === 'scratchDir'
+                : false
       if (!exists) {
-        issues.push({ rule: 'V13', message: `template reference "{{${ref}}}" names no known ${root}`, ...entry })
+        issues.push({ rule: 'V13', severity: 'error', message: `template reference "{{${ref}}}" names no known ${root}`, ...entry })
       }
     }
   }
 
   // V14: scale caps.
   if (document.nodes.length > MAX_NODES) {
-    issues.push({ rule: 'V14', message: `${document.nodes.length} nodes exceeds the cap of ${MAX_NODES}` })
+    issues.push({ rule: 'V14', severity: 'error', message: `${document.nodes.length} nodes exceeds the cap of ${MAX_NODES}` })
   }
   if (document.edges.length > MAX_EDGES) {
-    issues.push({ rule: 'V14', message: `${document.edges.length} edges exceeds the cap of ${MAX_EDGES}` })
+    issues.push({ rule: 'V14', severity: 'error', message: `${document.edges.length} edges exceeds the cap of ${MAX_EDGES}` })
   }
   for (const node of document.nodes) {
     const fanOut = outOf(node.id).length
     if (fanOut > MAX_FAN_OUT) {
-      issues.push({ rule: 'V14', message: `node "${node.id}" fans out to ${fanOut} nodes, over the cap of ${MAX_FAN_OUT}`, nodeId: node.id })
+      issues.push({ rule: 'V14', severity: 'error', message: `node "${node.id}" fans out to ${fanOut} nodes, over the cap of ${MAX_FAN_OUT}`, nodeId: node.id })
     }
   }
 
@@ -298,22 +357,126 @@ export function validateWorkflowGraph(document: WorkflowDocument, options: Valid
     if (node.kind !== 'agent') continue
     const context: AgentContext = node.context
     if (context !== 'none' && 'from' in context && context.from === 'run-input' && !hasInputNode) {
-      issues.push({ rule: 'V16', message: `node "${node.id}" reads the run input but the document has no input node`, nodeId: node.id })
+      issues.push({ rule: 'V16', severity: 'error', message: `node "${node.id}" reads the run input but the document has no input node`, nodeId: node.id })
     }
     if (node.self && context === 'none') {
-      issues.push({ rule: 'V16', message: `self node "${node.id}" must choose a non-none context`, nodeId: node.id })
+      issues.push({ rule: 'V16', severity: 'error', message: `self node "${node.id}" must choose a non-none context`, nodeId: node.id })
     }
   }
 
   // V17: at most one failure edge, and it must not join or loop.
   const errorEdges = document.edges.filter((edge) => edge.kind === 'error')
   if (errorEdges.length > 1) {
-    issues.push({ rule: 'V17', message: `at most one error edge is allowed, found ${errorEdges.length}` })
+    issues.push({ rule: 'V17', severity: 'error', message: `at most one error edge is allowed, found ${errorEdges.length}` })
   }
   for (const edge of errorEdges) {
     const target: WorkflowNode | undefined = nodesById.get(edge.to)
     if (target !== undefined && (target.kind === 'loop' || target.kind === 'join')) {
-      issues.push({ rule: 'V17', message: `error edge "${edge.id}" must not end at a ${target.kind} node`, edgeId: edge.id })
+      issues.push({ rule: 'V17', severity: 'error', message: `error edge "${edge.id}" must not end at a ${target.kind} node`, edgeId: edge.id })
+    }
+  }
+
+  // V18: a document may narrow the host tool allowlist, never widen it, and a
+  // tool node may only call a tool the document itself lists.
+  if (document.tools !== undefined) {
+    if (options.allowedTools !== undefined) {
+      for (const name of document.tools) {
+        if (options.allowedTools.includes(name)) continue
+        const allowed = options.allowedTools.length === 0
+          ? 'allowedTools is empty'
+          : `allowedTools: ${options.allowedTools.join(', ')}`
+        issues.push({ rule: 'V18', severity: 'error', message: `document tool "${name}" is not allowed by the host (${allowed})` })
+      }
+    }
+    for (const node of document.nodes) {
+      if (node.kind !== 'tool' || document.tools.includes(node.tool)) continue
+      issues.push({
+        rule: 'V18',
+        severity: 'error',
+        message: `tool node "${node.id}" calls "${node.tool}", which the document's tools list does not include`,
+        nodeId: node.id,
+      })
+    }
+  }
+
+  // V19: an out-edge agent must declare artifacts or opt out, when handoff is on.
+  if (handoff !== 'off') {
+    for (const node of document.nodes) {
+      if (node.kind !== 'agent' || outOf(node.id).length === 0) continue
+      if (node.artifacts.length > 0 || node.allowUndeclaredArtifacts) continue
+      issues.push({
+        rule: 'V19',
+        severity: 'warning',
+        message: `agent node "${node.id}" has out-edges but declares no artifacts; declare an artifact or set allowUndeclaredArtifacts`,
+        nodeId: node.id,
+      })
+    }
+  }
+
+  // V20: an artifact index reference must name an ancestor agent or script node.
+  const ancestorsCache = new Map<string, ReadonlySet<string>>()
+  const ancestorsOfNode = (id: string): ReadonlySet<string> => {
+    const cached = ancestorsCache.get(id)
+    if (cached !== undefined) return cached
+    const computed = ancestorsOf(id, document.edges)
+    ancestorsCache.set(id, computed)
+    return computed
+  }
+  for (const entry of templateStrings(document)) {
+    const referencingNodeId = entry.nodeId
+      ?? document.edges.find((edge) => edge.id === entry.edgeId)?.from
+    if (referencingNodeId === undefined) continue
+    for (const ref of templateRefs(entry.text)) {
+      const [root, name] = ref.split('.')
+      if (root !== 'artifacts' || name === undefined || name === '') continue
+      const target = nodesById.get(name)
+      if (target === undefined) continue // V13 owns unknown ids.
+      const handoffCapable = target.kind === 'agent' || target.kind === 'script'
+      if (handoffCapable && ancestorsOfNode(referencingNodeId).has(name)) continue
+      issues.push({
+        rule: 'V20',
+        severity: 'error',
+        message: `artifact reference "{{artifacts.${name}}}" must name an ancestor agent or script node`,
+        ...entry.nodeId !== undefined ? { nodeId: entry.nodeId } : {},
+        ...entry.edgeId !== undefined ? { edgeId: entry.edgeId } : {},
+      })
+    }
+  }
+
+  // V21: a node's own artifact declarations must not reference its own index.
+  for (const node of document.nodes) {
+    if (node.kind !== 'agent' && node.kind !== 'script') continue
+    for (const decl of node.artifacts) {
+      const texts = typeof decl === 'string'
+        ? [decl]
+        : [decl.glob, ...decl.title !== undefined ? [decl.title] : [], ...decl.summary !== undefined ? [decl.summary] : []]
+      for (const text of texts) {
+        for (const ref of templateRefs(text)) {
+          const [root, name] = ref.split('.')
+          if (root !== 'artifacts' || name !== node.id) continue
+          issues.push({
+            rule: 'V21',
+            severity: 'error',
+            message: `node "${node.id}" artifact declaration must not reference its own index "{{artifacts.${node.id}}}"`,
+            nodeId: node.id,
+          })
+        }
+      }
+    }
+  }
+
+  // V22: an artifact glob must stay inside the origin directory.
+  for (const node of document.nodes) {
+    if (node.kind !== 'agent' && node.kind !== 'script') continue
+    for (const decl of node.artifacts) {
+      const glob = artifactGlob(decl)
+      if (!escapesOrigin(glob)) continue
+      issues.push({
+        rule: 'V22',
+        severity: 'error',
+        message: `artifact glob "${glob}" of node "${node.id}" must not escape the origin directory`,
+        nodeId: node.id,
+      })
     }
   }
 

@@ -15,6 +15,21 @@
  * operator table is the single extension point.
  */
 
+/** One node's artifact index as the `{{artifacts.<id>}}` template root. */
+export interface ArtifactIndexRoot {
+  /** Node-level summary; the empty string when the node declared none. */
+  readonly summary: string
+  /**
+   * The `.files` root value: the index entries plus whether the list was
+   * truncated to the byte budget at frame construction.
+   */
+  readonly files: { readonly files: readonly unknown[], readonly truncated: boolean }
+  /** Handoff-only file paths; the `.list` root value. */
+  readonly list: readonly string[]
+  /** Precomputed compact index rendered by the bare `{{artifacts.<id>}}` form. */
+  readonly index: string
+}
+
 /** Frame values an expression may read. */
 export interface ExprFrame {
   /** Run inputs by name. */
@@ -23,6 +38,10 @@ export interface ExprFrame {
   readonly nodes: Record<string, unknown>
   /** Edge payloads by edge id. */
   readonly edges: Record<string, unknown>
+  /** Per-node artifact indexes; absent when artifact handoff is off. */
+  readonly artifacts?: Readonly<Record<string, ArtifactIndexRoot>>
+  /** Run-scoped roots; absent when artifact handoff is off. */
+  readonly run?: { readonly scratchDir: string }
 }
 
 /** Operators the evaluator accepts, with their operand arity. */
@@ -43,13 +62,15 @@ export type Expr = null | boolean | number | string | Expr[] | { [operator: stri
 
 /**
  * Read a dotted path from the frame; `undefined` when any segment is missing.
- * @param frame - the inputs, node results, and edge payloads in scope.
+ * @param frame - the inputs, node results, edge payloads, artifact indexes, and run roots in scope.
  * @param path - a dotted reference such as `nodes.review.output`.
  * @returns the value at the path, or `undefined` when any segment is absent.
  */
 export function readVar(frame: ExprFrame, path: string): unknown {
   const [root, ...rest] = path.split('.')
-  const rootValue: unknown = root === 'input' || root === 'nodes' || root === 'edges' ? frame[root] : undefined
+  const rootValue: unknown = root === 'input' || root === 'nodes' || root === 'edges' || root === 'artifacts' || root === 'run'
+    ? frame[root]
+    : undefined
   let current: unknown = rootValue
   for (const segment of rest) {
     if (typeof current !== 'object' || current === null) return undefined

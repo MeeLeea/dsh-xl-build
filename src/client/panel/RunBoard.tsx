@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { RUN_STATUS_KEYS } from '../status.ts'
+import { STATUS_KEYS } from '../status.ts'
 import type { XlBuildArtifactView, XlBuildRunView } from '../wire.ts'
+import { EmptyState } from './EmptyState.tsx'
 import { ArtifactRows } from './NodeDetail.tsx'
 import css from './panel.module.css'
 
@@ -58,7 +59,7 @@ export function RunBoard(props: PropsLocale<'xl-build'> & {
     <div className={css.detailWrap}>
       <div className={css.runSummaryLine}>
         <span className={css.runSummaryId}>{run.workflowId}</span>
-        <span className={css.runSummaryStatus}>{t(RUN_STATUS_KEYS[run.status])}</span>
+        <span className={css.runSummaryStatus}>{t(STATUS_KEYS[run.status])}</span>
         <span className={css.runSummaryId}>{run.runId.slice(0, 8)}</span>
         {run.totalDurationMs !== undefined
           ? <span>{t('runDuration', { ms: run.totalDurationMs })}</span>
@@ -67,7 +68,7 @@ export function RunBoard(props: PropsLocale<'xl-build'> & {
       {memoryLines(run, t).map((line) => <div key={line} className={css.memoryLine}>{line}</div>)}
       {groups.length === 0
         ? (run.artifacts.length === 0
-          ? <div className={css.empty}>{t('noArtifacts')}</div>
+          ? <EmptyState>{t('noArtifacts')}</EmptyState>
           : <ArtifactRows artifacts={uniqueArtifacts(run.artifacts)} t={t} onOpen={props.onOpen} />)
         : (
           <>

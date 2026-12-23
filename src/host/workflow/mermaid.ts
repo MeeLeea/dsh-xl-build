@@ -1,5 +1,5 @@
 /**
- * Mermaid projection of a workflow document (plan.md §6.6).
+ * Mermaid projection of a workflow document.
  *
  * Mermaid text is a *projection*, never a second runtime form: it is produced
  * from the same document the engine runs, and its output is deterministic —

@@ -15,6 +15,7 @@ import { resolveRunInputs } from '../workflow/execute.ts'
 import { loadWorkflowFile } from '../workflow/loaders.ts'
 import { toMermaid } from '../workflow/mermaid.ts'
 import { validateWorkflow } from '../workflow/validate.ts'
+import type { ValidateOptions, ValidationIssue } from '../workflow/validate.ts'
 import type { WorkflowAnswerResult, WorkflowRetryResult, WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
 
 /** Command name registered on `ctx.commands`. */
@@ -233,7 +234,7 @@ function withPositionalInput(
 /**
  * Required run inputs the supplied values do not cover, in declaration order.
  * Checked before a run is started so a missing input is a command answer, not
- * a failed run that still leaves a run-root session and journal behind.
+ * a failed run that still leaves a journal behind.
  * @param document - the validated workflow document.
  * @param supplied - the resolved input values (positional folding included).
  * @returns the required parameter names with no value; empty when complete.
@@ -258,8 +259,32 @@ export interface WorkflowCommandOptions {
   readonly builtInWorkflowsDir?: string
   /** Base for a relative `validate` path; defaults to the process directory. */
   readonly cwd?: string
+  /**
+   * Host tool allowlist (`Config.allowedTools`) for the V18 rule. Omitted
+   * skips V18, as a command constructed outside a configured host does.
+   */
+  readonly allowedTools?: readonly string[]
+  /**
+   * Artifact handoff mode (`Config.artifactHandoff`), threaded into the V19
+   * warning rule. Omitted defaults to `off`, which never fires V19.
+   */
+  readonly artifactHandoff?: 'off' | 'reference' | 'copy'
   /** Run executor; absent until the run milestone is wired into the host. */
   readonly runtime?: WorkflowRunRuntime
+}
+
+/** Validation inputs the command options contribute (the host allowlist and handoff mode). */
+function validationOptions(options: WorkflowCommandOptions): ValidateOptions {
+  return {
+    ...options.allowedTools !== undefined ? { allowedTools: options.allowedTools } : {},
+    ...options.artifactHandoff !== undefined ? { artifactHandoff: options.artifactHandoff } : {},
+  }
+}
+
+/** Append a warning block to a success message; no warnings leaves the text unchanged. */
+function withWarnings(text: string, warnings: readonly ValidationIssue[]): string {
+  if (warnings.length === 0) return text
+  return `${text}\nWarnings:\n${warnings.map((issue) => `${issue.rule}: ${issue.message}`).join('\n')}`
 }
 
 /**
@@ -341,16 +366,18 @@ export async function runWorkflowCommand(
       } catch (error) {
         return { kind: 'error', text: (error as Error).message }
       }
-      const issues = validateWorkflow(document)
-      if (issues.length > 0) {
-        return {
-          kind: 'error',
-          text: issues.map((issue) => `${issue.rule}: ${issue.message}`).join('\n'),
-        }
+      const issues = validateWorkflow(document, validationOptions(options))
+      const errors = issues.filter((issue) => issue.severity === 'error')
+      if (errors.length > 0) {
+        return { kind: 'error', text: errors.map((issue) => `${issue.rule}: ${issue.message}`).join('\n') }
       }
+      const warnings = issues.filter((issue) => issue.severity === 'warning')
       return {
         kind: 'success',
-        text: `Valid: ${document.id} (${document.nodes.length} nodes, ${document.edges.length} edges)`,
+        text: withWarnings(
+          `Valid: ${document.id} (${document.nodes.length} nodes, ${document.edges.length} edges)`,
+          warnings,
+        ),
       }
     }
     case 'run': {
@@ -367,13 +394,12 @@ export async function runWorkflowCommand(
       if (document === undefined) {
         return { kind: 'error', text: `workflow "${command.id}" is not saved in ${options.workflowsDir}${options.builtInWorkflowsDir !== undefined ? ' or shipped with the plugin' : ''}` }
       }
-      const issues = validateWorkflow(document)
-      if (issues.length > 0) {
-        return {
-          kind: 'error',
-          text: issues.map((issue) => `${issue.rule}: ${issue.message}`).join('\n'),
-        }
+      const issues = validateWorkflow(document, validationOptions(options))
+      const errors = issues.filter((issue) => issue.severity === 'error')
+      if (errors.length > 0) {
+        return { kind: 'error', text: errors.map((issue) => `${issue.rule}: ${issue.message}`).join('\n') }
       }
+      const warnings = issues.filter((issue) => issue.severity === 'warning')
       const resolved = command.positionalInput !== undefined
         ? withPositionalInput(document, command.inputs, command.positionalInput)
         : { inputs: command.inputs }
@@ -398,7 +424,7 @@ export async function runWorkflowCommand(
         // creation, engine wiring); the handler answers, never throws.
         return { kind: 'error', text: `starting workflow "${command.id}" failed: ${(error as Error).message}` }
       }
-      return { kind: 'success', text: `started run ${runId} for ${command.id}` }
+      return { kind: 'success', text: withWarnings(`started run ${runId} for ${command.id}`, warnings) }
     }
     case 'answer': {
       if (options.runtime === undefined) {

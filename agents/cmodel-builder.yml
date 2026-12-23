@@ -36,7 +36,9 @@ prompt: |
   - SystemC 环境缺失、依赖库缺失、模型算法逻辑问题不可自动修正：输出 status: "ask" 附具体错误（configure.log / build.log 摘要），choices 含 提供修复方案、跳过构建仅交付代码、取消。
 
   ## 输出
-  status 为 done 时 result 放构建/运行结论并完整附上仿真输出：SystemC 探测结果、生成器与配置、编译与运行结论、退出码、run.log 全文。
+  status 为 done 时 result 放构建/运行结论：SystemC 探测结果、生成器与配置、编译与运行结论、退出码，以及报告文件路径；完整仿真输出（run.log 全文）只写入 <工作目录>/doc/<工程目录名>.build.md，不要在 result 或正文重复。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 授予工具集与人格（readOnly: false 时为 fs-search + 全量 fs + 平台 shell）
@@ -45,7 +47,7 @@ agentPreset: standard
 readOnly: false
 # 单次激活墙钟预算（30 分钟），覆盖构建、运行与自动修正循环
 timeoutMs: 1800000
-# ask 封装：构建/运行报告放 result，不可自动修正的失败经 ask 上报
+# ask 封装：构建/运行结论放 result（完整报告在 doc/），不可自动修正的失败经 ask 上报
 outputSchema:
   type: object
   required: [status]

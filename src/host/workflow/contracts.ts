@@ -12,8 +12,10 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
 import type { AgentRunner } from '../agents/run.ts'
 import type { AgentSpec } from '../agents/spec.ts'
-import type { ArtifactRef, NodeErrorClass, NodeUsage, XlEventType } from '../events.ts'
+import type { ArtifactHandoffMode } from '../config.ts'
+import type { ArtifactRef, HandoffFile, NodeErrorClass, NodeModel, NodeUsage, XlEventType } from '../events.ts'
 import type { AgentAskAnswer, AgentAskQuestion } from './ask-protocol.ts'
+import type { ArtifactDeclaration } from './artifacts.ts'
 import type { WorkflowDocument, WorkflowNode } from './domain.ts'
 import type { RunOutcome } from './engine-policy.ts'
 import type { NodeProgress } from './preview.ts'
@@ -32,6 +34,8 @@ export interface ScriptExecutor {
     readonly node: WorkflowNode & { kind: 'script' }
     /** Text fed to stdin when the node declares `stdin: 'edges'`; empty otherwise. */
     readonly stdin: string
+    /** The node's `env` values, rendered; empty when it declares none. */
+    readonly env: Readonly<Record<string, string>>
     readonly timeoutMs: number
     readonly signal: AbortSignal
   }): Promise<{ readonly stdout: string, readonly truncated?: boolean }>
@@ -41,8 +45,8 @@ export interface ScriptExecutor {
 export interface ToolExecutor {
   (input: {
     readonly node: WorkflowNode & { kind: 'tool' }
-    /** The node's declared arguments with every template rendered. */
-    readonly args: Record<string, string>
+    /** The node's declared arguments: string templates rendered, everything else passed through. */
+    readonly args: Readonly<Record<string, unknown>>
     readonly signal: AbortSignal
   }): Promise<unknown>
 }
@@ -68,9 +72,10 @@ export type ArtifactBaseline = ReadonlyMap<string, ArtifactBaselineEntry>
  *
  * When `persistRuns` is false nothing writes to the run directory: the journal
  * stays unwritten and node outputs are not produced, so the run view degrades
- * to digests exactly as `plan.md` §6.5 requires. Declared-artifact scanning is
+ * to digests. Declared-artifact scanning is
  * read-only against the run cwd and works in both modes: the files it links
- * were written by the nodes themselves, not by this store.
+ * were written by the nodes themselves, not by this store. Handoff manifests
+ * are kept in memory in both modes so the artifact index is always available.
  */
 export interface RunArtifactStore {
   /** Create the run directory and write the executed workflow document. */
@@ -94,6 +99,30 @@ export interface RunArtifactStore {
    */
   scanArtifacts(nodeId: string, patterns: readonly string[], baseline?: ArtifactBaseline): Promise<readonly ArtifactRef[]>
   /**
+   * Resolve a node's rendered declarations into clickable references and the
+   * handoff manifest of its settlement. With `artifactHandoff: 'off'` this
+   * degrades to the legacy reference-only scan ({@link scanArtifacts}).
+   * Otherwise each matched file keeps its declaration role, gains a SHA-256
+   * digest, and — under `copy` and within the byte caps — is copied into the
+   * run directory with a `storedPath`. A file already present and unchanged
+   * since `baseline` is skipped as a leftover; one that vanished is recorded
+   * `missing` and excluded from the index.
+   */
+  scanDeclared(nodeId: string, decls: readonly ArtifactDeclaration[], baseline?: ArtifactBaseline): Promise<DeclaredArtifactScan>
+  /**
+   * Record one node's settlement: the latest `nodes/<nodeId>/manifest.json`,
+   * the dated history under `nodes/<nodeId>/attempts/<round>-<attempt>/`, and
+   * the run-root index merged by `path` (last completed node wins, recording
+   * `supersededBy`). Without persistence only the in-memory views update.
+   */
+  writeNodeManifest(input: NodeManifestInput): Promise<void>
+  /**
+   * Read the run's artifact index: one entry per settled node, in settlement
+   * order, with the node's files in declaration order and `missing` entries
+   * excluded. Used to build the `{{artifacts.<id>}}` template roots.
+   */
+  artifactIndex(): readonly NodeArtifactIndex[]
+  /**
    * Persist one node's output payload under `outputs/<nodeId>.json` so a
    * retry can restore it without re-executing the node. Best-effort and
    * synchronous, like `writeArtifact`: a failed write never fails the node —
@@ -102,10 +131,68 @@ export interface RunArtifactStore {
    */
   saveNodeOutput(nodeId: string, output: unknown): void
   /**
-   * Read one node's persisted output payload; undefined when runs are not
-   * persisted, the file is missing, or its content does not parse.
+   * Delete this run's `scratch/` directory after settlement unless scratch
+   * retention is on. Only `scratch/` is touched, the removal is best-effort,
+   * and the call is a no-op while handoff is `off` (the legacy run had no
+   * draft area) or runs are not persisted.
    */
-  readNodeOutput(nodeId: string): unknown
+  cleanupScratch(): Promise<void>
+  /** The handoff mode this store was created with; `off` keeps the legacy scan behavior. */
+  readonly handoff: ArtifactHandoffMode
+  /** Byte budget for the rendered `.files` index; undefined lets the engine fall back to `edgeMaxBytes`. */
+  readonly indexMaxBytes?: number
+  /** This run's scratch directory, when the run persists; the `{{run.scratchDir}}` root value. */
+  readonly scratchDir?: string
+}
+
+/** One node's declared-artifact scan: the clickable refs and the handoff manifest. */
+export interface DeclaredArtifactScan {
+  /** Focused files the node created or rewrote, as `node-end.artifacts` carries them. */
+  readonly refs: readonly ArtifactRef[]
+  /** The same files classified for the handoff manifest, digests included. */
+  readonly handoff: readonly HandoffFile[]
+}
+
+/** Inputs one node settlement records into its manifest. */
+export interface NodeManifestInput {
+  /** The node that settled. */
+  readonly nodeId: string
+  /** Loop round the settlement belongs to (`1` outside a loop). */
+  readonly round: number
+  /** Retry attempt that settled the node. */
+  readonly attempt: number
+  /** Node-level summary rendered from the node's `summary` template, when it has one. */
+  readonly summary?: string
+  /** Declared handoff files in declaration order; `missing` entries stay in the manifest. */
+  readonly files: readonly HandoffFile[]
+}
+
+/** One file in a node's template artifact index; reading is `storedPath ?? path`. */
+export interface ArtifactIndexFile {
+  /** Run-relative path in the origin working directory. */
+  readonly path: string
+  /** Run-root-relative path of the stored copy; absent on a reference entry. */
+  readonly storedPath?: string
+  /** Display name from the declaration. */
+  readonly title?: string
+  /** Byte size at settlement. */
+  readonly bytes: number
+  /** SHA-256 of the file content at settlement. */
+  readonly sha256: string
+  /** One-line explanation from the declaration. */
+  readonly summary?: string
+  /** Whether the entry is a handoff or an in-place modification. */
+  readonly role: 'handoff' | 'inplace'
+}
+
+/** One node's entry in the run artifact index. */
+export interface NodeArtifactIndex {
+  /** The node that settled. */
+  readonly nodeId: string
+  /** Node-level summary; the empty string when the node declared none. */
+  readonly summary: string
+  /** Files in declaration order, `missing` entries already excluded. */
+  readonly files: readonly ArtifactIndexFile[]
 }
 
 /** Host services one workflow run needs. */
@@ -119,23 +206,39 @@ export interface WorkflowRunServices<P> {
   /** Resolve an agent id to its definition; throws a readable error when unknown. */
   readonly resolveAgent: (id: string) => AgentSpec
   /**
-   * Session id of the run-root session that owns this run's journal. Recorded
-   * on the run-start payload so clients can attribute the run to the session
-   * deletion must target; absent when the host has no run-root session.
+   * Session id of the run root that owns this run's journal — the initiating
+   * session itself. Recorded on the run-start payload so clients can attribute
+   * the run to its conversation; absent when the host has no session.
    */
   readonly runRootSessionId?: string
   /**
-   * Session id of the conversation that started the run. Recorded on the
-   * run-start payload next to the run-root id so orphan recovery — which
-   * reads only the journal after the engine died — can settle the
-   * initiator's mirrored copy of the record stream as well, not just the
-   * run-root's; absent when the host has no initiating session.
+   * Session id of the conversation that started the run; equals the run root
+   * for current runs (runs recorded before the change name a separate dormant
+   * run-root here). Recorded on the run-start payload so orphan recovery —
+   * which reads only the journal after the engine died — knows which stored
+   * logs to settle; absent when the host has no initiating session.
    */
   readonly initiatorSessionId?: string
   /** Durable-record writer bound to the run's session. */
   readonly record: WorkflowRecordSink
   /** Artifact store for this run. */
   readonly artifacts: RunArtifactStore
+  /**
+   * Build the artifact store of a nested run. `segments` is the child run
+   * directory's path relative to this run's own directory — the subworkflow
+   * executor appends `['subworkflows', nodeId, childRunId]` per nesting level,
+   * so each run writes its journal, manifests, and copied files into its own
+   * root instead of the parent's.
+   */
+  readonly artifactsFor: (segments: readonly string[]) => RunArtifactStore
+  /**
+   * Build the durable-record sink bound to one run's store. The sink appends
+   * every record to that store's journal (the only destination that differs
+   * per run) and keeps the same session log flush and initiator mirror the
+   * parent run writes, so a nested run's records stay visible to the board
+   * while its parent's journal stays free of them.
+   */
+  readonly recordFor: (store: RunArtifactStore) => WorkflowRecordSink
   /** Load a saved workflow document by id; throws a readable error when unknown. */
   readonly loadSubworkflow: (id: string) => WorkflowDocument
   /** Script execution; absent makes script nodes fail loud. */
@@ -154,6 +257,12 @@ export interface WorkflowRunServices<P> {
    * disables per-node token accounting (the host has no usable source).
    */
   readonly readNodeUsage?: (childId: string) => NodeUsage | undefined
+  /**
+   * Read the model route one agent child's latest model request used, by its
+   * session id; undefined leaves the node's model blank (the host has no
+   * modelSelection unit, or the child never reached a model request).
+   */
+  readonly readNodeModel?: (childId: string) => NodeModel | undefined
   /**
    * Relay one ask round to the run initiator's user and wait for the answers.
    * The request carries the asking run/node/round, so the host can register
@@ -183,6 +292,18 @@ export interface ResumedNode {
   readonly output: unknown
   /** The node's declared artifacts, replayed into the run's artifact list. */
   readonly artifacts: readonly ArtifactRef[]
+  /**
+   * The node's last settled handoff files, restored from the journal and
+   * rewritten into the manifests without a rescan. Absent on nodes settled
+   * before `node-end.handoff` existed, or when handoff was off.
+   */
+  readonly handoff?: readonly HandoffFile[]
+  /** Loop round of the restored settle; defaults to 1 when the journal predates the field. */
+  readonly round?: number
+  /** Retry attempt of the restored settle; defaults to 1 when the journal predates the field. */
+  readonly attempt?: number
+  /** Node-level summary from the persisted node manifest, when it could be read. */
+  readonly summary?: string
 }
 
 /**
@@ -206,7 +327,6 @@ export interface WorkflowRunLimits {
   readonly runTimeoutMs: number
   readonly scriptTimeoutMs: number
   readonly allowedScriptRuntimes: readonly string[]
-  readonly retryableToolErrors: readonly string[]
   /** How often a running agent node's progress is polled for its live preview. */
   readonly progressIntervalMs?: number
   /** Byte budget for the preview snapshots the engine records. */
@@ -229,6 +349,13 @@ export interface WorkflowRunOptions<P> {
   readonly inputs: Record<string, string>
   /** Node id forced to `self` for this run (`--self`); the document is not modified. */
   readonly selfNodeId?: string
+  /**
+   * Path of this run's directory relative to the top-level run directory;
+   * omitted for the top-level run. A nested run appends
+   * `['subworkflows', nodeId, childRunId]` per level, so a child's own
+   * subworkflow children compose under its directory.
+   */
+  readonly artifactSegments?: readonly string[]
   readonly limits: WorkflowRunLimits
   readonly services: WorkflowRunServices<P>
   /** External cancellation; the run's own timeout is separate. */
@@ -242,8 +369,8 @@ export interface WorkflowRunOptions<P> {
 }
 
 /**
- * The host-side runtime behind the '/workflow run' command: it starts one run in a dormant
- * run-root session and delivers the completion notice to the initiating session.
+ * The host-side runtime behind the '/workflow run' command: it starts one run rooted in
+ * the initiating session and delivers the completion notice there.
  * The command layer only parses; this interface owns execution.
  */
 export interface WorkflowRunRuntime {
@@ -281,8 +408,8 @@ export interface WorkflowRunRuntime {
   retryRun(input: { readonly runId: string }, initiator: Agent): Promise<WorkflowRetryResult>
   stopRun(input: { readonly runId: string }): Promise<WorkflowStopResult>
   /**
-   * Abort every live run whose run-root session owns `sessionId`.
-   * @param sessionId - the run-root session being stopped or archived.
+   * Abort every live run whose run root owns `sessionId`.
+   * @param sessionId - the run-root session (the initiating conversation) being stopped or archived.
    * @returns the run ids this call aborted.
    */
   stopSessionRuns(sessionId: string): readonly string[]
@@ -398,13 +525,10 @@ export interface RunSummary {
 export class NodeExecutionError extends Error {
   /** The durable failure classification. */
   readonly errorClass: NodeErrorClass
-  /** Tool error code for the retry whitelist; absent for other kinds. */
-  readonly errorCode?: string
 
-  constructor(errorClass: NodeErrorClass, message: string, errorCode?: string) {
+  constructor(errorClass: NodeErrorClass, message: string) {
     super(message)
     this.name = 'NodeExecutionError'
     this.errorClass = errorClass
-    if (errorCode !== undefined) this.errorCode = errorCode
   }
 }

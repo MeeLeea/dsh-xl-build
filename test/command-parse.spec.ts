@@ -80,10 +80,54 @@ const MIXED_YAML = [
   '    id: done',
   '    value: "{{input.goal}} {{input.label}}"',
   'edges:',
+    '  - id: e1',
+    '    from: start',
+    '    to: done',
+    '    kind: flow',
+].join('\n')
+
+// A valid document whose out-edge agent declares no artifact: V19 warns
+// (severity warning) once artifact handoff is enabled.
+const WARN_YAML = [
+  'schemaVersion: 1',
+  'id: warn',
+  'name: Warn',
+  'entry: start',
+  'nodes:',
+  '  - kind: input',
+  '    id: start',
+  '  - kind: agent',
+  '    id: work',
+  '    agent: reviewer',
+  '    task: work',
+  '  - kind: output',
+  '    id: done',
+  '    value: "{{nodes.work}}"',
+  'edges:',
   '  - id: e1',
   '    from: start',
+  '    to: work',
+  '    kind: flow',
+  '  - id: e2',
+  '    from: work',
   '    to: done',
   '    kind: flow',
+].join('\n')
+
+// A document that violates an error rule (duplicate node ids, V1).
+const BROKEN_RULE_YAML = [
+  'schemaVersion: 1',
+  'id: broken',
+  'name: Broken',
+  'entry: aa',
+  'nodes:',
+  '  - kind: note',
+  '    id: aa',
+  '    text: x',
+  '  - kind: note',
+  '    id: aa',
+  '    text: y',
+  'edges: []',
 ].join('\n')
 
 describe('parseCommand', () => {
@@ -560,5 +604,55 @@ describe('workflowInputHint', () => {
     const command = createWorkflowCommand({ workflowsDir: dir })
     expect(command.input?.hint).toBe(workflowInputHint({ workflowsDir: dir }))
     expect(command.input?.hint).toContain('| ids: release')
+  })
+})
+
+describe('validation severity routing', () => {
+  it('reports a handoff warning without rejecting validate', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'warn.yml'), WARN_YAML)
+    const result = await runWorkflowCommand('validate warn.yml', { workflowsDir: dir, cwd: dir, artifactHandoff: 'reference' })
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('Valid: warn')
+    expect(result.text).toContain('V19')
+  })
+
+  it('rejects a document with an error issue', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'broken-rule.yml'), BROKEN_RULE_YAML)
+    const result = await runWorkflowCommand('validate broken-rule.yml', { workflowsDir: dir, cwd: dir, artifactHandoff: 'reference' })
+    expect(result.kind).toBe('error')
+  })
+
+  it('prints handoff warnings but still starts the run', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'warn.yml'), WARN_YAML)
+    const started: string[] = []
+    const runtime: WorkflowRunRuntime = {
+      startRun: async ({ document }) => { started.push(document.id); return { runId: 'run-9' } },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    const result = await runWorkflowCommand('run warn', { workflowsDir: dir, artifactHandoff: 'reference', runtime }, initiator)
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('started run run-9 for warn')
+    expect(result.text).toContain('V19')
+    expect(started).toEqual(['warn'])
+  })
+
+  it('starts the run without warnings when handoff is off', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'warn.yml'), WARN_YAML)
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'run-8' }),
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    const result = await runWorkflowCommand('run warn', { workflowsDir: dir, runtime }, initiator)
+    expect(result).toEqual({ kind: 'success', text: 'started run run-8 for warn' })
   })
 })

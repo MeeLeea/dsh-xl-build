@@ -30,6 +30,7 @@ const RUN_START = (runId: string, seq: number): TestRecord => ({
     runId,
     workflowId: 'release',
     workflowHash: 'abc123',
+    selfNodeId: 'n1',
     inputs: { version: '1.2.3' },
   },
 })
@@ -92,7 +93,19 @@ const NODE_END_WITH_USAGE = (
 ): TestRecord => ({
   type: XL_EVENTS.nodeEnd,
   seq,
-  data: { ...NODE_END(runId, nodeId, seq).data, usage },
+ data: { ...NODE_END(runId, nodeId, seq).data, usage },
+})
+
+/** A node-end record that tags the model routes the node's activations ran on. */
+const NODE_END_WITH_MODELS = (
+  runId: string,
+  nodeId: string,
+  models: { provider: string, model: string, reasoningEffort?: string }[],
+  seq: number,
+): TestRecord => ({
+  type: XL_EVENTS.nodeEnd,
+  seq,
+  data: { ...NODE_END(runId, nodeId, seq).data, models },
 })
 
 const RUN_END = (runId: string, seq: number): TestRecord => ({
@@ -120,10 +133,30 @@ describe('xlBuild projection fold', () => {
       NODE_END('r2', 'n1', 3),
       RUN_END('r2', 4),
     ])
-    expect(buildXlBuildView(legacy, OPTIONS).runs[0]?.nodes[0]).not.toHaveProperty('usage')
+   expect(buildXlBuildView(legacy, OPTIONS).runs[0]?.nodes[0]).not.toHaveProperty('usage')
+ })
+
+  it('carries node model routes into state and view and omits them for legacy records', () => {
+    const models = [{ provider: 'deepseek', model: 'deepseek-chat' }, { provider: 'openai', model: 'gpt-x', reasoningEffort: 'high' }]
+    const state = fold([
+      RUN_START('r1', 1),
+      NODE_START('r1', 'n1', 2),
+      NODE_END_WITH_MODELS('r1', 'n1', models, 3),
+      RUN_END('r1', 4),
+    ])
+    expect(buildXlBuildView(state, OPTIONS).runs[0]?.nodes[0]?.models).toEqual(models)
+
+    // Legacy node-end records keep the field absent, not null.
+    const legacy = fold([
+      RUN_START('r2', 1),
+      NODE_START('r2', 'n1', 2),
+      NODE_END('r2', 'n1', 3),
+      RUN_END('r2', 4),
+    ])
+    expect(buildXlBuildView(legacy, OPTIONS).runs[0]?.nodes[0]).not.toHaveProperty('models')
   })
 
-  it('carries the run-root session id from the record into the run view', () => {
+ it('carries the run-root session id from the record into the run view', () => {
     const state = fold([
       RUN_START_TAGGED('r1', 'run-root-9', 1),
       NODE_START('r1', 'n1', 2),
@@ -151,12 +184,22 @@ describe('xlBuild projection fold', () => {
         seq: 7,
         data: { version: 1, runId: 'r1', edgeId: 'e1', from: 'n1', to: 'n2', kind: 'normal', format: 'md', bytes: 12 },
       },
-      RUN_END('r1', 8),
+      {
+        ...RUN_END('r1', 8),
+        data: {
+          ...RUN_END('r1', 8).data,
+          artifacts: [{ id: 'run-a1', nodeId: '', kind: 'text', path: 'dsh-resource://file/session/sess-1/run-a1.md', title: 'run-a1.md' }],
+        },
+      },
     ])
 
     const view = buildXlBuildView(state, OPTIONS)
     expect(view.runs).toHaveLength(1)
     const [run] = view.runs
+    const storedRun = state.runs[0]
+    expect(storedRun).toMatchObject({ workflowHash: 'abc123', selfNodeId: 'n1' })
+    expect(storedRun?.nodes.n1?.artifacts[0]).toMatchObject({ nodeId: 'n1' })
+    expect(storedRun?.artifacts).toEqual([{ id: 'run-a1', nodeId: '', kind: 'text', path: 'dsh-resource://file/session/sess-1/run-a1.md', title: 'run-a1.md' }])
     expect(run?.status).toBe('completed')
     expect(run?.totalDurationMs).toBe(900)
     expect(run?.nodes).toHaveLength(1)
@@ -169,8 +212,11 @@ describe('xlBuild projection fold', () => {
       outputPreview: 'hello',
       outputTruncated: false,
       durationMs: 25,
-      artifacts: [{ id: 'a1', nodeId: 'n1', kind: 'text', path: 'dsh-resource://file/session/sess-1/a1.md', title: 'a1.md' }],
+      artifacts: [{ id: 'a1', kind: 'text', path: 'dsh-resource://file/session/sess-1/a1.md', title: 'a1.md' }],
     })
+    expect(run).not.toHaveProperty('workflowHash')
+    expect(run).not.toHaveProperty('selfNodeId')
+    expect(run?.artifacts).toEqual([{ id: 'run-a1', kind: 'text', path: 'dsh-resource://file/session/sess-1/run-a1.md', title: 'run-a1.md' }])
     expect(run?.edges).toEqual([
       { edgeId: 'e1', from: 'n1', to: 'n2', kind: 'normal', format: 'md', bytes: 12 },
     ])
@@ -206,13 +252,22 @@ describe('xlBuild projection fold', () => {
       {
         type: XL_EVENTS.nodeError,
         seq: 3,
-        data: { version: 1, runId: 'r1', nodeId: 'n1', class: 'timeout', message: 'took too long', attempt: 1 },
+        data: {
+          version: 1,
+          runId: 'r1',
+          nodeId: 'n1',
+          class: 'timeout',
+          message: 'took too long',
+          attempt: 1,
+          refusal: 'attempts-exhausted',
+        },
       },
     ])
     expect(buildXlBuildView(state, OPTIONS).runs[0]?.nodes[0]).toMatchObject({
       status: 'failed',
-      error: { class: 'timeout', message: 'took too long', attempt: 1 },
+      error: { class: 'timeout', message: 'took too long', refusal: 'attempts-exhausted' },
     })
+    expect(state.runs[0]?.nodes.n1?.error).toMatchObject({ attempt: 1 })
   })
 
   it('re-opens a settled run at run-retried with the reuse note and fresh node state', () => {
@@ -275,7 +330,6 @@ describe('xlBuild projection fold', () => {
     expect(view.runs[0]).toMatchObject({
       runId: 'r1',
       workflowId: 'release',
-      workflowHash: 'abc123',
       status: 'running',
       initiatorSessionId: 'init-2',
       nodes: [{ nodeId: 'n1', status: 'running' }],
@@ -319,7 +373,7 @@ describe('xlBuild projection fold', () => {
       data: {
         version: 1,
         agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.', prompt: '## Role\nYou review.' }],
-        workflows: [{ id: 'release', name: 'Release', mermaid: 'flowchart TD\n  %% note: x\n' }],
+        workflows: [{ id: 'release', name: 'Release', description: 'Host only', mermaid: 'flowchart TD\n  %% note: x\n' }],
       },
     }])
     expect(buildXlBuildView(state, OPTIONS).catalog).toEqual({
@@ -332,6 +386,7 @@ describe('xlBuild projection fold', () => {
         edges: [],
       }],
     })
+    expect(state.catalog.workflows[0]?.description).toBe('Host only')
   })
 })
 

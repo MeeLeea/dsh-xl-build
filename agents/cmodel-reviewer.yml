@@ -31,6 +31,8 @@ prompt: |
 
   ## 输出
   严格按 outputSchema 返回：pass 为布尔终局结论；violations 逐条列出违反项与所在文件；全部通过时 violations 为空数组。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
 # 授予工具集与人格（readOnly: false 时为 fs-search + 全量 fs + 平台 shell）

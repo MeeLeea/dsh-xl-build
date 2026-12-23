@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -46,6 +47,7 @@ async function mount(): Promise<Context> {
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(CommandRuntime)
   await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(DeepSeekAuth)
   await ctx.plugin(LlmDeepSeek, { models: [{ id: 'deepseek-v4-flash' }] })
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
@@ -99,7 +101,6 @@ function configFor(workdir: string): Config {
     maxSteps: 50,
     scriptTimeoutMs: 120_000,
     allowedScriptRuntimes: ['shell'],
-    retryableToolErrors: [],
     wirePreviewBytes: 2_048,
     recentRuns: 5,
     // Retry needs the durable journal and the persisted node outputs.
@@ -179,7 +180,7 @@ describe('retry e2e: a failed run retries to completion', () => {
     const ctx = await mount()
     const shellCalls: string[] = []
     ;(ctx as unknown as { provide(name: string, value: unknown): () => void }).provide('shell', flakyShell(shellCalls))
-    apply(ctx, configFor(workdir))
+    await apply(ctx, configFor(workdir))
     const initiator = await ctx.agentLoop.create(
       SessionId(randomUUID()),
       { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
@@ -254,7 +255,7 @@ describe('retry e2e: a failed run retries to completion', () => {
     const ctx = await mount()
     const shellCalls: string[] = []
     ;(ctx as unknown as { provide(name: string, value: unknown): () => void }).provide('shell', flakyShell(shellCalls))
-    apply(ctx, configFor(workdir))
+    await apply(ctx, configFor(workdir))
     const initiator = await ctx.agentLoop.create(
       SessionId(randomUUID()),
       { provider: 'deepseek-official', model: 'deepseek-v4-flash' },

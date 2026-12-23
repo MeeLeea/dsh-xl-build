@@ -9,7 +9,7 @@
  * stored representation; the zod schemas below are the owner validation the
  * durable-record contract requires before a restored payload is trusted.
  *
- * `plan.md` §5.5 lists the record names; this module adds `catalog`, because a
+ * This module adds `catalog`, because a
  * Session projection can only fold logged events and the client `@` source
  * reads the agent/workflow catalog from that projection.
  */
@@ -40,6 +40,13 @@ export type NodeStatus = z.infer<typeof NodeStatusSchema>
 export const NodeErrorClassSchema = z.enum(['transient', 'timeout', 'deterministic', 'auth'])
 export type NodeErrorClass = z.infer<typeof NodeErrorClassSchema>
 
+/**
+ * Why the retry policy stopped after one failure: its class is never retried,
+ * or the node's attempt cap was reached.
+ */
+export const RetryRefusalSchema = z.enum(['not-retryable-class', 'attempts-exhausted'])
+export type RetryRefusal = z.infer<typeof RetryRefusalSchema>
+
 /** Why a mention token could not be resolved to a live agent. */
 export const MentionUnresolvedReasonSchema = z.enum(['unknown-agent', 'ambiguous-label', 'stale-definition'])
 export type MentionUnresolvedReason = z.infer<typeof MentionUnresolvedReasonSchema>
@@ -58,8 +65,37 @@ export const ArtifactRefSchema = z.object({
   bytes: z.number().int().nonnegative().optional(),
   /** Display name, when the host recorded one. */
   title: z.string().optional(),
+  /** Handoff role for the client; absent on records written before it existed. */
+  role: z.enum(['handoff', 'inplace']).optional(),
 })
 export type ArtifactRef = z.infer<typeof ArtifactRefSchema>
+
+/**
+ * One file in a node's handoff manifest, as carried inside a `node-end`
+ * record. `path` is relative to the origin working directory; `storedPath`
+ * (relative to the run root) is present only when the file was copied.
+ */
+export const HandoffFileSchema = z.strictObject({
+  /** Run-relative path in the origin working directory. */
+  path: z.string(),
+  /** Run-root-relative path of the stored copy; absent on a reference entry. */
+  storedPath: z.string().optional(),
+  /** Display name carried into the index. */
+  title: z.string().optional(),
+  /** Byte size at record time. */
+  bytes: z.number().int().nonnegative(),
+  /** SHA-256 of the file content at record time. */
+  sha256: z.string(),
+  /** One-line explanation carried into the index. */
+  summary: z.string().optional(),
+  /** Whether this entry is a handoff or an in-place modification. */
+  role: z.enum(['handoff', 'inplace']),
+  /** Whether the bytes were copied into the run directory. */
+  copied: z.boolean(),
+  /** The file was already gone when the entry was written. */
+  missing: z.boolean().optional(),
+})
+export type HandoffFile = z.infer<typeof HandoffFileSchema>
 
 /** One consumed draft span of a resolved mention. */
 export const MentionSegmentSchema = z.object({
@@ -85,6 +121,10 @@ export const CatalogAgentSchema = z.object({
   description: z.string(),
   /** Full system prompt; absent on records persisted before it existed. */
   prompt: z.string().optional(),
+  /** Definition file name inside its agents directory; absent on pre-upgrade records. */
+  file: z.string().optional(),
+  /** Which agents directory holds the file; absent on pre-upgrade records. */
+  origin: z.enum(['user', 'builtIn']).optional(),
 })
 export type CatalogAgent = z.infer<typeof CatalogAgentSchema>
 
@@ -95,8 +135,9 @@ export const CatalogWorkflowNodeSchema = z.object({
   kind: z.string(),
   /** Entry node of the loop body; present on loop nodes only. */
   body: z.string().optional(),
+  /** Agent spec id; present on agent nodes only, rendered as the node's corner mark. */
+  agent: z.string().optional(),
 })
-export type CatalogWorkflowNode = z.infer<typeof CatalogWorkflowNodeSchema>
 
 /** One workflow edge of the catalog's structural graph projection. */
 export const CatalogWorkflowEdgeSchema = z.object({
@@ -106,7 +147,6 @@ export const CatalogWorkflowEdgeSchema = z.object({
   /** Document edge kind (`flow`, `fan-out`, `loop-back`, ...). */
   kind: z.string(),
 })
-export type CatalogWorkflowEdge = z.infer<typeof CatalogWorkflowEdgeSchema>
 
 /** Workflow entry exposed to clients. */
 export const CatalogWorkflowSchema = z.object({
@@ -127,7 +167,6 @@ export const AskOptionSchema = z.object({
   label: z.string(),
   description: z.string().optional(),
 })
-export type AskOption = z.infer<typeof AskOptionSchema>
 
 /** One question an ask round asked the run initiator, as carried inside a durable record. */
 export const AskQuestionSchema = z.object({
@@ -136,7 +175,6 @@ export const AskQuestionSchema = z.object({
   header: z.string().optional(),
   options: z.array(AskOptionSchema).optional(),
 })
-export type AskQuestion = z.infer<typeof AskQuestionSchema>
 
 /** One answer an ask round settled with, as carried inside a durable record. */
 export const AskAnswerSchema = z.object({
@@ -144,7 +182,6 @@ export const AskAnswerSchema = z.object({
   selected: z.array(z.string()),
   custom: z.string().optional(),
 })
-export type AskAnswer = z.infer<typeof AskAnswerSchema>
 
 export const MentionResolvedRecordSchema = z.object({
   version: z.literal(1),
@@ -180,9 +217,9 @@ export const RunStartRecordSchema = z.object({
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
   /**
-   * Session id of the run-root session that owns this run's journal; recorded
-   * so clients can map a run back to the session deletion (archiving) must
-   * target. Absent on records written before the field existed.
+   * Session id of the run root that owns this run's journal (the initiating
+   * session itself); recorded so clients can map a run back to its conversation.
+   * Absent on records written before the field existed.
    */
   sessionId: z.string().optional(),
   /**
@@ -272,6 +309,20 @@ export const NodeUsageSchema = z.object({
 })
 export type NodeUsage = z.infer<typeof NodeUsageSchema>
 
+/**
+ * One model route an agent node's activation ran on, as its child Session
+ * recorded it on the header of its latest model request.
+ */
+export const NodeModelSchema = z.object({
+  /** The provider that served the request. */
+  provider: z.string().min(1),
+  /** The provider's model id. */
+  model: z.string().min(1),
+  /** The reasoning effort the request ran with, when the provider offers one. */
+  reasoningEffort: z.string().min(1).optional(),
+})
+export type NodeModel = z.infer<typeof NodeModelSchema>
+
 export const NodeEndRecordSchema = z.object({
   version: z.literal(1),
   runId: z.string(),
@@ -282,6 +333,14 @@ export const NodeEndRecordSchema = z.object({
   outputDigest: z.string(),
   /** Token usage the node's activations consumed; absent when the host reported none. */
   usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on, deduplicated in first-use order; absent when the host reported none. */
+  models: z.array(NodeModelSchema).optional(),
+  /** Handoff manifest of the node's settle; absent when handoff is off. */
+  handoff: z.array(HandoffFileSchema).optional(),
+  /** Loop round the settle belongs to; absent on records written before it existed. */
+  round: z.number().int().min(1).optional(),
+  /** Retry attempt within the round; absent on records written before it existed. */
+  attempt: z.number().int().min(1).optional(),
 })
 export type NodeEndPayload = z.infer<typeof NodeEndRecordSchema>
 
@@ -292,6 +351,11 @@ export const NodeErrorRecordSchema = z.object({
   class: NodeErrorClassSchema,
   message: z.string(),
   attempt: z.number().int().nonnegative(),
+  /**
+   * Present on the attempt that settled the node as failed: why no retry
+   * followed. Absent on an attempt that was retried, and on a cancelled run.
+   */
+  refusal: RetryRefusalSchema.optional(),
 })
 export type NodeErrorPayload = z.infer<typeof NodeErrorRecordSchema>
 
@@ -316,7 +380,7 @@ export const RunRetriedRecordSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
   workflowHash: z.string(),
-  /** The new run-root session driving the retry. */
+  /** The run-root session driving the retry; for current runs the retrying conversation itself. */
   sessionId: z.string().optional(),
   /** The session that accepted the retry command. */
   initiatorSessionId: z.string().optional(),

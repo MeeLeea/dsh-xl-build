@@ -15,7 +15,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ArtifactRef } from '../events.ts'
+import type { ArtifactRef, HandoffFile } from '../events.ts'
 import { XL_EVENTS } from '../events.ts'
 import {
   AskSettledRecordSchema,
@@ -28,6 +28,7 @@ import {
 import type { AgentAskAnswer } from './ask-protocol.ts'
 import type { RetryLoadResult, RetryPlan, WorkflowResumeSeed } from './contracts.ts'
 import { digestOf } from './journal.ts'
+import { readNodeOutputFile } from './node-output.ts'
 
 /** One appended journal line: its record name and raw payload. */
 interface JournalLine {
@@ -66,16 +67,18 @@ function readJournalLines(journalPath: string): readonly JournalLine[] | undefin
 }
 
 /**
- * Read one node's persisted output payload; undefined when the file is
- * missing or does not parse (the run predates output persistence, the write
- * failed, or the file is torn).
+ * Read the node-level summary from the node's persisted manifest. The journal
+ * does not carry the summary, so the manifest is its only source; undefined
+ * when the manifest is missing, torn, or predates the field (the restored
+ * manifest then ships without one, as the compatibility rules describe).
  */
-function readNodeOutputFile(runsDir: string, runId: string, nodeId: string): unknown {
+function readNodeManifestSummary(runsDir: string, runId: string, nodeId: string): string | undefined {
   try {
-    const raw = readFileSync(join(runsDir, runId, 'outputs', `${nodeId}.json`), 'utf8')
+    const raw = readFileSync(join(runsDir, runId, 'nodes', nodeId, 'manifest.json'), 'utf8')
     const parsed: unknown = JSON.parse(raw)
-    if (parsed === null || typeof parsed !== 'object' || !('output' in parsed)) return undefined
-    return (parsed as { readonly output: unknown }).output
+    if (parsed === null || typeof parsed !== 'object' || !('summary' in parsed)) return undefined
+    const summary = (parsed as { readonly summary?: unknown }).summary
+    return typeof summary === 'string' && summary !== '' ? summary : undefined
   } catch {
     return undefined
   }
@@ -92,7 +95,13 @@ export function loadRetryPlan(options: { readonly runsDir: string, readonly runI
 
   let runStart: { readonly workflowId: string, readonly workflowHash: string, readonly inputs: Record<string, unknown> } | undefined
   let lastOutcome: 'completed' | 'failed' | 'cancelled' | undefined
-  const completed = new Map<string, { readonly artifacts: readonly ArtifactRef[], readonly outputDigest: string }>()
+  const completed = new Map<string, {
+    readonly artifacts: readonly ArtifactRef[]
+    readonly outputDigest: string
+    readonly handoff?: readonly HandoffFile[]
+    readonly round?: number
+    readonly attempt?: number
+  }>()
   const askAnswers = new Map<string, readonly AgentAskAnswer[]>()
   const selections = new Map<string, string>()
 
@@ -122,6 +131,9 @@ export function loadRetryPlan(options: { readonly runsDir: string, readonly runI
         completed.set(parsed.data.nodeId, {
           artifacts: parsed.data.artifacts,
           outputDigest: parsed.data.outputDigest,
+          ...(parsed.data.handoff !== undefined ? { handoff: parsed.data.handoff } : {}),
+          ...(parsed.data.round !== undefined ? { round: parsed.data.round } : {}),
+          ...(parsed.data.attempt !== undefined ? { attempt: parsed.data.attempt } : {}),
         })
       } else {
         completed.delete(parsed.data.nodeId)
@@ -159,7 +171,7 @@ export function loadRetryPlan(options: { readonly runsDir: string, readonly runI
     return { kind: 'rejected', reason: `run "${options.runId}" completed successfully; start a fresh run instead` }
   }
 
-  const seedCompleted = new Map<string, { output: unknown, artifacts: readonly ArtifactRef[] }>()
+  const seedCompleted = new Map<string, { output: unknown, artifacts: readonly ArtifactRef[], handoff?: readonly HandoffFile[], round?: number, attempt?: number, summary?: string }>()
   const degradedNodeIds: string[] = []
   for (const [nodeId, entry] of completed) {
     const output = readNodeOutputFile(options.runsDir, options.runId, nodeId)
@@ -167,7 +179,18 @@ export function loadRetryPlan(options: { readonly runsDir: string, readonly runI
       degradedNodeIds.push(nodeId)
       continue
     }
-    seedCompleted.set(nodeId, { output, artifacts: entry.artifacts })
+    // A restored handoff keeps the journal as the source of truth for the
+    // files and takes only the summary — which the journal does not carry —
+    // from the persisted manifest. Missing round/attempt default to 1, per
+    // the compatibility rules for journals written before the fields existed.
+    const summary = entry.handoff !== undefined ? readNodeManifestSummary(options.runsDir, options.runId, nodeId) : undefined
+    seedCompleted.set(nodeId, {
+      output,
+      artifacts: entry.artifacts,
+      ...(entry.handoff !== undefined ? { handoff: entry.handoff } : {}),
+      ...(entry.handoff !== undefined ? { round: entry.round ?? 1, attempt: entry.attempt ?? 1 } : {}),
+      ...(summary !== undefined ? { summary } : {}),
+    })
   }
   const inputs: Record<string, string> = {}
   for (const [key, value] of Object.entries(runStart.inputs)) {

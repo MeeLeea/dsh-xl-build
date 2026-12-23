@@ -4,7 +4,8 @@
  * A run whose engine died without writing a run-end record — the host
  * restarted mid-run, a provider request never returned, the run-root session
  * was archived — leaves the journal, the run-root session's projection fold,
- * AND the initiating conversation's mirrored copy stuck on "running" forever:
+ * AND (for runs recorded with a separate run-root) the initiating
+ * conversation's mirrored copy stuck on "running" forever:
  * the xlBuild projection only settles a run when a run-end record lands, and
  * no engine exists anymore to write one. This module scans the runs directory
  * for those orphans and settles them durably as cancelled: one synthesized
@@ -62,6 +63,13 @@ export interface OrphanedRun {
   readonly sessionId?: string
   /** Initiating session id from the run-start record, when it was recorded. */
   readonly initiatorSessionId?: string
+  /**
+   * Directory name of the top-level run this journal belongs to. Equal to
+   * {@link OrphanedRun.runId} for a top-level run; a nested child names its
+   * parent here so liveness is judged by the run that actually owns the
+   * process, not by the child id no live registry knows.
+   */
+  readonly topLevelRunId?: string
 }
 
 /** One parsed journal line as written by the artifact store. */
@@ -148,40 +156,81 @@ function digestJournal(lines: readonly string[]): JournalDigest | undefined {
   }
 }
 
+/** Read one journal and digest it; undefined when it is missing or has no open segment. */
+async function digestJournalFile(journalPath: string): Promise<JournalDigest | undefined> {
+  try {
+    return digestJournal((await readFile(journalPath, 'utf8')).split('\n'))
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Scan the runs directory for orphaned runs: journals with a run-start but no
- * run-end. Live runs are excluded through 'isLive' — a run started by this
- * host process has no run-end yet and must not be settled under itself.
+ * run-end. Both the top-level run and its nested `subworkflows/<nodeId>/<childRunId>`
+ * children are scanned, so a crashed child does not stay folded on 'running' after its
+ * parent settled. Liveness is judged by the top-level run directory name: a
+ * live parent's subtree is skipped whole, because the child ids only exist
+ * inside that parent's process. Live top-level runs are excluded through the
+ * same guard.
  */
 export async function scanOrphanedRuns(
   runsDir: string,
   options?: { readonly isLive?: ((runId: string) => boolean) | undefined },
 ): Promise<readonly OrphanedRun[]> {
   const orphans: OrphanedRun[] = []
+  const seen = new Set<string>()
   let entries
   try {
     entries = await readdir(runsDir, { withFileTypes: true })
   } catch {
     return orphans
   }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue
-    const journalPath = join(runsDir, entry.name, JOURNAL_FILE)
-    let text: string
-    try {
-      text = await readFile(journalPath, 'utf8')
-    } catch {
-      continue
-    }
-    const digest = digestJournal(text.split('\n'))
-    if (digest === undefined) continue
-    if (options?.isLive?.(digest.runId) === true) continue
+  const push = (journalPath: string, digest: JournalDigest, topLevelRunId?: string): void => {
+    if (seen.has(journalPath)) return
+    seen.add(journalPath)
     orphans.push({
       runId: digest.runId,
       journalPath,
       ...(digest.sessionId !== undefined ? { sessionId: digest.sessionId } : {}),
       ...(digest.initiatorSessionId !== undefined ? { initiatorSessionId: digest.initiatorSessionId } : {}),
+      ...(topLevelRunId !== undefined ? { topLevelRunId } : {}),
     })
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const topLevelRunId = entry.name
+    // A live parent owns its whole subtree: skip it so a running parent's live
+    // children are never settled out from under it.
+    if (options?.isLive?.(topLevelRunId) === true) continue
+    const topJournalPath = join(runsDir, topLevelRunId, JOURNAL_FILE)
+    const digest = await digestJournalFile(topJournalPath)
+    if (digest !== undefined) push(topJournalPath, digest)
+    // Nested runs root at subworkflows/<nodeId>/<childRunId>/journal.jsonl;
+    // only the two nesting levels this engine writes are scanned.
+    const subworkflowsDir = join(runsDir, topLevelRunId, 'subworkflows')
+    let nodeEntries
+    try {
+      nodeEntries = await readdir(subworkflowsDir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const nodeEntry of nodeEntries) {
+      if (!nodeEntry.isDirectory()) continue
+      let childEntries
+      try {
+        childEntries = await readdir(join(subworkflowsDir, nodeEntry.name), { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const childEntry of childEntries) {
+        if (!childEntry.isDirectory()) continue
+        const childJournalPath = join(subworkflowsDir, nodeEntry.name, childEntry.name, JOURNAL_FILE)
+        const childDigest = await digestJournalFile(childJournalPath)
+        if (childDigest === undefined) continue
+        push(childJournalPath, childDigest, topLevelRunId)
+      }
+    }
   }
   return orphans
 }
@@ -266,7 +315,10 @@ export async function settleOrphanedRun(
 ): Promise<string | undefined> {
   const digest = digestJournal((await readFile(orphan.journalPath, 'utf8')).split('\n'))
   if (digest === undefined) return undefined
-  if (options.isLive?.(digest.runId) === true) return undefined
+  // Liveness belongs to the run that owns the process: a nested child is live
+  // exactly when its top-level parent is, so a live parent's child is skipped.
+  const livenessId = orphan.topLevelRunId ?? digest.runId
+  if (options.isLive?.(livenessId) === true) return undefined
   const records = settlementRecords(digest, Date.now())
   await appendJournalRecords(orphan.journalPath, records)
   if (orphan.sessionId !== undefined && options.sessions !== undefined) {

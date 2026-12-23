@@ -173,6 +173,35 @@ it('clips a long node label, exposes the full id as a title, and ellipsises it',
   expect(markup).toContain('\u2026')
 })
 
+it('pins the agent id to the node bottom-right corner and ellipsises it', () => {
+  const box = layoutWorkflow(
+    [
+      { id: 'start', kind: 'input' },
+      { id: 'research', kind: 'agent', agent: 'researcher' },
+      { id: 'plan', kind: 'agent', agent: 'cmodel-' + 'x'.repeat(40) },
+    ],
+    [
+      { id: 'e1', from: 'start', to: 'research', kind: 'flow' },
+      { id: 'e2', from: 'research', to: 'plan', kind: 'flow' },
+    ],
+  )
+  const { container } = render(<WorkflowGraph layout={box} ariaLabel="board" />)
+  // Non-agent nodes carry no corner mark.
+  expect(mustQuery(container, '[data-node-id="start"]').querySelector('text[class*="nodeAgentLabel"]')).toBeNull()
+  const research = box.nodes.find((node) => node.id === 'research')
+  if (research === undefined) throw new Error('missing research node')
+  const mark = mustQuery(mustQuery(container, '[data-node-id="research"]'), 'text[class*="nodeAgentLabel"]')
+  expect(mark.textContent).toBe('researcher')
+  // The mark anchors to the box's bottom-right corner and clips like the center label.
+  expect(mark.getAttribute('text-anchor')).toBe('end')
+  expect(mark.getAttribute('x')).toBe(String(research.x + research.width - 4))
+  expect(mark.getAttribute('y')).toBe(String(research.y + research.height - 7))
+  expect(mark.getAttribute('clip-path')).toBe('url(#xl-node-clip-1)')
+  // A long agent id middle-ellipsises to the corner budget.
+  const longMark = mustQuery(mustQuery(container, '[data-node-id="plan"]'), 'text[class*="nodeAgentLabel"]')
+  expect(longMark.textContent).toContain('\u2026')
+})
+
 it('staggers labels of edges sharing a midpoint', () => {
   const box = layoutWorkflow(
     [
@@ -195,15 +224,15 @@ it('staggers labels of edges sharing a midpoint', () => {
   expect(new Set(labels.map((element) => element.getAttribute('y'))).size).toBe(2)
 })
 
-it('adds an inset selection ring alongside the selected class', () => {
+it('marks the selected node with the frame class only, without an inner ring', () => {
   const { container } = render(
     <WorkflowGraph layout={CHAIN} ariaLabel="board" selectedNodeId="research" nodeStatuses={{ research: 'failed' }} />,
   )
   const group = mustQuery(container, '[data-node-id="research"]')
   const ring = [...group.querySelectorAll('rect')]
     .find((rect) => (rect.getAttribute('class') ?? '').includes('nodeSelectionRing'))
-  expect(ring).toBeDefined()
   expect(group.getAttribute('class') ?? '').toContain('nodeSelected')
+  expect(ring).toBeUndefined()
 })
 
 it('names the topology through the localized label and drops the inline name', () => {
@@ -212,4 +241,19 @@ it('names the topology through the localized label and drops the inline name', (
   expect(svg.getAttribute('role')).toBe('group')
   expect(svg.getAttribute('aria-label')).toBe('图表')
   expect(container.innerHTML).not.toContain('workflow topology')
+})
+
+it('scales the rendered size by zoom while the viewBox keeps layout coordinates', () => {
+  const { container } = render(<WorkflowGraph layout={CHAIN} ariaLabel="board" zoom={2} />)
+  const svg = mustQuery(container, 'svg')
+  expect(svg.getAttribute('width')).toBe(String(CHAIN.width * 2))
+  expect(svg.getAttribute('height')).toBe(String(CHAIN.height * 2))
+  expect(svg.getAttribute('viewBox')).toBe('0 0 ' + CHAIN.width + ' ' + CHAIN.height)
+})
+
+it('renders at 1:1 when the zoom is absent', () => {
+  const { container } = render(<WorkflowGraph layout={CHAIN} ariaLabel="board" />)
+  const svg = mustQuery(container, 'svg')
+  expect(svg.getAttribute('width')).toBe(String(CHAIN.width))
+  expect(svg.getAttribute('height')).toBe(String(CHAIN.height))
 })

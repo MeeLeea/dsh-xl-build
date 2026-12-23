@@ -70,6 +70,47 @@ describe('workflow node union', () => {
     expect(() => WorkflowNodeSchema.parse({ kind: 'note', id: 'Start', text: 'x' })).toThrow()
   })
 
+  it('keeps non-string tool arguments as JSON values', () => {
+    const node = WorkflowNodeSchema.parse({
+      kind: 'tool',
+      id: 'start',
+      tool: 'write_file',
+      args: { retries: 3, nested: { path: 'a.txt' }, flags: [true, null] },
+    })
+    expect(node).toMatchObject({ args: { retries: 3, nested: { path: 'a.txt' }, flags: [true, null] } })
+  })
+
+  it('defaults script env to empty and accepts template values', () => {
+    expect(WorkflowNodeSchema.parse({
+      kind: 'script', id: 'start', runtime: 'shell', command: 'echo hi',
+    })).toMatchObject({ env: {} })
+
+    expect(WorkflowNodeSchema.parse({
+      kind: 'script',
+      id: 'start',
+      runtime: 'shell',
+      command: 'echo hi',
+      env: { TARGET: '{{input.target}}', MODE: 'fast' },
+    })).toMatchObject({ env: { TARGET: '{{input.target}}', MODE: 'fast' } })
+  })
+
+  it('rejects tool argument values that are not lossless JSON', () => {
+    expect(() => WorkflowNodeSchema.parse({
+      kind: 'tool', id: 'start', tool: 'write_file', args: { at: new Date(0) },
+    })).toThrow()
+    expect(() => WorkflowNodeSchema.parse({
+      kind: 'tool', id: 'start', tool: 'write_file', args: { missing: undefined },
+    })).toThrow()
+  })
+
+  it('accepts a document-level tools list', () => {
+    const document = parseWorkflowDocument({
+      ...documentWith([{ kind: 'note', id: 'start', text: 'x' }]) as object,
+      tools: ['todo_write'],
+    })
+    expect(document.tools).toEqual(['todo_write'])
+  })
+
   it('rejects an unknown top-level key', () => {
     expect(() => parseWorkflowDocument({
       ...documentWith([{ kind: 'note', id: 'start', text: 'x' }]) as object,

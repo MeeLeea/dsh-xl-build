@@ -19,9 +19,11 @@
 import { randomUUID } from 'node:crypto'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { AgentSpec } from '../agents/spec.ts'
+import { withAgentConvention } from '../agents/convention.ts'
 import type {
   ArtifactRef,
   EdgeFormat,
+  HandoffFile,
   NodeErrorClass,
   NodeStatus,
   XlEventType,
@@ -31,18 +33,25 @@ import { XL_EVENTS } from '../events.ts'
 import { truncatePreview } from '../projection.ts'
 import { AGENT_ASK_PROTOCOL_TEXT, agentAskQuestions, askAnswersText, textAskQuestions } from './ask-protocol.ts'
 import type { AgentAskAnswer, AgentAskQuestion } from './ask-protocol.ts'
-import { renderedArtifactPatterns } from './artifacts.ts'
+import { renderedArtifactDeclarations } from './artifacts.ts'
 import { NodeExecutionError } from './contracts.ts'
 import type {
   ArtifactBaseline,
+  ArtifactIndexFile,
+  DeclaredArtifactScan,
+  NodeArtifactIndex,
+  ResumedNode,
+  RunArtifactStore,
   RunSummary,
   WorkflowRunHandle,
   WorkflowRunOptions,
+  WorkflowRunServices,
   WorkflowResumeSeed,
   XlRecordPayload,
 } from './contracts.ts'
 import type { WorkflowDocument, WorkflowEdge, WorkflowNode } from './domain.ts'
 import { decideLoopRound, settleRun } from './engine-policy.ts'
+import type { ArtifactIndexRoot } from './expr.ts'
 import type { RunOutcome } from './engine-policy.ts'
 import { executeDeterministicNode, resolveRunInputs } from './execute.ts'
 import { bodyClosure, edgeIn, nodeOf, upstreamIds } from './graph.ts'
@@ -81,6 +90,44 @@ const DEFAULT_MAX_ASK_ROUNDS = 3
 /** Fixed nesting cap for `subworkflow` nodes; rule `V11` already forbids cycles. */
 const SUBWORKFLOW_MAX_DEPTH = 8
 
+/**
+ * Render one node's compact artifact index: the node summary first when it has
+ * one, then one `path — bytes — title — summary` line per handoff file. Only
+ * `handoff` entries appear; `inplace` files stay out of the default index.
+ */
+function compactArtifactIndex(summary: string, files: readonly ArtifactIndexFile[]): string {
+  const lines: string[] = []
+  if (summary !== '') lines.push(summary)
+  for (const file of files) {
+    if (file.role !== 'handoff') continue
+    const parts = [file.path, String(file.bytes)]
+    if (file.title !== undefined && file.title !== '') parts.push(file.title)
+    if (file.summary !== undefined && file.summary !== '') parts.push(file.summary)
+    lines.push(parts.join(' — '))
+  }
+  return lines.join('\n')
+}
+
+/**
+ * Truncate the `.files` index entries to the byte budget at frame construction.
+ * @param files - the node's index entries, in declaration order.
+ * @param maxBytes - the rendered JSON byte budget.
+ * @returns the entries that fit plus whether any were dropped; never silent.
+ */
+function truncateArtifactFiles(
+  files: readonly ArtifactIndexFile[],
+  maxBytes: number,
+): { readonly files: readonly ArtifactIndexFile[], readonly truncated: boolean } {
+  if (Buffer.byteLength(JSON.stringify(files), 'utf8') <= maxBytes) {
+    return { files, truncated: false }
+  }
+  const kept = [...files]
+  // Drop the trailing entries a renderer cannot fit; the flag tells a
+  // consumer that more entries exist instead of losing them silently.
+  while (kept.length > 0 && Buffer.byteLength(JSON.stringify(kept), 'utf8') > maxBytes) kept.pop()
+  return { files: kept, truncated: true }
+}
+
 /** One scoped execution state: the whole run at the top, one loop round inside a body. */
 interface GraphScope {
   /** The (sub)document this scope schedules; a node and edge subset of the run document. */
@@ -110,6 +157,21 @@ function textOfBlocks(blocks: readonly ContentBlock[]): string {
   return blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 }
 
+/** One node kind's execution result, before the settlement folds it into the run. */
+interface NodeKindOutcome {
+  /** The value the node hands downstream. */
+  readonly output: unknown
+  /** Artifacts the kind itself wrote (run-level `output` nodes); empty otherwise. */
+  readonly artifacts: readonly ArtifactRef[]
+  /** Router selection carried along the chosen branch; absent on other kinds. */
+  readonly nextNode?: string
+  /**
+   * Handoff entries a nested run surfaced for this node. The settlement merges
+   * them with the node's own declared scan; only subworkflow nodes set it.
+   */
+  readonly handoff?: readonly HandoffFile[]
+}
+
 /** Map a document edge format onto the record-level format (`str` records as `text`). */
 function recordFormat(format: WorkflowEdge['format']): EdgeFormat {
   return format === 'str' ? 'text' : format
@@ -128,6 +190,8 @@ export function startWorkflowRun<P>(options: WorkflowRunOptions<P>): WorkflowRun
 class WorkflowRun<P> {
   readonly runId: string
   private readonly controller = new AbortController()
+  /** This run's directory path relative to the top-level run directory; empty for the top run. */
+  private readonly artifactSegments: readonly string[]
   private readonly statuses = new Map<string, NodeStatus>()
   private readonly outputs = new Map<string, unknown>()
   private readonly edgePayloads = new Map<string, unknown>()
@@ -141,12 +205,17 @@ class WorkflowRun<P> {
   private inputs: Record<string, unknown> = {}
   /** The workflow's memory, read once in `start()` before the graph runs. */
   private memory = ''
+  /** Cached `{{artifacts.*}}` frame root; rebuilt after every settlement. */
+  private artifactsRootCache?: Record<string, ArtifactIndexRoot>
+  /** Whether the cached artifact root predates a settlement. */
+  private artifactsRootDirty = true
 
   constructor(
     private readonly options: WorkflowRunOptions<P>,
     private readonly depth: number,
   ) {
     this.runId = options.runId ?? randomUUID()
+    this.artifactSegments = options.artifactSegments ?? []
     if (options.signal !== undefined) {
       const forward = (): void => { this.controller.abort(options.signal?.reason) }
       options.signal.addEventListener('abort', forward, { once: true })
@@ -175,12 +244,16 @@ class WorkflowRun<P> {
    * nested rounds compose the same way up the parent chain.
    */
   private frameOf(scope: GraphScope): TemplateFrame {
+    const artifacts = this.artifactRoot()
+    const run = this.runRoot()
     if (scope.parent === undefined) {
       return {
         input: this.inputs,
         nodes: Object.fromEntries(scope.outputs),
         edges: Object.fromEntries(scope.edgePayloads),
         memory: this.memory,
+        ...(artifacts !== undefined ? { artifacts } : {}),
+        ...(run !== undefined ? { run } : {}),
       }
     }
     const inherited = this.frameOf(scope.parent)
@@ -189,7 +262,40 @@ class WorkflowRun<P> {
       nodes: { ...inherited.nodes, ...Object.fromEntries(scope.outputs) },
       edges: { ...inherited.edges, ...Object.fromEntries(scope.edgePayloads) },
       memory: this.memory,
+      ...(artifacts !== undefined ? { artifacts } : {}),
+      ...(run !== undefined ? { run } : {}),
     }
+  }
+
+  /**
+   * The `artifacts` template root: one entry per settled node, rebuilt from
+   * the store's index after a settlement and reused otherwise. Absent while
+   * handoff is off, so `{{artifacts.*}}` renders empty exactly as before.
+   */
+  private artifactRoot(): Record<string, ArtifactIndexRoot> | undefined {
+    const store = this.options.services.artifacts
+    if (store.handoff === 'off') return undefined
+    if (this.artifactsRootCache !== undefined && !this.artifactsRootDirty) return this.artifactsRootCache
+    const budget = store.indexMaxBytes ?? this.options.document.defaults.edgeMaxBytes
+    const root: Record<string, ArtifactIndexRoot> = {}
+    for (const entry of store.artifactIndex()) {
+      root[entry.nodeId] = {
+        summary: entry.summary,
+        files: truncateArtifactFiles(entry.files, budget),
+        list: entry.files.filter((file) => file.role === 'handoff').map((file) => file.path),
+        index: compactArtifactIndex(entry.summary, entry.files),
+      }
+    }
+    this.artifactsRootCache = root
+    this.artifactsRootDirty = false
+    return root
+  }
+
+  /** The `run` template root; absent while handoff is off or without a scratch directory. */
+  private runRoot(): { readonly scratchDir: string } | undefined {
+    const store = this.options.services.artifacts
+    if (store.handoff === 'off' || store.scratchDir === undefined) return undefined
+    return { scratchDir: store.scratchDir }
   }
 
   /** The frame identity written into node-start records. */
@@ -199,10 +305,11 @@ class WorkflowRun<P> {
       : { id: scope.frame.id, loopId: scope.frame.loopId ?? '', iteration: scope.frame.iteration }
   }
 
-  /** Append one durable record and mirror it into the run journal. */
+  /** Append one durable record through the run's bound sink. */
   private async record(name: XlEventType, payload: XlRecordPayload): Promise<void> {
+    // The sink owns the run's journal destination: a nested run's sink writes
+    // its own child journal, so a parent journal never receives child records.
     await this.options.services.record(name, payload)
-    await this.options.services.artifacts.appendJournal(name, payload)
   }
 
   /** Top-level run entry; folds every failure into the returned summary. */
@@ -257,6 +364,9 @@ class WorkflowRun<P> {
     } catch {
       // Best-effort: a journal or session sink failure here must not reject the outcome promise.
     }
+    // The run's draft area is reclaimed once the run settled; a nested run
+    // cleans its own store's scratch directory through the same call.
+    await this.options.services.artifacts.cleanupScratch()
     return {
       runId: this.runId,
       workflowId: this.options.document.id,
@@ -324,7 +434,11 @@ class WorkflowRun<P> {
         durationMs: 0,
         artifacts: [...entry.artifacts],
         output: entry.output ?? null,
+        ...(entry.handoff !== undefined ? { handoff: entry.handoff } : {}),
+        ...(entry.round !== undefined ? { round: entry.round } : {}),
+        ...(entry.attempt !== undefined ? { attempt: entry.attempt } : {}),
       }))
+      await this.rewriteRestoredManifest(node, entry)
       const preview = typeof entry.output === 'string' ? entry.output : JSON.stringify(entry.output) ?? 'null'
       await this.record(XL_EVENTS.nodeDelta, nodeDeltaRecord({
         runId: this.runId,
@@ -337,6 +451,28 @@ class WorkflowRun<P> {
         ...selection !== undefined ? { nextNode: selection } : {},
       })
     }
+  }
+
+  /**
+   * Rewrite a reused node's handoff manifest from its restored journal
+   * entries, without rescanning the workspace: the journal is the source of
+   * truth and the manifest is its derived view, so a fresh engine instance —
+   * whose in-memory views start empty — rebuilds them from the restored
+   * settle. The store skips a disk write when the manifest already holds the
+   * same settle. Nodes settled without handoff records contribute nothing.
+   */
+  private async rewriteRestoredManifest(node: WorkflowNode, entry: ResumedNode): Promise<void> {
+    const store = this.options.services.artifacts
+    if (store.handoff === 'off' || entry.handoff === undefined) return
+    if (node.kind !== 'agent' && node.kind !== 'script' && node.kind !== 'subworkflow') return
+    await store.writeNodeManifest({
+      nodeId: node.id,
+      round: entry.round ?? 1,
+      attempt: entry.attempt ?? 1,
+      ...(entry.summary !== undefined ? { summary: entry.summary } : {}),
+      files: entry.handoff,
+    })
+    this.artifactsRootDirty = true
   }
 
   /** The run inputs as durable-record JSON; non-JSON values serialize to their JSON text. */
@@ -502,6 +638,7 @@ class WorkflowRun<P> {
   /** Execute one node to settlement; every failure is folded into the scope's statuses. */
   private async executeNode(scope: GraphScope, node: WorkflowNode): Promise<void> {
     const startedAt = Date.now()
+    const round = scope.frame.iteration ?? 1
     const frame = this.frameOf(scope)
     const inbound = this.takeInbound(scope, node.id)
     const composed = composeNodeInput(this.ownTextOf(node, frame), this.taskInbound(node, inbound))
@@ -528,23 +665,36 @@ class WorkflowRun<P> {
     const usageSink = createNodeUsageSink()
     for (let attempt = 1; ; attempt += 1) {
       try {
-        const outcome = await this.runKind(scope, node, frame, composed.text, inbound, usageSink, baseline)
+        const outcome = await this.runKind(scope, node, frame, composed.text, inbound, usageSink)
         scope.outputs.set(node.id, outcome.output)
         scope.statuses.set(node.id, 'completed')
-        for (const artifact of outcome.artifacts) {
+        // The node ran: resolve its declared files now, classify them for the
+        // handoff manifest, and fold both the kind's own artifacts and the
+        // scan into the run's artifact list. A subworkflow node contributes the
+        // handoff entries its child run surfaced, merged ahead of its own scan.
+        const scan = await this.declaredArtifactScan(node, frame, baseline)
+        const handoff = [...(outcome.handoff ?? []), ...scan.handoff]
+        const allArtifacts = [...outcome.artifacts, ...scan.refs]
+        for (const artifact of allArtifacts) {
           // Loop rounds re-scan the same declarations; keep one reference per node and file.
           if (this.artifacts.some((existing) => existing.nodeId === artifact.nodeId && existing.id === artifact.id)) continue
           this.artifacts.push(artifact)
         }
+        await this.recordSettlement(node, frame, handoff, round, attempt)
         const usage = usageSink.read()
+        const models = usageSink.readModels()
         await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
           runId: this.runId,
           nodeId: node.id,
           status: 'completed',
           durationMs: Date.now() - startedAt,
-          artifacts: [...outcome.artifacts],
+          artifacts: [...allArtifacts],
           output: outcome.output ?? null,
+          ...this.options.services.artifacts.handoff !== 'off' ? { handoff } : {},
+          round,
+          attempt,
           ...usage !== undefined ? { usage } : {},
+          ...models.length > 0 ? { models } : {},
         }))
         // Persist the output payload so a later retry can restore it; a
         // failed write degrades that retry to re-execution, never this run.
@@ -555,16 +705,22 @@ class WorkflowRun<P> {
         const failure = error instanceof NodeExecutionError
           ? error
           : new NodeExecutionError('deterministic', (error as Error).message)
+        // A cancelled run needs no retry decision: no attempt follows either way.
+        const decision = this.controller.signal.aborted
+          ? undefined
+          : shouldRetry({ errorClass: failure.errorClass, attempt, maxAttempts: cap })
         await this.record(XL_EVENTS.nodeError, nodeErrorRecord({
           runId: this.runId,
           nodeId: node.id,
           class: failure.errorClass,
           message: failure.message,
           attempt,
+          ...decision !== undefined && !decision.retry ? { refusal: decision.reason } : {},
         }))
-        if (this.controller.signal.aborted) {
+        if (decision === undefined) {
           scope.statuses.set(node.id, 'cancelled')
           const usage = usageSink.read()
+          const models = usageSink.readModels()
           await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
             runId: this.runId,
             nodeId: node.id,
@@ -572,21 +728,18 @@ class WorkflowRun<P> {
             durationMs: Date.now() - startedAt,
             artifacts: [],
             output: null,
+            round,
+            attempt,
             ...usage !== undefined ? { usage } : {},
+            ...models.length > 0 ? { models } : {},
           }))
           return
         }
-        const decision = shouldRetry({
-          errorClass: failure.errorClass,
-          ...failure.errorCode !== undefined ? { errorCode: failure.errorCode } : {},
-          attempt,
-          maxAttempts: cap,
-          retryableToolErrors: this.options.limits.retryableToolErrors,
-        })
         if (!decision.retry) {
           scope.statuses.set(node.id, 'failed')
           scope.firstFailure ??= { errorClass: failure.errorClass, message: failure.message }
           const usage = usageSink.read()
+          const models = usageSink.readModels()
           await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
             runId: this.runId,
             nodeId: node.id,
@@ -594,7 +747,10 @@ class WorkflowRun<P> {
             durationMs: Date.now() - startedAt,
             artifacts: [],
             output: null,
+            round,
+            attempt,
             ...usage !== undefined ? { usage } : {},
+            ...models.length > 0 ? { models } : {},
           }))
           await this.transferError(scope, node, failure.message)
           return
@@ -611,8 +767,7 @@ class WorkflowRun<P> {
     composedText: string,
     inbound: readonly NodeInbound[],
     usageSink: NodeUsageSink,
-    baseline: ArtifactBaseline | undefined,
-  ): Promise<{ readonly output: unknown, readonly artifacts: readonly ArtifactRef[], readonly nextNode?: string }> {
+  ): Promise<NodeKindOutcome> {
     switch (node.kind) {
       case 'input':
       case 'note': {
@@ -645,9 +800,9 @@ class WorkflowRun<P> {
         return { output: composedText, artifacts: [], nextNode: outcome.nextNode }
       }
       case 'agent':
-        return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: await this.declaredArtifacts(node, frame, baseline) }
+        return { output: await this.runAgentNode(node, composedText, usageSink), artifacts: [] }
       case 'script':
-        return { output: await this.runScriptNode(node, inbound), artifacts: await this.declaredArtifacts(node, frame, baseline) }
+        return { output: await this.runScriptNode(node, inbound, frame), artifacts: [] }
       case 'tool':
         return { output: await this.runToolNode(node, frame), artifacts: [] }
       case 'join':
@@ -655,7 +810,7 @@ class WorkflowRun<P> {
       case 'loop':
         return { output: await this.runLoopNode(scope, node, composedText), artifacts: [] }
       case 'subworkflow':
-        return { output: await this.runSubworkflowNode(node, frame), artifacts: [] }
+        return await this.runSubworkflowNode(node, frame)
     }
   }
 
@@ -667,7 +822,7 @@ class WorkflowRun<P> {
    */
   private async artifactBaseline(node: WorkflowNode, frame: TemplateFrame): Promise<ArtifactBaseline | undefined> {
     if (node.kind !== 'agent' && node.kind !== 'script') return undefined
-    const patterns = renderedArtifactPatterns(node, frame)
+    const patterns = renderedArtifactDeclarations(node, frame).map((decl) => decl.glob)
     if (patterns.length === 0) return undefined
     try {
       return await this.options.services.artifacts.snapshotArtifacts(patterns)
@@ -677,21 +832,54 @@ class WorkflowRun<P> {
   }
 
   /**
-   * Resolve one node's declared artifacts against the run cwd, keeping only
-   * files the node created or rewrote since the baseline snapshot: the cwd is
-   * shared with earlier runs, whose leftovers match the same patterns without
-   * being this node's output. A failed scan is a missing link, never a failed
-   * node: the declarations describe files the node was asked to leave behind,
-   * and their absence is information.
+   * Resolve one node's declared artifacts after it ran: the clickable refs and
+   * the handoff manifest. The cwd is shared with earlier runs, whose leftovers
+   * match the same declarations without being this node's output, so the scan
+   * keeps only files the node created or rewrote since the baseline. A failed
+   * scan is a missing link, never a failed node: the declarations describe
+   * files the node was asked to leave behind, and their absence is information.
    */
-  private async declaredArtifacts(node: WorkflowNode, frame: TemplateFrame, baseline: ArtifactBaseline | undefined): Promise<readonly ArtifactRef[]> {
-    const patterns = renderedArtifactPatterns(node, frame)
-    if (patterns.length === 0) return []
+  private async declaredArtifactScan(
+    node: WorkflowNode,
+    frame: TemplateFrame,
+    baseline: ArtifactBaseline | undefined,
+  ): Promise<DeclaredArtifactScan> {
+    const decls = renderedArtifactDeclarations(node, frame)
+    if (decls.length === 0) return { refs: [], handoff: [] }
     try {
-      return await this.options.services.artifacts.scanArtifacts(node.id, patterns, baseline)
+      return await this.options.services.artifacts.scanDeclared(node.id, decls, baseline)
     } catch {
-      return []
+      return { refs: [], handoff: [] }
     }
+  }
+
+  /**
+   * Write the settled node's manifest and invalidate the artifact root, so the
+   * next frame is rebuilt from the store's updated index. Off, and nodes that
+   * cannot declare artifacts, write nothing. `files` is the node's merged
+   * handoff list: its own declared scan plus any a nested run surfaced.
+   */
+  private async recordSettlement(
+    node: WorkflowNode,
+    frame: TemplateFrame,
+    files: readonly HandoffFile[],
+    round: number,
+    attempt: number,
+  ): Promise<void> {
+    const store = this.options.services.artifacts
+    if (store.handoff === 'off') return
+    if (node.kind !== 'agent' && node.kind !== 'script' && node.kind !== 'subworkflow') return
+    const summary = node.kind === 'agent' && node.summary !== undefined
+      ? renderTemplate(node.summary, frame)
+      : undefined
+    await store.writeNodeManifest({
+      nodeId: node.id,
+      round,
+      attempt,
+      ...(summary !== undefined ? { summary } : {}),
+      files,
+    })
+    this.artifactsRootDirty = true
   }
 
   /**
@@ -708,7 +896,9 @@ class WorkflowRun<P> {
     startTask: string,
     usageSink: NodeUsageSink,
   ): Promise<unknown> {
-    const spec = this.options.services.resolveAgent(node.agent)
+    // Workflow agents report through their final reply only; the convention
+    // keeps them off the session's collaboration tools (see convention.ts).
+    const spec = withAgentConvention(this.options.services.resolveAgent(node.agent))
     const selfNode = node.self === true || this.options.selfNodeId === node.id
     const askUser = this.options.services.askUser
     const maxAskRounds = this.options.limits.maxAskRounds ?? DEFAULT_MAX_ASK_ROUNDS
@@ -873,6 +1063,7 @@ class WorkflowRun<P> {
     // failed record never fails the node.
     const readProgress = this.options.services.readNodeProgress
     const readUsage = this.options.services.readNodeUsage
+    const readModel = this.options.services.readNodeModel
     const budget = this.options.limits.previewBudgetBytes ?? NODE_PREVIEW_BUDGET_BYTES
     let queue: Promise<void> = Promise.resolve()
     let lastSnapshot = ''
@@ -932,6 +1123,16 @@ class WorkflowRun<P> {
           if (usage !== undefined) usageSink.add(usage)
         } catch {
           // One bad usage read never fails the node.
+        }
+      }
+      // The model route joins the same fold, so the record names what the
+      // node's tokens were spent on. Best-effort, like the usage read.
+      if (readModel !== undefined) {
+        try {
+          const model = readModel(execution.childId)
+          if (model !== undefined) usageSink.addModel(model)
+        } catch {
+          // One bad model read never fails the node.
         }
       }
     }
@@ -997,6 +1198,7 @@ class WorkflowRun<P> {
   private async runScriptNode(
     node: WorkflowNode & { kind: 'script' },
     inbound: readonly NodeInbound[],
+    frame: TemplateFrame,
   ): Promise<unknown> {
     if (!this.options.limits.allowedScriptRuntimes.includes(node.runtime)) {
       throw new NodeExecutionError(
@@ -1011,9 +1213,12 @@ class WorkflowRun<P> {
     const stdin = node.stdin === 'edges'
       ? inbound.map((arrival) => serializeEdgeValue(arrival.value, arrival.format)).join('\n')
       : ''
+    const env: Record<string, string> = {}
+    for (const [key, value] of Object.entries(node.env)) env[key] = renderTemplate(value, frame)
     const result = await executor({
       node,
       stdin,
+      env,
       timeoutMs: this.options.limits.scriptTimeoutMs,
       signal: this.controller.signal,
     })
@@ -1029,9 +1234,9 @@ class WorkflowRun<P> {
     if (executor === undefined) {
       throw new NodeExecutionError('deterministic', 'tool nodes need a tool executor, which this host did not wire')
     }
-    const args: Record<string, string> = {}
+    const args: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(node.args)) {
-      args[key] = renderTemplate(value, frame)
+      args[key] = typeof value === 'string' ? renderTemplate(value, frame) : value
     }
     return await executor({ node, args, signal: this.controller.signal })
   }
@@ -1126,8 +1331,21 @@ class WorkflowRun<P> {
     for (const [id, value] of roundScope.edgePayloads) scope.edgePayloads.set(id, value)
   }
 
-  /** Run one child workflow and surface its outputs. */
-  private async runSubworkflowNode(node: WorkflowNode & { kind: 'subworkflow' }, frame: TemplateFrame): Promise<unknown> {
+  /**
+   * Run one child workflow and surface its outputs.
+   *
+   * With handoff on, the child gets its own store rooted at
+   * `subworkflows/<nodeId>/<childRunId>/` and its own record sink, so the
+   * child's journal, manifests, and copies never mix with the parent's; the
+   * run-start still carries the parent's run-root and initiator session ids,
+   * so the board and the initiator mirror keep folding the child's records.
+   * With handoff off the legacy shared-store behavior is kept, which creates
+   * no child directory.
+   */
+  private async runSubworkflowNode(
+    node: WorkflowNode & { kind: 'subworkflow' },
+    frame: TemplateFrame,
+  ): Promise<NodeKindOutcome> {
     if (this.depth >= SUBWORKFLOW_MAX_DEPTH) {
       throw new NodeExecutionError('deterministic', `subworkflow nesting deeper than ${SUBWORKFLOW_MAX_DEPTH}`)
     }
@@ -1136,12 +1354,32 @@ class WorkflowRun<P> {
     for (const [key, value] of Object.entries(node.inputs)) {
       inputs[key] = renderTemplate(value, frame)
     }
+    // The child run id is chosen here, before `start()`, so the directory name
+    // and the child's own records agree on the same run identity.
+    const childRunId = randomUUID()
+    const handoffOn = this.options.services.artifacts.handoff !== 'off'
+    const childSegments = [...this.artifactSegments, 'subworkflows', node.id, childRunId]
+    let childServices: WorkflowRunServices<P> = this.options.services
+    let childStore: RunArtifactStore | undefined
+    if (handoffOn) {
+      childStore = this.options.services.artifactsFor(childSegments)
+      childServices = {
+        ...this.options.services,
+        artifacts: childStore,
+        record: this.options.services.recordFor(childStore),
+        // Deeper nesting builds from the same factory, so a grandchild roots
+        // under its own parent's directory too.
+        artifactsFor: this.options.services.artifactsFor,
+      }
+    }
     const childRun = new WorkflowRun<P>({
       document: child,
       inputs,
+      runId: childRunId,
       limits: this.options.limits,
-      services: this.options.services,
+      services: childServices,
       signal: this.controller.signal,
+      artifactSegments: childSegments,
     }, this.depth + 1)
     const summary = await childRun.start()
     if (summary.outcome !== 'completed') {
@@ -1150,7 +1388,43 @@ class WorkflowRun<P> {
         `subworkflow "${node.workflow}" ended ${summary.outcome}`,
       )
     }
-    return summary.outputs
+    if (childStore === undefined) return { output: summary.outputs, artifacts: [], handoff: [] }
+    return {
+      output: summary.outputs,
+      artifacts: [],
+      handoff: this.childHandoff(childStore.artifactIndex(), node.id, childRunId),
+    }
+  }
+
+  /**
+   * Fold one child run's index into the parent node's handoff entries. Only the
+   * child's `handoff` files travel; each keeps its origin-relative `path`, and
+   * a child-stored copy is re-addressed relative to the parent run root. The
+   * parent never copies the bytes again, so `copied` stays false.
+   */
+  private childHandoff(
+    index: readonly NodeArtifactIndex[],
+    nodeId: string,
+    childRunId: string,
+  ): readonly HandoffFile[] {
+    const prefix = `subworkflows/${nodeId}/${childRunId}`
+    const byPath = new Map<string, HandoffFile>()
+    for (const entry of index) {
+      for (const file of entry.files) {
+        if (file.role !== 'handoff') continue
+        byPath.set(file.path, {
+          path: file.path,
+          bytes: file.bytes,
+          sha256: file.sha256,
+          role: file.role,
+          copied: false,
+          ...(file.storedPath !== undefined ? { storedPath: `${prefix}/${file.storedPath}` } : {}),
+          ...(file.title !== undefined ? { title: file.title } : {}),
+          ...(file.summary !== undefined ? { summary: file.summary } : {}),
+        })
+      }
+    }
+    return [...byPath.values()]
   }
 
   /** Transfer one node's completed payload along its out-edges. */
@@ -1256,8 +1530,9 @@ class WorkflowRun<P> {
 
   /**
    * The agent node's own prompt text: the rendered task, plus the context preamble
-   * (`from: 'memory'`) and run inputs (`from: 'run-input'`) the node declares. Shared
-   * by the activation and the `node-input` record so the model reads what the log holds.
+   * (`from: 'memory'`) and run inputs (`from: 'run-input'`) the node declares, plus
+   * the artifact indexes of every node in `inputs`. Shared by the activation and
+   * the `node-input` record so the model reads what the log holds.
    */
   private agentOwnText(node: WorkflowNode & { kind: 'agent' }, frame: TemplateFrame): string {
     let task = renderTemplate(node.task, frame)
@@ -1269,7 +1544,26 @@ class WorkflowRun<P> {
         task += `\n\nRun inputs: ${JSON.stringify(this.inputs)}`
       }
     }
+    const indexes = this.inputArtifactIndex(node, frame)
+    if (indexes !== '') task += `\n\n${indexes}`
     return task
+  }
+
+  /**
+   * The handoff indexes of the nodes an agent node's `inputs` names, injected
+   * into its task before the `node-input` record is composed. Each id appears
+   * once; absent indexes (no settlement yet, or handoff off) contribute nothing.
+   */
+  private inputArtifactIndex(node: WorkflowNode & { kind: 'agent' }, frame: TemplateFrame): string {
+    const seen = new Set<string>()
+    const parts: string[] = []
+    for (const id of node.inputs) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const index = frame.artifacts?.[id]?.index
+      if (index !== undefined && index !== '') parts.push(`[handoff artifacts from ${id}]\n${index}`)
+    }
+    return parts.join('\n\n')
   }
 
   /** The text a node itself declares, rendered against the frame. */

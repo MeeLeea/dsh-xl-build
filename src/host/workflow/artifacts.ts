@@ -14,11 +14,41 @@
 import type { Dirent } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { WorkflowNode } from './domain.ts'
+import type { ArtifactRole, WorkflowNode } from './domain.ts'
 import { renderTemplate, type TemplateFrame } from './template.ts'
 
 /** Upper bound on files one node's declarations may resolve to. */
 export const MAX_NODE_ARTIFACT_FILES: number = 100
+
+/**
+ * One rendered artifact declaration: the glob pattern plus the display
+ * metadata and role a node attached to it.
+ */
+export interface ArtifactDeclaration {
+  /** Glob relative to the run's working directory. */
+  readonly glob: string
+  /** Display name carried into the handoff index. */
+  readonly title?: string
+  /** One-line explanation carried into the handoff index. */
+  readonly summary?: string
+  /** `draft` is skipped entirely; the store only records handoff and inplace. */
+  readonly role: ArtifactRole
+}
+
+/**
+ * One file matched to the declaration that claimed it. A file claimed by an
+ * earlier declaration is never re-attributed to a later one.
+ */
+export interface MatchedArtifact {
+  /** Absolute path of the matched file. */
+  readonly path: string
+  /** Display name the claiming declaration carried, when it set one. */
+  readonly title?: string
+  /** One-line explanation the claiming declaration carried, when it set one. */
+  readonly summary?: string
+  /** `handoff` or `inplace`; `draft` declarations are skipped before matching. */
+  readonly role: 'handoff' | 'inplace'
+}
 
 /** One precompiled pattern segment. */
 interface Segment {
@@ -127,6 +157,47 @@ async function collectMatches(dir: string, segments: readonly Segment[], out: st
 }
 
 /**
+ * Resolve declaration globs against the run's working directory, attributing
+ * every matched file to the first declaration that claims it.
+ *
+ * Declarations resolve in order against a shared file budget, so the result
+ * lists files once and never re-attributes one an earlier declaration already
+ * claimed. `draft` declarations are skipped: they describe files the node
+ * leaves behind without handing off. Matching is read-only and best-effort —
+ * a declaration naming files that were never written resolves to nothing.
+ * @param cwd - absolute working directory the globs are relative to.
+ * @param decls - rendered declarations in document order.
+ * @returns each matched file with the metadata of its claiming declaration.
+ */
+export async function matchArtifactDeclarations(
+  cwd: string,
+  decls: readonly ArtifactDeclaration[],
+): Promise<readonly MatchedArtifact[]> {
+  const matched: MatchedArtifact[] = []
+  const seen = new Set<string>()
+  const budget: Budget = { remaining: MAX_NODE_ARTIFACT_FILES }
+  for (const decl of decls) {
+    if (budget.remaining <= 0) break
+    if (decl.role === 'draft') continue
+    const candidates: string[] = []
+    await collectMatches(cwd, compileSegments(decl.glob), candidates, { remaining: budget.remaining })
+    for (const absPath of candidates) {
+      if (budget.remaining <= 0) break
+      if (seen.has(absPath)) continue
+      seen.add(absPath)
+      budget.remaining -= 1
+      matched.push({
+        path: absPath,
+        role: decl.role,
+        ...(decl.title !== undefined ? { title: decl.title } : {}),
+        ...(decl.summary !== undefined ? { summary: decl.summary } : {}),
+      })
+    }
+  }
+  return matched
+}
+
+/**
  * Resolve declaration patterns against the run's working directory.
  * @param cwd - absolute working directory the patterns are relative to.
  * @param patterns - rendered glob patterns; duplicates and misses are fine.
@@ -134,22 +205,35 @@ async function collectMatches(dir: string, segments: readonly Segment[], out: st
  * {@link MAX_NODE_ARTIFACT_FILES}.
  */
 export async function matchArtifactFiles(cwd: string, patterns: readonly string[]): Promise<readonly string[]> {
-  const out: string[] = []
-  const budget: Budget = { remaining: MAX_NODE_ARTIFACT_FILES }
-  for (const pattern of patterns) {
-    if (budget.remaining <= 0) break
-    await collectMatches(cwd, compileSegments(pattern), out, budget)
-  }
-  return [...new Set(out)].sort()
+  const matched = await matchArtifactDeclarations(cwd, patterns.map((glob) => ({ glob, role: 'handoff' as const })))
+  return matched.map((artifact) => artifact.path).sort()
 }
 
 /**
- * Render a node's artifact declarations against the run frame.
+ * Render a node's artifact declarations against the run frame, including the
+ * `title` / `summary` metadata of the object form.
+ * @param node - the node whose declarations to render.
+ * @param frame - the template frame in scope for the node.
+ * @returns rendered declarations; empty for node kinds without declarations.
+ */
+export function renderedArtifactDeclarations(node: WorkflowNode, frame: TemplateFrame): readonly ArtifactDeclaration[] {
+  if (node.kind !== 'agent' && node.kind !== 'script') return []
+  return node.artifacts.map((decl) => (typeof decl === 'string'
+    ? { glob: renderTemplate(decl, frame), role: 'handoff' as const }
+    : {
+        glob: renderTemplate(decl.glob, frame),
+        role: decl.role,
+        ...(decl.title !== undefined ? { title: renderTemplate(decl.title, frame) } : {}),
+        ...(decl.summary !== undefined ? { summary: renderTemplate(decl.summary, frame) } : {}),
+      }))
+}
+
+/**
+ * Render a node's artifact declarations as their glob patterns alone.
  * @param node - the node whose declarations to render.
  * @param frame - the template frame in scope for the node.
  * @returns rendered patterns; empty for node kinds without declarations.
  */
 export function renderedArtifactPatterns(node: WorkflowNode, frame: TemplateFrame): readonly string[] {
-  if (node.kind !== 'agent' && node.kind !== 'script') return []
-  return node.artifacts.map((pattern) => renderTemplate(pattern, frame))
+  return renderedArtifactDeclarations(node, frame).map((decl) => decl.glob)
 }

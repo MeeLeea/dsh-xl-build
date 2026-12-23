@@ -15,7 +15,6 @@ afterEach(cleanup)
 
 const artifact: XlBuildArtifactView = {
   id: 'artifacts/done/output.md',
-  nodeId: 'done',
   kind: 'file',
   path: 'dsh-resource://file/session/session-1/artifacts/done/output.md',
   bytes: 42,
@@ -41,7 +40,6 @@ it('renders run-level artifacts alongside node groups, deduplicated by id', () =
   const onOpen = vi.fn<(address: string) => void>()
   const summary: XlBuildArtifactView = {
     id: 'artifacts/run/summary.txt',
-    nodeId: '',
     kind: 'file',
     path: 'dsh-resource://file/session/session-1/artifacts/run/summary.txt',
     title: 'summary.txt',
@@ -49,7 +47,6 @@ it('renders run-level artifacts alongside node groups, deduplicated by id', () =
   const run: XlBuildRunView = {
     runId: 'run-1',
     workflowId: 'chain',
-    workflowHash: 'h',
     status: 'completed',
     nodes: [{
       nodeId: 'done',

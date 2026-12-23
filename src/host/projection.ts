@@ -25,9 +25,11 @@ import {
   NodeErrorClassSchema,
   NodeErrorRecordSchema,
   NodeInputRecordSchema,
+  NodeModelSchema,
   NodeStartRecordSchema,
   NodeStatusSchema,
   NodeUsageSchema,
+  RetryRefusalSchema,
   MemoryUpdatedRecordSchema,
   RunEndRecordSchema,
   RunRetriedRecordSchema,
@@ -44,7 +46,6 @@ export interface XlBuildRecordEvent {
 }
 
 const RunStatusSchema = z.enum(['running', 'completed', 'failed', 'cancelled'])
-export type RunStatus = z.infer<typeof RunStatusSchema>
 
 const NodeStateSchema = z.object({
   nodeId: z.string(),
@@ -58,12 +59,15 @@ const NodeStateSchema = z.object({
     class: NodeErrorClassSchema,
     message: z.string(),
     attempt: z.number().int().nonnegative(),
+    refusal: RetryRefusalSchema.optional(),
   }).optional(),
   durationMs: z.number().nonnegative().optional(),
   outputDigest: z.string().optional(),
   artifacts: z.array(ArtifactRefSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelSchema).optional(),
   /** Pending ask questions this node's activation relayed; present while an answer is awaited, cleared on settle. */
   askWaiting: z.object({
     round: z.number().int().nonnegative(),
@@ -80,7 +84,6 @@ const EdgeStateSchema = z.object({
   format: EdgeFormatSchema,
   bytes: z.number().int().nonnegative(),
 })
-export type XlBuildEdgeState = z.infer<typeof EdgeStateSchema>
 
 const RunStateSchema = z.object({
   runId: z.string(),
@@ -118,7 +121,10 @@ const CatalogStateSchema = z.object({
   agents: z.array(CatalogAgentSchema),
   workflows: z.array(CatalogWorkflowSchema),
 })
-export type XlBuildCatalog = z.infer<typeof CatalogStateSchema>
+
+const CatalogViewSchema = CatalogStateSchema.extend({
+  workflows: z.array(CatalogWorkflowSchema.omit({ description: true })),
+})
 
 export const XlBuildProjectionStateSchema = z.object({
   runs: z.array(RunStateSchema),
@@ -139,12 +145,14 @@ const NodeViewSchema = z.object({
   error: z.object({
     class: NodeErrorClassSchema,
     message: z.string(),
-    attempt: z.number().int().nonnegative(),
+    refusal: RetryRefusalSchema.optional(),
   }).optional(),
   durationMs: z.number().nonnegative().optional(),
-  artifacts: z.array(ArtifactRefSchema),
+  artifacts: z.array(ArtifactRefSchema.omit({ nodeId: true })),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelSchema).optional(),
   /** Pending ask questions this node's activation relayed; present while an answer is awaited. */
   askWaiting: z.object({
     round: z.number().int().nonnegative(),
@@ -161,13 +169,10 @@ const EdgeViewSchema = z.object({
   format: EdgeFormatSchema,
   bytes: z.number().int().nonnegative(),
 })
-export type XlBuildEdgeView = z.infer<typeof EdgeViewSchema>
 
 const RunViewSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
-  workflowHash: z.string(),
-  selfNodeId: z.string().optional(),
   /** Run-root session id recorded at run start; absent on pre-upgrade records. */
   sessionId: z.string().optional(),
   /** Initiating session id recorded at run start; absent on pre-upgrade records. */
@@ -175,7 +180,7 @@ const RunViewSchema = z.object({
   status: RunStatusSchema,
   nodes: z.array(NodeViewSchema),
   edges: z.array(EdgeViewSchema),
-  artifacts: z.array(ArtifactRefSchema),
+  artifacts: z.array(ArtifactRefSchema.omit({ nodeId: true })),
   totalDurationMs: z.number().nonnegative().optional(),
   /** Present once a `run-retried` record re-opened this run: the nodes whose outputs were reused. */
   retried: z.object({
@@ -194,16 +199,10 @@ const RunViewSchema = z.object({
 export type XlBuildRunView = z.infer<typeof RunViewSchema>
 
 export const XlBuildProjectionViewSchema = z.object({
-  catalog: CatalogStateSchema,
+  catalog: CatalogViewSchema,
   runs: z.array(RunViewSchema),
 })
 export type XlBuildProjectionView = z.infer<typeof XlBuildProjectionViewSchema>
-
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    xlBuild: XlBuildProjectionState
-  }
-}
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
@@ -380,6 +379,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         artifacts: parsed.data.artifacts,
         outputDigest: parsed.data.outputDigest,
         ...parsed.data.usage !== undefined ? { usage: parsed.data.usage } : {},
+        ...parsed.data.models !== undefined ? { models: parsed.data.models } : {},
       })))
     }
     case XL_EVENTS.nodeError: {
@@ -388,7 +388,12 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       return withRun(state, parsed.data.runId, (run) => withNode(run, parsed.data.nodeId, (node) => ({
         ...node,
         status: 'failed',
-        error: { class: parsed.data.class, message: parsed.data.message, attempt: parsed.data.attempt },
+        error: {
+          class: parsed.data.class,
+          message: parsed.data.message,
+          attempt: parsed.data.attempt,
+          ...parsed.data.refusal !== undefined ? { refusal: parsed.data.refusal } : {},
+        },
       })))
     }
     case XL_EVENTS.askWaiting: {
@@ -458,6 +463,17 @@ export function truncatePreview(text: string, maxBytes: number): { text: string,
   return { text: kept, truncated: true }
 }
 
+/** Strip run/node ownership from an artifact for the client view. */
+function toArtifactView(artifact: z.infer<typeof ArtifactRefSchema>) {
+  return {
+    id: artifact.id,
+    kind: artifact.kind,
+    path: artifact.path,
+    ...artifact.bytes !== undefined ? { bytes: artifact.bytes } : {},
+    ...artifact.title !== undefined ? { title: artifact.title } : {},
+  }
+}
+
 /** Build the client view over a state snapshot. */
 export function buildXlBuildView(
   state: XlBuildProjectionState,
@@ -469,11 +485,19 @@ export function buildXlBuildView(
     .sort((left, right) => (right.settledSeq ?? -1) - (left.settledSeq ?? -1))
     .slice(0, options.recentRuns)
   return {
-    catalog: state.catalog,
+    catalog: {
+      agents: state.catalog.agents,
+      workflows: state.catalog.workflows.map((workflow) => ({
+        id: workflow.id,
+        name: workflow.name,
+        mermaid: workflow.mermaid,
+        nodes: workflow.nodes,
+        edges: workflow.edges,
+      })),
+    },
     runs: [...active, ...settled].map((run) => ({
       runId: run.runId,
       workflowId: run.workflowId,
-      workflowHash: run.workflowHash,
       status: run.status,
       nodes: Object.values(run.nodes).map((node) => {
         const input = truncatePreview(node.inputText, options.wirePreviewBytes)
@@ -488,16 +512,22 @@ export function buildXlBuildView(
           inputTruncated: input.truncated,
           outputPreview: output.text,
           outputTruncated: output.truncated,
-          artifacts: node.artifacts,
-          ...node.error !== undefined ? { error: node.error } : {},
+          artifacts: node.artifacts.map(toArtifactView),
+          ...node.error !== undefined ? {
+            error: {
+              class: node.error.class,
+              message: node.error.message,
+              ...node.error.refusal !== undefined ? { refusal: node.error.refusal } : {},
+            },
+          } : {},
           ...node.durationMs !== undefined ? { durationMs: node.durationMs } : {},
           ...node.usage !== undefined ? { usage: node.usage } : {},
+          ...node.models !== undefined ? { models: node.models } : {},
           ...node.askWaiting !== undefined ? { askWaiting: node.askWaiting } : {},
         }
       }),
       edges: Object.values(run.edges),
-      artifacts: run.artifacts,
-      ...run.selfNodeId !== undefined ? { selfNodeId: run.selfNodeId } : {},
+      artifacts: run.artifacts.map(toArtifactView),
       ...run.retried !== undefined ? { retried: run.retried } : {},
       ...run.sessionId !== undefined ? { sessionId: run.sessionId } : {},
       ...run.initiatorSessionId !== undefined ? { initiatorSessionId: run.initiatorSessionId } : {},
@@ -515,7 +545,9 @@ export function buildXlBuildView(
  */
 export function createXlBuildProjection(
   options: XlBuildProjectionOptions,
-): ProjectionDefinition<'xlBuild'> & { wire: NonNullable<ProjectionDefinition<'xlBuild'>['wire']> } {
+): ProjectionDefinition<'xlBuild', XlBuildProjectionState> & {
+  wire: NonNullable<ProjectionDefinition<'xlBuild', XlBuildProjectionState>['wire']>
+} {
   // The registry compares consecutive view results by reference; reusing the
   // cached view for an unchanged state suppresses those publications.
   let cachedState: XlBuildProjectionState | undefined

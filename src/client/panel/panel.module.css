@@ -1,18 +1,36 @@
 /*
  * xl-build main panel. Colors come from the Web shell alias tokens only; no
  * literals, so light and dark shell themes both apply unchanged.
+ *
+ * Surface rules: the shell paints bg-layer-1/2/3 the same white in the light
+ * theme, so every surface carries a border-l2 hairline for its edge, and every
+ * hover, track, and chip fill uses the interactive veil tokens (6–14% in both
+ * themes) instead of a layer swap that would vanish on white.
  */
 .panel {
+  /* Panel-local aliases: one place retunes every control below. */
+  --xl-accent: var(--dsw-alias-state-business-primary);
+  --xl-hover: var(--dsw-alias-interactive-bg-hover);
+  --xl-pressed: var(--dsw-alias-interactive-bg-active);
+  --xl-selected: color-mix(in srgb, var(--xl-accent) 9%, transparent);
+  --xl-selected-border: color-mix(in srgb, var(--xl-accent) 45%, transparent);
+  --xl-radius-control: var(--dsw-radius-sm, 8px);
+  --xl-radius-surface: var(--dsw-radius-md, 12px);
+  --xl-ease: 140ms ease;
+  --xl-font-meta: var(--dsw-font-xxs-12-font-size, 12px);
+
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   height: 100%;
   /* The panel frame never scrolls; .tabPage owns the only page scroller so the
      title and tab strip stay fixed. The top inset clears the window chrome
      (traffic lights / Windows caption) that the host publishes. */
   overflow: hidden;
-  padding: 12px;
-  padding-top: calc(12px + var(--dsh-frame-top-clearance, 0px));
+  /* Right inset trims to 10px so the blocks' right hairlines sit a touch
+     further from the frame's edge; the leading/start insets stay put. */
+  padding: 14px 10px 14px 16px;
+  padding-top: calc(14px + var(--dsh-frame-top-clearance, 0px));
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-1);
 }
@@ -20,47 +38,119 @@
 /* macOS collapsed-sidebar chrome (traffic lights plus shell.leading controls)
    occupies the leading edge; this page's content starts after it. */
 :global([data-platform='darwin']) .panel {
-  padding-inline-start: max(12px, var(--dsh-frame-leading-clearance, 12px));
+  padding-inline-start: max(16px, var(--dsh-frame-leading-clearance, 16px));
 }
 
-.panelTitle {
+/* Title row: the panel name on the left, the active page's icon actions on
+   the right. */
+.panelHead {
+  display: flex;
   flex: none;
-  font-size: var(--dsh-content-font-size, 14px);
-  font-weight: 510;
-  line-height: 1.3;
-}
-
-.empty {
-  padding: 32px 12px;
-  color: var(--dsw-alias-label-secondary);
-  text-align: center;
-}
-
-/* Page-level loading / unavailable states: centred secondary text in the frame
-   below the tab strip, so the title and tabs stay visible while no page body is
-   ready. */
-.stateMessage {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  justify-content: center;
-  padding: 32px 12px;
-  color: var(--dsw-alias-label-secondary);
-  text-align: center;
-}
-
-/* Topology heading with its Mermaid export parked on the same row. */
-.headingRow {
-  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-/* The heading's own top margin only spaces standalone pages; inside this row
-   the flex gap owns the spacing. */
-.headingRow .heading {
-  margin-top: 0;
+/* The title leads with an accent-coloured flow glyph, so the board reads as
+   one branded surface beside the shell's own panel titles. */
+.panelTitle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--dsh-content-font-size, 14px);
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.panelTitleGlyph {
+  display: inline-flex;
+  flex: none;
+  color: var(--xl-accent);
+}
+
+/* Icon-only title-row action (the runs page's side-chat entry). Its 24px hit
+   area rides on the title's own line height through negative vertical
+   margins, so showing or hiding the action never shifts the tab strip; the
+   accessible name comes from aria-label and the explanation from the title
+   tooltip. */
+.panelIconAction {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -3px 0;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  background: none;
+  border: none;
+  border-radius: var(--xl-radius-control);
+  cursor: pointer;
+  transition: color var(--xl-ease), background-color var(--xl-ease);
+}
+
+.panelIconAction:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--xl-hover);
+}
+
+.panelIconAction:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+/* Empty state: a dimmed dashed-board glyph over the explanatory line, so a
+   page with nothing to show yet still reads as designed rather than blank. */
+.empty {
+  display: flex;
+  /* Fills the page below the tab strip so the glyph and line sit centred
+     in the frame; inside a scrolling page it still grows with its padding. */
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 16px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.5;
+  text-align: center;
+}
+
+.emptyGlyph {
+  display: inline-flex;
+  color: var(--dsw-alias-label-dimmed);
+}
+
+.emptyText {
+  max-width: 48ch;
+}
+
+/* Page-level loading / unavailable states: centred secondary text in the frame
+   below the tab strip, so the title and tabs stay visible while no page body is
+   ready. While the projection is still arriving, a spinning accent ring leads
+   the line; the stalled message drops it. */
+.stateMessage {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 32px 12px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+.stateLoading::before {
+  content: '';
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--xl-accent);
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: xl-spin 800ms linear infinite;
 }
 
 .exportActions {
@@ -69,27 +159,47 @@
   margin-left: auto;
 }
 
-.exportButton {
-  padding: 4px 8px;
+/* Secondary control: the Mermaid export and the delete pair share one
+   bordered-button shape (hairline edge, veil hover). */
+.exportButton,
+.deleteButton,
+.deleteCancel,
+.deleteConfirm {
+  min-height: 24px;
+  padding: 2px 10px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.4;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border-radius: var(--xl-radius-control);
   cursor: pointer;
+  transition: background-color var(--xl-ease), border-color var(--xl-ease), color var(--xl-ease);
+}
+
+.exportButton:hover,
+.deleteButton:hover:not(:disabled),
+.deleteCancel:hover:not(:disabled) {
+  background: var(--xl-hover);
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.exportButton:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
 /* The topology lives in a drag-resizable window: the graph keeps its native
    size and scrolls inside instead of shrinking to unreadable, and the bottom
-   strip resizes the window. */
+   strip resizes the block. The block frame (ResizableBlock) supplies the
+   structure; this class only paints the surface — the platform colour plus
+   a dot grid give the canvas its own ground, so nodes read as cards placed
+   on it. */
 .graphWindow {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  overflow: hidden;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-bg-layer-2);
+  background-color: var(--dsw-alias-bg-module-platform);
+  background-image: radial-gradient(var(--dsw-alias-border-l3) 1px, transparent 1.4px);
+  background-repeat: repeat;
+  background-size: 16px 16px;
+  background-position: -1px -1px;
 }
 
 .graphScroll {
@@ -103,8 +213,53 @@
   display: block;
 }
 
+/* Structure preview frame wrapper: it positions the export actions over the
+   canvas's top-right corner so the Mermaid buttons stay pinned while the
+   graph scrolls under them. */
+.graphBlockWrap {
+  position: relative;
+}
+
+.graphTools {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+}
+
+/* Resizable page block (ResizableBlock): the frame of every block on every
+   page over a scroll box whose height the bottom strip controls. Border-box,
+   so the height a drag reads off the layout is the height it sets. The frame
+   paints no background of its own: the sticky heads inside name the page
+   colour, and the topology window keeps its platform surface. */
+.block {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  box-sizing: border-box;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--xl-radius-surface);
+}
+
+.blockBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Inset for blocks whose rows carry no padding of their own (the agent
+   browser, workflow cards, node detail, and artifact board). */
+.blockPad {
+  padding: 8px 10px;
+}
+
 /* Bottom resize strip shared by every resizable window region. */
 .resizeHandle {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -121,6 +276,15 @@
   height: 3px;
   border-radius: 2px;
   background: var(--dsw-alias-border-l3);
+  transition: background-color var(--xl-ease);
+}
+
+/* The visible strip is 12px; this invisible layer widens the hit area by
+   4px above and below without changing the layout. */
+.resizeHandle::before {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
 }
 
 .resizeHandle:hover::after,
@@ -130,24 +294,34 @@
 }
 
 .resizeHandle:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
+/* Section heading: a short primary label that names the board below it, so it
+   hugs that board — the negative margins eat most of the page's 12px flex gap
+   and leave a slightly looser separation from the board above. */
 .heading {
-  margin-top: 4px;
+  margin: -4px 0 -8px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   font-weight: 510;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* A heading that opens the page keeps a positive inset instead of a negative
+   one that would escape the scroller's top edge. */
+.heading:first-child {
+  margin-top: 4px;
 }
 
 .detail {
   display: grid;
   grid-template-columns: auto 1fr;
-  gap: 4px 12px;
-  padding: 8px;
+  gap: 6px 14px;
+  padding: 10px 12px;
   background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--xl-radius-control);
 }
 
 .detailKey {
@@ -160,6 +334,7 @@
   overflow-wrap: anywhere;
   font-family: var(--ds-font-family-code);
   font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-primary);
 }
 
 .artifacts {
@@ -177,9 +352,14 @@
   gap: 12px;
 }
 
+/* An artifact name is a link: the accent colour and underline arrive on
+   hover, the ellipsis keeps long paths on one line. */
 .artifactOpen {
   overflow: hidden;
-  padding: 0;
+  /* Vertical padding plus a matching negative margin grows the hit area to
+     about 24px without changing the row height. */
+  padding: 3px 0;
+  margin: -3px 0;
   font-family: var(--ds-font-family-code);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-primary);
@@ -189,11 +369,22 @@
   background: none;
   border: none;
   cursor: pointer;
+  transition: color var(--xl-ease);
+}
+
+.artifactOpen:hover {
+  color: var(--xl-accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.artifactOpen:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
 .artifactMeta {
   flex-shrink: 0;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-size: var(--xl-font-meta);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -206,9 +397,18 @@
 /* Input/output previews are collapsible windows: a header toggle with a
    one-line peek over a drag-resizable scroll box. */
 .preview {
-  padding: 6px 8px;
+  padding: 6px 10px;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border-radius: var(--xl-radius-control);
+  transition: border-color var(--xl-ease);
+}
+
+.preview:hover {
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.preview:hover .previewChevron {
+  color: var(--dsw-alias-label-primary);
 }
 
 .previewHead {
@@ -216,7 +416,9 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 0;
+  /* Hit area: about 26px tall through padding cancelled by negative margin. */
+  padding: 3px 0;
+  margin: -3px 0;
   color: inherit;
   background: none;
   border: none;
@@ -224,13 +426,14 @@
 }
 
 .previewHead:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
 .previewLabel {
   flex-shrink: 0;
   font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
+  font-weight: 510;
+  color: var(--dsw-alias-label-secondary);
   white-space: nowrap;
 }
 
@@ -247,8 +450,8 @@
 
 .previewChevron {
   flex-shrink: 0;
-  color: var(--dsw-alias-label-dimmed);
-  transition: transform 0.15s ease;
+  color: var(--dsw-alias-label-tertiary);
+  transition: transform 150ms ease, color var(--xl-ease);
 }
 
 .previewChevronOpen {
@@ -274,8 +477,9 @@
 /* Standalone label of the node-artifacts section (no toggle row). */
 .artifactSectionLabel {
   margin-bottom: 4px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
+  font-size: var(--xl-font-meta);
+  font-weight: 510;
+  color: var(--dsw-alias-label-tertiary);
 }
 
 .errorClass {
@@ -318,8 +522,10 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-/* In-panel tab strip: one sidebar entry, four switchable pages. Fixed above the
-   single page scroller; horizontally scrollable if the tabs ever overflow. */
+/* In-panel tab strip: one sidebar entry, four switchable pages. Fixed above
+   the single page scroller; horizontally scrollable if the tabs ever
+   overflow. Tabs are pills that tint on hover; the active one turns primary
+   and parks a short brand bar on the strip's rule. */
 .tabs {
   display: flex;
   flex: none;
@@ -329,27 +535,48 @@
 }
 
 .tab {
-  padding: 4px 10px;
+  position: relative;
+  padding: 5px 12px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
+  /* One weight for every tab: a weight change on the active tab would shift
+     the strip horizontally for Latin labels. */
+  font-weight: 500;
+  line-height: 1.4;
   color: var(--dsw-alias-label-secondary);
   background: none;
   border: none;
-  border-radius: var(--dsw-radius-sm, 8px) var(--dsw-radius-sm, 8px) 0 0;
+  border-radius: var(--xl-radius-control);
   cursor: pointer;
+  transition: color var(--xl-ease), background-color var(--xl-ease);
 }
 
 .tab:hover {
   color: var(--dsw-alias-label-primary);
+  background: var(--xl-hover);
 }
 
 .tab:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
-.tabActive {
+.tabActive,
+.tabActive:hover {
   color: var(--dsw-alias-label-primary);
-  font-weight: 510;
-  box-shadow: inset 0 -2px 0 var(--dsw-alias-brand-primary);
+  background: none;
+}
+
+/* The indicator sits flush on the strip rule (inside the tab box, so the
+   strip's overflow clip cannot cut it), inset from the pill's rounded ends. */
+.tabActive::after {
+  content: '';
+  position: absolute;
+  right: 10px;
+  bottom: 0;
+  left: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--dsw-alias-brand-primary);
 }
 
 /* The one page scroller: fills the frame below the fixed title and tabs. */
@@ -357,26 +584,114 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   min-height: 0;
   overflow-y: auto;
 }
 
-/* Runs history table: a header row plus one selectable row per run. */
+/* Table heads: a sticky band in the page background with a hairline rule
+   painted just under the labels. The rule is a background gradient placed
+   inside the band's reserved overlap (see each head's padding note), so it
+   never crosses the first row and adds no layout height. */
+.runHead {
+  font-size: var(--xl-font-meta);
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+  background-color: var(--dsw-alias-bg-layer-1);
+  background-image: linear-gradient(var(--dsw-alias-border-l2), var(--dsw-alias-border-l2));
+  background-repeat: no-repeat;
+  background-size: 100% 1px;
+}
+
+/* Right-aligned numeric columns (duration, memory, artifacts, tokens): the
+   head labels sit over the digits they name. */
+.runHeadNum {
+  text-align: right;
+}
+
+/* Runs history table: a label grid plus a spacer over the delete cell, and
+   one selectable row per run, each with its own delete cell. The workflow
+   and status label cells double as filter dropdowns (see .runHeadFilter). */
 .runHead {
   position: sticky;
   top: 0;
-  z-index: 1;
+  /* Above the floating delete confirmation (z-index 2), so a scrolled row's
+     armed delete pair passes under the head like the rest of the row. */
+  z-index: 3;
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .8fr) minmax(0, 1fr);
-  gap: 8px;
-  /* Bottom padding plus a matching negative margin turns the flex gap into
-     background the sticky header paints over, so rows never peek above it. */
-  padding: 0 8px 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  /* Bottom padding plus a matching negative margin turns the window's 8px
+     flex gap into background the sticky header paints over, so scrolled rows
+     slide straight under its opaque band. */
+  padding: 0 10px 8px;
   margin-bottom: -8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
-  background: var(--dsw-alias-bg-layer-1);
+  background-position: 0 calc(100% - 8px);
+}
+
+/* The runs head's label columns mirror the row cell grid's tracks, so the
+   column edges line up whether or not a row's delete control renders. */
+.runHeadLabels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .7fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 16px;
+}
+
+/* Filter heads: the workflow and status columns double as filter dropdowns.
+   The closed select shows the column name while no filter is set and the
+   chosen value once one is; the wrapper paints the caret the panel's other
+   chevrons use, since appearance: none suppresses the native one. */
+.runHeadFilter {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.runHeadFilter::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 5px;
+  height: 5px;
+  border-right: 1px solid var(--dsw-alias-label-tertiary);
+  border-bottom: 1px solid var(--dsw-alias-label-tertiary);
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+}
+
+.runFilterSelect {
+  width: 100%;
+  min-width: 0;
+  padding: 1px 12px 1px 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: var(--xl-radius-control);
+  appearance: none;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.runFilterSelect:hover {
+  color: var(--dsw-alias-label-primary);
+}
+
+.runFilterSelect:focus-visible {
+  outline-offset: 0;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+/* A set filter re-inks the column head, so the state shows in the band. */
+.runHeadFilterActive::after {
+  border-color: var(--xl-accent);
+}
+
+.runHeadFilterActive .runFilterSelect {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 510;
 }
 
 .runList {
@@ -389,55 +704,282 @@
 }
 
 /* Sliding window: caps the run table's height so the boards below stay
-   reachable without scrolling past every row. The sticky header pins to
-   the window's own scrollport and rows slide under it; shorter lists just
+   reachable without scrolling past every row — now the resizable block's
+   content-sized cap, or the height the user drags. The sticky header pins
+   to the block's own scrollport and rows slide under it; shorter lists just
    size to content, so few-run views are unchanged. */
 .runWindow {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
-  max-height: min(384px, 40vh);
+}
+
+/* The runs cards' shared window drops the block frame: the two cards are
+   the visual boxes sitting at the window's edges — aligned with every
+   other block's frame on the page — and the window keeps only the single
+   resize strip below them, whose drag stretches both cards at once. */
+.runCardsFrame {
+  border: none;
+  border-radius: 0;
+}
+
+/* The window body: a column flex so the card row fills it, which is what
+   makes the strip's drag grow both cards instead of leaving blank space.
+   It insets nothing: the cards' own frames sit at the window's edges, so
+   their borders line up with the framed blocks above and below. */
+.runCardsBody {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Two cards split by a draggable seam: the left card's width comes from
+   the seam's layout slot, the right card takes the rest, and the row fills
+   the window so the shared strip sets both cards' height. Below the panel's
+   narrow breakpoint the row stacks and the seam hides, since there is no
+   width left to divide. */
+.runCardsRow {
+  display: flex;
+  align-items: stretch;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* One card: a framed box with its head label over a scroll box. The card's
+   height comes from the row (the shared strip), so the content root — the
+   card's last child — takes what remains and scrolls inside the frame. */
+.runCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--xl-radius-surface);
+}
+
+.runCard > :last-child {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 
-/* One-line count under the window, so a bounded list reads as bounded. */
-.runWindowCaption {
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
+/* The right card: whatever width the left card leaves. */
+.runCardGrow {
+  flex: 1 1 0;
 }
 
-/* The row wraps its full-width button; it must be allowed to shrink so the
-   button's minmax(0, …) tracks can truncate instead of forcing overflow. */
+/* Card head label, matching the topology and detail section titles; the
+   frame's padding puts it and the card's content on one left edge. */
+.runCardHead {
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Seam between the runs page's two cards: the grab strip in the gap
+   between the two card frames. Pointer drag moves the split, and keys
+   do the same; the pill rides centered in the strip, and the invisible
+   layer widens the hit area by 4px on either side without changing the
+   layout. Hover, focus, and drag recolor the pill. The card frames
+   already draw the boundary, so the seam paints no divider of its own. */
+.runCardsSplit {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.runCardsSplit::after {
+  content: '';
+  width: 3px;
+  height: 44px;
+  border-radius: 2px;
+  background: var(--dsw-alias-border-l3);
+  transition: background-color var(--xl-ease);
+}
+
+.runCardsSplit::before {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.runCardsSplit:hover::after,
+.runCardsSplit:focus-visible::after,
+.runCardsSplitActive::after {
+  background: var(--dsw-alias-brand-primary);
+}
+
+.runCardsSplit:focus-visible {
+  outline-offset: -2px;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+@media (max-width: 720px) {
+  .runCardsRow {
+    flex-direction: column;
+    gap: 12px;
+  }
+  /* Stacked cards drop the seam's inline width split: the inline width
+     and flex come from the split row, so both need !important to span
+     the stacked row and share its height. */
+  .runCardsRow > .runCard {
+    width: auto !important;
+    flex: 1 1 auto !important;
+  }
+  .runCardsSplit {
+    flex: 0 0 auto;
+    height: 0;
+    visibility: hidden;
+  }
+}
+
+/* Dropdown window head: the runs table's title layer — title, run count,
+    and a chevron — pinned above the block's scroll body, with a hairline
+    rule ending the layer so it never reads as the table head's first row.
+    Collapsed, this row is all the frame shows; the chevron flips like the
+    preview windows'. */
+.runWindowHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  margin: 0;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 510;
+  color: var(--dsw-alias-label-secondary);
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: var(--xl-radius-control);
+  cursor: pointer;
+  transition: background-color var(--xl-ease), color var(--xl-ease);
+}
+
+.runWindowHead:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--xl-hover);
+}
+
+.runWindowHead:focus-visible {
+  outline-offset: -2px;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+.runWindowHeadLabel {
+  flex-shrink: 0;
+  font-size: var(--dsh-content-font-size, 14px);
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+}
+
+.runWindowHeadPeek {
+  flex: 1 1 auto;
+  overflow: hidden;
+  font-size: var(--xl-font-meta);
+  font-weight: 400;
+  color: var(--dsw-alias-label-tertiary);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runWindowHead:hover .previewChevron {
+  color: var(--dsw-alias-label-primary);
+}
+
+/* The title bar's hairline: the window's title layer ends here and the
+   table head layer starts below, so the two never read as one band. */
+.runWindowHeadRule {
+  flex: none;
+  height: 1px;
+  margin: 0 0 6px;
+  background: var(--dsw-alias-border-l2);
+}
+
+/* One selectable run row: the full-row select button overlaid by the cell
+   grid, with the delete cell beside both. The row must be allowed to shrink
+   so the cell grid's minmax(0, …) tracks can truncate instead of forcing
+   overflow. */
 .runRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 8px;
+  align-items: center;
   min-width: 0;
 }
 
+/* The row's select button is a full-row overlay sharing the cell grid's
+   grid area (see .runRowCells): it carries the hover veil, the selected
+   accent tint and leading bar, and the focus ring. It renders no content —
+   its accessible name rides on aria-label — so the row's other interactive
+   control never nests inside it. */
 .runRowButton {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .8fr) minmax(0, 1fr);
-  gap: 8px;
-  width: 100%;
-  padding: 4px 8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  text-align: left;
-  color: var(--dsw-alias-label-secondary);
+  grid-area: 1 / 1;
+  align-self: stretch;
+  z-index: 0;
+  padding: 0;
   background: none;
   border: none;
-  border-radius: var(--dsw-radius-sm, 8px);
+  border-radius: var(--xl-radius-control);
   cursor: pointer;
+  transition: background-color var(--xl-ease), box-shadow var(--xl-ease);
 }
 
 .runRowButton:hover {
-  background: var(--dsw-alias-bg-layer-2);
+  background: var(--xl-hover);
 }
 
 .runRowButton:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
-.runRowActive {
-  background: var(--dsw-alias-bg-layer-2);
+.runRowActive,
+.runRowActive:hover {
+  background: var(--xl-selected);
+  box-shadow: inset 2px 0 0 var(--xl-accent);
+}
+
+/* The six-column text grid rides ON the select button (same grid area,
+   above it): pointer-events off lets every click fall through to the
+   overlay button, so clicking anywhere on cell text selects the row, while
+   the id cell's copy button alone restores pointer-events and stays the
+   row's one other interactive control. The text colour, which used to
+   inherit from the button, now follows it through sibling selectors. */
+.runRowCells {
+  grid-area: 1 / 1;
+  align-self: stretch;
+  z-index: 1;
+  display: grid;
+  /* The right-aligned numeric cluster (duration, memory, artifacts) sits
+     left of where its own share of the row would end: the duration track
+     is narrow while the two tracks after it are wide, so every numeric
+     boundary lands left of the row's right end. */
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .7fr) minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 16px;
+  align-items: center;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+  pointer-events: none;
+  transition: color var(--xl-ease);
+}
+
+.runRowButton:hover + .runRowCells,
+.runRowActive + .runRowCells {
+  color: var(--dsw-alias-label-primary);
 }
 
 .runCell {
@@ -452,198 +994,273 @@
   color: var(--dsw-alias-label-primary);
 }
 
-/* Catalog: the agent browser (rail of nav cards + prompt code panel) and the workflow card list. */
-.catalogList {
+/* The id cell splits into the truncated id head and the copy button beside
+   it: the text span carries the ellipsis so the button never collapses,
+   and the button copies the FULL run id the cell only abbreviates. */
+.runIdCell {
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 4px;
+}
+
+.runIdText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Icon-only copy action inside the pointer-events-off cell grid: it alone
+   restores pointer events, so it is the one click on a row that does not
+   select the run. */
+.runIdCopy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--dsw-alias-label-tertiary);
+  background: none;
+  border: none;
+  border-radius: var(--xl-radius-control);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: color var(--xl-ease), background-color var(--xl-ease);
+}
+
+.runIdCopy:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--xl-hover);
+}
+
+.runIdCopy:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+/* Numeric cells: digits flush right under their head labels, tabular so
+   stacked rows keep their column edges. */
+.runCellNum {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* Status cell: a status-painted dot leads the label. Running and awaiting
+   both pulse (the accent and the warning hue tell them apart); finished
+   states sit still so a quiet list reads calm. */
+.runStatus {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.runStatus::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dsw-alias-state-idle-primary);
+}
+
+.runStatusLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.runStatusRunning::before {
+  background: var(--xl-accent);
+  animation: xl-pulse 1600ms ease-in-out infinite;
+}
+
+/* Declared after the running rule: an awaiting run is still running, and
+   the warning dot wins. */
+.runStatusWaiting::before {
+  background: var(--dsw-alias-state-warn-primary);
+  animation: xl-pulse 1600ms ease-in-out infinite;
+}
+
+.runStatusCompleted::before {
+  background: var(--dsw-alias-state-success-primary);
+}
+
+.runStatusFailed {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.runStatusFailed::before {
+  background: var(--dsw-alias-state-error-primary);
+}
+
+.runStatusInterrupted::before {
+  /* A hollow amber ring: distinct from the filled, pulsing waiting dot even
+     with reduced motion (no pulse). */
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-warn-primary);
+}
+
+.runStatusSkipped::before {
+  background: var(--dsw-alias-state-idle-primary);
+}
+
+.runStatusCancelled::before {
+  /* A hollow neutral ring, distinct from the filled skipped dot. */
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-idle-primary);
+}
+
+/* Catalog: the agent tile grid and the workflow card grid. */
+.catalogList {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 8px;
   padding: 0;
   margin: 0;
   list-style: none;
 }
 
-/* Subagent browser: fixed rail of navigation cards plus a bordered prompt window. */
+/* Subagent block body: a grid of square tiles that wraps by the block's
+   width. The block sizes to the grid (no opening height) and scrolls once
+   the tiles outgrow the content cap; a prompt opens in a dialog instead of
+   a panel inside the block. */
 .agentBrowser {
-  --xl-agent-window: 384px;
-  display: flex;
-  gap: 8px;
-  align-items: stretch;
+  display: block;
   min-width: 0;
 }
 
-.agentRail {
-  flex: 0 0 216px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: var(--xl-agent-window);
+.agentGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px;
   margin: 0;
   padding: 0;
-  overflow-y: auto;
   list-style: none;
 }
 
-.agentCard {
+.agentTileItem {
+  min-width: 0;
+}
+
+/* Tile: a square card centring its glyph chip, name, and description. The
+   name and description clamp to two lines so the square never overflows.
+   Hover lifts only the edge tone and adds the veil (no translate, so the
+   grid never jitters); the tile whose dialog is open takes the accent tint
+   and edge. */
+.agentTile {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 4px;
   width: 100%;
-  padding: 8px 10px 7px;
-  text-align: left;
+  aspect-ratio: 1;
+  padding: 12px 10px 10px;
+  text-align: center;
   font: inherit;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--xl-radius-surface);
   cursor: pointer;
-  transition: transform 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+  transition: background-color var(--xl-ease), border-color var(--xl-ease);
 }
 
-.agentCard:hover {
+.agentTile:hover {
+  background: var(--xl-hover);
   border-color: var(--dsw-alias-border-l3);
-  box-shadow: 0 2px 6px rgb(0 0 0 / 0.12);
-  transform: translateY(-1px);
 }
 
-.agentCard:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+.agentTile:focus-visible {
+  outline-offset: -2px;
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
-.agentCardActive,
-.agentCardActive:hover {
-  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 10%, var(--dsw-alias-bg-layer-2));
-  border-color: var(--dsw-alias-state-business-primary);
-  box-shadow: inset 2px 0 0 var(--dsw-alias-state-business-primary);
-  transform: none;
+.agentTileOpen,
+.agentTileOpen:hover {
+  background: var(--xl-selected);
+  border-color: var(--xl-selected-border);
 }
 
-.agentCardIcon {
+/* The tile glyph rides in a rounded chip so each tile leads with a
+   recognisable mark; the chip keeps a step more fill than the tile so it
+   survives the hover veil. */
+.agentTileIcon {
+  box-sizing: content-box;
+  display: inline-flex;
   flex: none;
+  padding: 6px;
+  margin-bottom: 2px;
   color: var(--dsw-alias-label-secondary);
+  background: var(--xl-pressed);
+  border-radius: 9px;
+  transition: color var(--xl-ease), background-color var(--xl-ease);
 }
 
-.agentCardActive .agentCardIcon {
-  color: var(--dsw-alias-state-business-primary);
+.agentTileGlyph {
+  display: block;
 }
 
-.agentCardName {
+.agentTileOpen .agentTileIcon {
+  color: var(--xl-accent);
+  background: color-mix(in srgb, var(--xl-accent) 14%, transparent);
+}
+
+.agentTileName {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   font-weight: 510;
-  overflow-wrap: break-word;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
-.agentCardDesc {
-  font-size: var(--dsh-content-font-size-secondary, 13px);
+.agentTileDesc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  font-size: var(--xl-font-meta);
+  line-height: 1.25;
   color: var(--dsw-alias-label-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
-/* Prompt panel: a bordered code window with a title bar and a monospace body. */
-.agentDetail {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  height: var(--xl-agent-window);
-  overflow: hidden;
+/* Workflow card: a landscape grid tile with the same edge, hover, and
+   selection language as the agent tiles; the button inside carries the
+   card's padding. */
+.catalogCard {
   background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border-radius: var(--xl-radius-control);
+  transition: background-color var(--xl-ease), border-color var(--xl-ease);
 }
 
-.agentDetailHead {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 12px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2);
-  background: var(--dsw-alias-bg-layer-3);
+.catalogCard:hover {
+  background: var(--xl-hover);
+  border-color: var(--dsw-alias-border-l3);
 }
 
-.agentDetailTitle {
-  overflow: hidden;
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agentDetailMeta {
-  flex: none;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-secondary);
-}
-
-.agentPromptBody {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 10px 12px;
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: 1.55;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.agentPromptBody div {
-  min-height: 1.55em;
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-}
-
-.agentPromptHeadingLine {
-  font-weight: 510;
-  color: var(--dsw-alias-state-business-primary);
-}
-
-.agentPromptDirective {
-  color: var(--dsw-alias-label-primary);
-}
-
-.agentPromptText {
-  color: var(--dsw-alias-label-secondary);
-}
-
-.agentPromptEmpty {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  color: var(--dsw-alias-label-secondary);
-  text-align: center;
-}
-
-.catalogCard {
-  padding: 6px 8px;
-  background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: var(--dsw-radius-sm, 8px);
-}
-
-.catalogCardActive {
-  border-color: var(--dsw-alias-brand-primary);
-}
-
-.catalogCardHead {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.catalogCardActive,
+.catalogCardActive:hover {
+  background: var(--xl-selected);
+  border-color: var(--xl-selected-border);
 }
 
 .catalogCardButton {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
   min-width: 0;
-  padding: 0;
+  box-sizing: border-box;
+  min-height: 64px;
+  padding: 10px 12px;
+  font: inherit;
   font-size: var(--dsh-content-font-size-secondary, 13px);
+  text-align: left;
   color: var(--dsw-alias-label-primary);
   background: none;
   border: none;
@@ -651,42 +1268,48 @@
 }
 
 .catalogCardButton:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
 .catalogCardName {
-  flex: 1 1 auto;
-  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
+  font-weight: 510;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .catalogCardMeta {
-  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--xl-font-meta);
+  color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One run's timeline content inside its card: the summary line above the
+   node rows. */
+.timelineRun {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.timelineRunEmpty {
+  padding: 0 10px;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
 }
 
-/* Timeline: rows on a shared time axis; bars carry the status paint. */
-.timelineHead {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 56px) minmax(0, 1fr) minmax(0, 180px);
-  gap: 8px;
-  padding: 0 8px 8px;
-  margin-bottom: -8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
-  background: var(--dsw-alias-bg-layer-1);
-}
-
+/* Timeline: rows on a shared horizontal time axis — node, offset, track,
+   meta — with the bars carrying the status paint. The track is an inset
+   veil with a hairline, so it reads on the white theme where a layer-2
+   fill would disappear. */
 .timelineList {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
   padding: 0;
   margin: 0;
   list-style: none;
@@ -694,33 +1317,56 @@
 
 .timelineRow {
   display: grid;
-  grid-template-columns: minmax(0, 56px) minmax(0, 1fr) minmax(0, 180px);
+  grid-template-columns: minmax(0, 96px) minmax(0, 56px) minmax(0, 1fr) minmax(0, 200px);
   gap: 8px;
   align-items: center;
 }
 
-.timelineStart {
+.timelineNode {
+  overflow: hidden;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timelineOffset {
   font-family: var(--ds-font-family-code);
   font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-secondary);
   text-align: right;
 }
 
 .timelineTrack {
   position: relative;
-  height: 16px;
+  height: 12px;
   overflow: hidden;
-  background: var(--dsw-alias-bg-layer-2);
-  border-radius: 4px;
+  background: var(--xl-hover);
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l1);
 }
 
 .timelineBar {
   position: absolute;
   top: 3px;
-  height: 10px;
-  min-width: 2px;
-  border-radius: 3px;
-  background: var(--dsw-alias-brand-primary);
+  height: 6px;
+  min-width: 4px;
+  border-radius: 4px;
+  background: var(--xl-accent);
+}
+
+/* Row meta line after the track: status, duration, models — ellipsized. */
+.timelineMeta {
+  overflow: hidden;
+  font-size: var(--xl-font-meta);
+  color: var(--dsw-alias-label-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.timelineBarRunning {
+  animation: xl-pulse 1600ms ease-in-out infinite;
 }
 
 .timelineBarCompleted {
@@ -733,148 +1379,7 @@
 
 .timelineBarSkipped,
 .timelineBarCancelled {
-  background: var(--dsw-alias-label-dimmed);
-}
-
-.timelineMeta {
-  overflow: hidden;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-secondary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Token usage block under the timeline axis: one row per node that
-   consumed tokens — the four provider buckets plus their sum — and a
-   run-total foot. The header mirrors the row grid so column edges line
-   up, like the runs table above. */
-.tlTokens {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l2);
-}
-
-.tlTokensTitle {
-  padding: 0 8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
-}
-
-.tlTokensHead,
-.tlTokensRow,
-.tlTokensFoot {
-  display: grid;
-  /* Flexible tracks: the 48px floor is a minimum, not a fixed width, so the
-     five numeric columns shrink before the table can overflow. */
-  grid-template-columns: minmax(0, 1fr) repeat(5, minmax(48px, 1fr));
-  gap: 8px;
-  padding: 0 8px;
-}
-
-.tlTokensHead {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding-bottom: 4px;
-  margin-bottom: -4px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
-  background: var(--dsw-alias-bg-layer-1);
-}
-
-.tlTokensList {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-
-.tlTokensRow {
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-}
-
-.tlTokensId {
-  overflow: hidden;
-  font-family: var(--ds-font-family-code);
-  color: var(--dsw-alias-label-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tlTokensNum {
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-secondary);
-  text-align: right;
-  white-space: nowrap;
-}
-
-.tlTokensFoot {
-  padding-top: 4px;
-  border-top: 1px solid var(--dsw-alias-border-l1);
-}
-
-.tlTokensFootLabel {
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-primary);
-}
-
-.tlTokensFootNum {
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  font-weight: 510;
-  color: var(--dsw-alias-label-primary);
-  text-align: right;
-  white-space: nowrap;
-}
-
-/* Artifacts page: one selectable row per run session plus a per-row delete.
-   The header mirrors the row layout — a five-column label grid over the
-   delete cell — so column edges line up with the row button's own grid. */
-.sessionHead {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px 8px;
-  padding: 0 8px 8px;
-  margin-bottom: -8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  color: var(--dsw-alias-label-dimmed);
-  background: var(--dsw-alias-bg-layer-1);
-}
-
-.sessionHeadLabels {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr);
-  gap: 8px;
-}
-
-.sessionRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 4px 8px;
-  align-items: center;
-}
-
-.sessionRowButton {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr);
-  gap: 8px;
-  width: 100%;
-  padding: 4px 8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  text-align: left;
-  color: var(--dsw-alias-label-secondary);
-  background: none;
-  border: none;
-  border-radius: var(--dsw-radius-sm, 8px);
-  cursor: pointer;
+  background: var(--dsw-alias-state-idle-primary);
 }
 
 /* Fixed-width action cell shared by the header and every row, so the label
@@ -885,14 +1390,6 @@
   justify-content: flex-end;
   flex: none;
   min-width: 112px;
-}
-
-.sessionRowButton:hover {
-  background: var(--dsw-alias-bg-layer-2);
-}
-
-.sessionRowButton:focus-visible {
-  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
 }
 
 /* Two-step delete: an inline action cell that grows a confirmation pair. */
@@ -907,17 +1404,23 @@
 }
 
 /* Armed/failed delete state floats over the row: absolute so it cannot widen
-   the action cell or grow the row, anchored right so it stays inside the row. */
+   the action cell or grow the row, anchored right so it stays inside the row.
+   The pair may overhang the 112px action cell to the left — max-width: none
+   lifts the cell-inherited width cap that would otherwise wrap the buttons —
+   and the pair rides the host's prominent elevation (hairline stroke plus
+   soft light) instead of a literal shadow. */
 .deleteControlConfirm {
   position: absolute;
   right: 0;
   top: 50%;
   transform: translateY(-50%);
   z-index: 2;
-  padding: 2px 4px;
-  border-radius: var(--dsw-radius-sm, 8px);
+  gap: 3px;
+  max-width: none;
+  padding: 2px;
+  border-radius: var(--xl-radius-control);
   background: var(--dsw-alias-bg-layer-1);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+  box-shadow: var(--dsw-elevation-prominent);
 }
 
 /* A failed archive keeps the row height fixed: the message stays on one line
@@ -926,37 +1429,34 @@
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-size: var(--xl-font-meta);
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dsw-alias-state-error-primary);
 }
 
-.deleteButton,
-.deleteConfirm,
-.deleteCancel {
-  padding: 2px 8px;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  border-radius: var(--dsw-radius-sm, 8px);
-  cursor: pointer;
-}
-
-.deleteButton,
-.deleteCancel {
-  color: var(--dsw-alias-label-secondary);
-  background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-border-l2);
-}
-
-.deleteButton:hover,
-.deleteCancel:hover {
-  color: var(--dsw-alias-label-primary);
-}
-
+/* The confirming button names a destructive step: error text on the
+   danger veil, edged in the error hue. */
 .deleteConfirm {
   color: var(--dsw-alias-state-error-primary);
-  background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent);
+}
+
+.deleteConfirm:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent);
+}
+
+/* The armed pair rides one line at the meta size: smaller text and tighter
+   padding keep the floating confirmation compact, and nowrap stops the
+   labels breaking inside the narrow action cell's reach. */
+.deleteConfirm,
+.deleteCancel {
+  min-height: 20px;
+  padding: 1px 8px;
+  font-size: var(--xl-font-meta);
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .deleteButton:disabled,
@@ -969,5 +1469,282 @@
 .deleteButton:focus-visible,
 .deleteConfirm:focus-visible,
 .deleteCancel:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+/* Embedded conversation split: the board pages keep the left column; a
+   retained session's native Conversation rides on the right and survives
+   tab switches. */
+.panelSplit {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 10px;
+  min-height: 0;
+}
+
+.panelMain {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Vertical drag strip between the board pages and the chat column. */
+.columnResizeHandle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 12px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.columnResizeHandle::after {
+  content: '';
+  width: 3px;
+  height: 44px;
+  border-radius: 2px;
+  background: var(--dsw-alias-border-l3);
+  transition: background-color var(--xl-ease);
+}
+
+/* Invisible layer widening the 12px strip by 4px on each side. */
+.columnResizeHandle::before {
+  content: '';
+  position: absolute;
+  inset: 0 -4px;
+}
+
+.columnResizeHandle:hover::after,
+.columnResizeHandle:focus-visible::after,
+.columnResizeHandleActive::after {
+  background: var(--dsw-alias-brand-primary);
+}
+
+.columnResizeHandle:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+/* The embedded conversation column: header row (title, session
+   management, close) plus the native Conversation body, sized in px by
+   the resize handle. */
+.chatColumn {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--xl-radius-surface);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.chatColumnHeader {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.chatColumnTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  font-weight: 510;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* Shared header button: create, picker label, and close all use it. */
+.chatColumnAction {
+  flex: none;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+  background: none;
+  border: none;
+  border-radius: var(--xl-radius-control);
+  cursor: pointer;
+  transition: color var(--xl-ease), background-color var(--xl-ease);
+}
+
+.chatColumnAction:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+  background: var(--xl-hover);
+}
+
+.chatColumnAction:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
+}
+
+.chatColumnAction:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* The picker wraps its label button; the menu itself portals to
+   document.body and is fixed-positioned from the trigger's viewport rect by
+   the component, so the column's overflow clip (kept for the rounded
+   corners) and any transformed ancestor can neither crop nor re-parent it. */
+.chatColumnPicker {
+  flex: none;
+}
+
+/* Surface tokens follow the host's portaled menu cards (ui-model-selection):
+   same fixed stacking layer (1100), viewport-capped max-content width, and
+   elevation shadow instead of a hairline border. Portaled outside .panel,
+   this card reads shell tokens directly (no --xl-* alias resolves here). */
+.chatColumnMenu {
+  position: fixed;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: min(240px, calc(100vw - 32px));
+  max-width: min(480px, calc(100vw - 32px));
+  max-height: min(320px, calc(100vh - 96px));
+  overflow-y: auto;
+  padding: 4px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-prominent);
+  color: var(--dsw-alias-label-primary);
+}
+
+.chatColumnMenuEmpty {
+  padding: 8px 10px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+/* The option is a plain block button; the line clamp lives on the label
+   span below. Clamping on the button itself (-webkit-box on a button)
+   mis-lays button text children — the host menus clamp span children. */
+.chatColumnMenuItem {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.4;
+  text-align: left;
+  color: var(--dsw-alias-label-secondary);
+  background: none;
+  border: none;
+  border-radius: var(--dsw-radius-sm, 8px);
+  cursor: pointer;
+}
+
+/* Option text wraps to two lines before clamping, so full session titles
+   stay readable instead of a hard single-line ellipsis; long unbroken ids
+   wrap anywhere rather than forcing the menu wide. */
+.chatColumnMenuItemText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.chatColumnMenuItem[aria-selected='true'] {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 510;
+}
+
+.chatColumnMenuItem:hover,
+.chatColumnMenuItem:focus-visible {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* Portaled outside .panel: no --xl-* alias resolves here, so the ring names
+   the shell token directly. */
+.chatColumnMenuItem:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.chatColumnNotice {
+  flex: none;
+  padding: 4px 10px 6px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.chatColumnBody {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chatColumnFallback {
+  padding: 32px 12px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+
+@keyframes xl-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes xl-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Reduced motion: the pulse and spin stop (the dots and bars keep their
+   colour, so the state stays legible) and the hover tints arrive at once. */
+@media (prefers-reduced-motion: reduce) {
+  .stateLoading::before,
+  .runStatusRunning::before,
+  .runStatusWaiting::before,
+  .timelineBarRunning {
+    animation: none;
+  }
+
+  .panelIconAction,
+  .exportButton,
+  .deleteButton,
+  .deleteCancel,
+  .deleteConfirm,
+  .resizeHandle::after,
+  .artifactOpen,
+  .preview,
+  .previewChevron,
+  .tab,
+  .runRowButton,
+  .runRowCells,
+  .runIdCopy,
+  .runWindowHead,
+  .agentTile,
+  .agentTileIcon,
+  .catalogCard,
+  .columnResizeHandle::after,
+  .chatColumnAction {
+    transition: none;
+  }
 }

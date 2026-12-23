@@ -13,6 +13,7 @@ describe('Config', () => {
       maxSteps: 200,
       scriptTimeoutMs: 120_000,
       allowedScriptRuntimes: ['shell', 'ptc'],
+      allowedTools: [],
       retryableToolErrors: [],
       wirePreviewBytes: 2_048,
       recentRuns: 5,
@@ -23,6 +24,13 @@ describe('Config', () => {
       memoryCurator: 'memory-curator',
       presetIdPrefix: 'xl-',
       pauseWhileAsking: true,
+      artifactHandoff: 'off',
+      artifactMaxBytes: 8_388_608,
+      artifactMaxTotalBytes: 67_108_864,
+      artifactIndexMaxBytes: 64_000,
+      keepScratch: false,
+      artifactAttemptHistory: 1,
+      fileViewWriteMaxBytes: 8_388_608,
     })
   })
 

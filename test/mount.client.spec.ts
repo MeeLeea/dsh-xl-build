@@ -4,11 +4,25 @@ import { expect, it, vi } from 'vitest'
 import { submitAskText } from '../src/client/ask-submit.ts'
 import { apply as mountClient, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
-import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import { XlBuildIcon } from '../src/client/XlBuildIcon.tsx'
+import { XlBuildConversationSlotPanel } from '../src/client/panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from '../src/client/panel/WorkflowPanel.tsx'
 import { XlBuildRunCard } from '../src/client/run-card/XlBuildRunCard.tsx'
 import { xlBuildRunDefinition } from '../src/client/run-card/definition.ts'
+
+// The file viewer registers its own factories and has its own spec; the mount
+// specs stub it and only assert that mounting the client reaches it.
+vi.mock('../src/client/viewer/index.ts', () => ({ applyViewer: vi.fn() }))
+
+/**
+ * Resolve a possibly-thunked list label at read time — the same semantics the
+ * ui-slots runtime applies to `options.label` (`resolveSlotLabel`); inlined
+ * here because that value lives in the module-table `/client` runtime, which
+ * a plain vitest import cannot load.
+ */
+function resolveSlotLabel(label: string | (() => string) | undefined): string | undefined {
+  return typeof label === 'function' ? label() : label
+}
 
 // The npm primitives bundle pulls undeclared third-party deps that fail in
 // node; the icon never renders here, so a stub suffices.
@@ -67,7 +81,6 @@ const CACHED_RUN = {
   runs: [{
     runId: 'run-done',
     workflowId: 'wf',
-    workflowHash: '00000000',
     status: 'completed',
     nodes: [],
     edges: [],
@@ -90,7 +103,6 @@ const TAGGED_RUN = {
   runs: [{
     runId: 'run-done',
     workflowId: 'wf',
-    workflowHash: '00000000',
     sessionId: 'session-run-root',
     status: 'completed',
     nodes: [],
@@ -117,7 +129,6 @@ const SETTLED_RUN_ROOT_VIEW = {
   runs: [{
     runId: 'run-stale',
     workflowId: 'wf',
-    workflowHash: '00000000',
     sessionId: 'session-run-root',
     status: 'cancelled',
     nodes: [],
@@ -131,7 +142,6 @@ const RUNNING_INITIATOR_VIEW = {
   runs: [{
     runId: 'run-stale',
     workflowId: 'wf',
-    workflowHash: '00000000',
     sessionId: 'session-run-root',
     status: 'running',
     nodes: [],
@@ -198,6 +208,30 @@ class FakeSessions extends Service {
           return { ok: true }
         },
       },
+    }
+  }
+
+  /** Retain calls the face saw, recorded so specs can assert sources and releases. */
+  readonly retainCalls: { target: string, source: string, facets: Record<string, boolean> | undefined, released: boolean }[] = []
+
+  /**
+   * Retain a session reference: the panel's chat column goes through this to
+   * keep its run-owner session live, so the fake records the source tag and
+   * hands back a reference whose release flips the record.
+   */
+  retain(target: string, options: { source: string, facets?: Record<string, boolean> }): {
+    sessionId: string
+    binding: undefined
+    ready: Promise<undefined>
+    release: () => void
+  } {
+    const call = { target, source: options.source, facets: options.facets, released: false }
+    this.retainCalls.push(call)
+    return {
+      sessionId: target,
+      binding: undefined,
+      ready: Promise.resolve(undefined),
+      release: () => { call.released = true },
     }
   }
 
@@ -351,6 +385,32 @@ class FakeSidebarRight extends Service {
   }
 }
 
+/**
+ * The embedded file viewer (mocked above) reads the workspace-file Remote and the
+ * resource service at registration; the mount declares both, so every host here
+ * provides present-but-unused stubs. The gateway publishes every Remote namespace
+ * as a service named `remote.<namespace>`, which is what the mount's inject entry
+ * names, so the stub does the same.
+ */
+class FakeRemote extends Service {
+  readonly readBytes = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'remote')
+    this.ctx.effect(() => ctx.provide('remote.workspaceFiles', { readBytes: this.readBytes }), 'fake remote.workspaceFiles')
+  }
+
+  get workspaceFiles(): { readBytes: typeof this.readBytes } {
+    return { readBytes: this.readBytes }
+  }
+}
+
+class FakeResources extends Service {
+  constructor(ctx: Context) {
+    super(ctx, 'resources')
+  }
+}
+
 /** Minimal conversation registry: records registered event definitions. */
 class FakeUiConversation extends Service {
   readonly registered: unknown[] = []
@@ -382,9 +442,13 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
   const triggers = new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
+    const { applyViewer } = await import('../src/client/viewer/index.ts')
+    expect(vi.mocked(applyViewer)).toHaveBeenCalledOnce()
     expect(locale.bind('xl-build')('panel')).toBe(zh.panel)
     expect(locale.bind('xl-build')('mentionSection')).toBe(zh.mentionSection)
 
@@ -414,11 +478,13 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   const ctx = new Context()
   new FakeLocale(ctx)
   const sessions = new FakeSessions(ctx)
-  new FakeWorkspaces(ctx)
+  const workspaces = new FakeWorkspaces(ctx)
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
-  const sidebar = new FakeSidebarRight(ctx)
+  new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -433,9 +499,38 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     const unsubscribe = face.wire.subscribe(() => {})
     expect(sessions.faceSubscribe).toHaveBeenCalledTimes(1)
     unsubscribe()
-    const address = 'dsh-resource://file/session/session-1/artifacts/done/output.md'
-    face.openArtifact(address)
-    expect(sidebar.openResource).toHaveBeenCalledWith(address)
+    // The artifact column retains the file's Session without a facet: the
+    // embedded viewer only needs a live scope to resolve the path against,
+    // and the column releases the reference when it closes.
+    const retained = face.retainArtifactSession('session-1')
+    expect(sessions.retainCalls.at(-1)).toMatchObject({ target: 'session-1', source: 'xlBuildArtifact', facets: undefined })
+    retained.release()
+    expect(sessions.retainCalls.at(-1)?.released).toBe(true)
+    // The chat column's retention goes straight through the sessions face,
+    // tagged with the xl-build conversation source and holding the conversation
+    // facet (without it the client never folds the session's history into the
+    // embedded view); the returned reference releases without touching the
+    // rest of the face.
+    const reference = face.retainConversation('session-1')
+    expect(sessions.retainCalls.at(-1)).toEqual({ target: 'session-1', source: 'xlBuildConversation', facets: { conversation: true }, released: false })
+    reference.release()
+    expect(sessions.retainCalls.at(-1)?.released).toBe(true)
+
+    // The column's session management rides the same faces: the session
+    // client backs the picker's list/create/refresh, and the workspaces
+    // face scopes the picker to the bound session's workspace. Cordis hands
+    // out traceable proxies, so identity is asserted through the underlying
+    // fake state the proxies forward to.
+    expect(face.sessions.list.getSnapshot()).toBe(sessions.listState)
+    expect(face.workspaces?.list.getSnapshot()).toBe(workspaces.snapshot)
+
+    // The board declares the session-scoped conversation child the column
+    // renders through, and the child registration lands under that name.
+    expect(panel?.options.children).toEqual({ 'xl-build.conversation': { kind: 'single', scope: 'session' } })
+    const conversationSlot = slots.entries('xl-build.conversation').find(
+      (entry) => entry.component === XlBuildConversationSlotPanel,
+    )
+    expect(conversationSlot?.options).toMatchObject({ name: 'xl-build.conversation' })
 
     const row = slots.entries('sidebar.panellist').find((entry) => entry.component === XlBuildIcon)
     expect(row?.options).toMatchObject({ id: 'xl-build', order: 40 })
@@ -450,6 +545,7 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   }
 
   expect(slots.entries('main')).toEqual([])
+  expect(slots.entries('xl-build.conversation')).toEqual([])
   expect(slots.entries('sidebar.panellist')).toEqual([])
   expect(slots.entries('conversation.chat.node')).toEqual([])
   expect(conversation.registered).toEqual([])
@@ -465,6 +561,8 @@ it('retains a completed run whose cached projection values arrive with the list,
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -502,6 +600,8 @@ it('attributes legacy runs to their unique carrier session and drops them once a
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
@@ -543,6 +643,8 @@ it('prefers the settled copy of a run over a more recent running mirror', async 
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -576,6 +678,8 @@ it('answers asks through the session command channel, never the chat prompt', as
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -611,6 +715,8 @@ it('maps tagged runs by their recorded session id and drops them once that sessi
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber

@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { MAX_NODE_ARTIFACT_FILES, matchArtifactFiles, renderedArtifactPatterns } from '../src/host/workflow/artifacts.ts'
+import { MAX_NODE_ARTIFACT_FILES, matchArtifactDeclarations, matchArtifactFiles, renderedArtifactDeclarations, renderedArtifactPatterns } from '../src/host/workflow/artifacts.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 
 /** A run fixture with one agent node and one output node. */
@@ -110,5 +110,85 @@ describe('renderedArtifactPatterns', () => {
     expect(worker && renderedArtifactPatterns(worker, FRAME)).toEqual(['demo/*.design.md'])
     expect(sim && renderedArtifactPatterns(sim, FRAME)).toEqual(['reports/*.log'])
     expect(done && renderedArtifactPatterns(done, FRAME)).toEqual([])
+  })
+})
+
+describe('matchArtifactDeclarations', () => {
+  it('attributes each file to the first declaration that matches it, in order', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-artifacts-'))
+    mkdirSync(join(cwd, 'doc'))
+    writeFileSync(join(cwd, 'doc', 'a.md'), 'a')
+    writeFileSync(join(cwd, 'doc', 'b.md'), 'b')
+
+    const matched = await matchArtifactDeclarations(cwd, [
+      { glob: 'doc/b.md', title: 'B doc', summary: 'read me', role: 'handoff' },
+      { glob: 'doc/*.md', role: 'inplace' },
+    ])
+    expect(matched.map((entry) => entry.path)).toEqual([
+      join(cwd, 'doc', 'b.md'),
+      join(cwd, 'doc', 'a.md'),
+    ])
+    expect(matched[0]).toMatchObject({ role: 'handoff', title: 'B doc', summary: 'read me' })
+    expect(matched[1]).toMatchObject({ role: 'inplace' })
+    expect(matched[1]?.path).toBe(join(cwd, 'doc', 'a.md'))
+  })
+
+  it('skips draft declarations entirely', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-artifacts-'))
+    mkdirSync(join(cwd, 'doc'))
+    writeFileSync(join(cwd, 'doc', 'a.md'), 'a')
+    writeFileSync(join(cwd, 'doc', 'b.md'), 'b')
+
+    const matched = await matchArtifactDeclarations(cwd, [
+      { glob: 'doc/a.md', role: 'draft' },
+      { glob: 'doc/*.md', role: 'handoff' },
+    ])
+    expect(matched.map((entry) => entry.role)).toEqual(['handoff', 'handoff'])
+    expect(matched.map((entry) => entry.path)).toEqual([
+      join(cwd, 'doc', 'a.md'),
+      join(cwd, 'doc', 'b.md'),
+    ])
+  })
+
+  it('caps the result across declarations without re-counting a claimed file', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'dsh-xl-artifacts-'))
+    mkdirSync(join(cwd, 'batch'))
+    for (let i = 0; i < 150; i += 1) writeFileSync(join(cwd, 'batch', `f${String(i).padStart(3, '0')}.log`), 'x')
+    const matched = await matchArtifactDeclarations(cwd, [
+      { glob: 'batch/*.log', role: 'handoff' },
+      { glob: 'batch/**', role: 'inplace' },
+    ])
+    expect(matched).toHaveLength(MAX_NODE_ARTIFACT_FILES)
+    expect(new Set(matched.map((entry) => entry.path)).size).toBe(MAX_NODE_ARTIFACT_FILES)
+  })
+})
+
+describe('renderedArtifactDeclarations', () => {
+  it('renders object-form globs, titles, and summaries against the frame', () => {
+    const objectDoc = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'object-decl',
+      name: 'Object Decl',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [{ name: 'chiplet', required: true }] },
+        {
+          kind: 'agent',
+          id: 'worker',
+          agent: 'researcher',
+          task: 't',
+          artifacts: [{ glob: '{{input.chiplet}}/*.md', title: '{{input.chiplet}} design', summary: 'read', role: 'inplace' }],
+        },
+        { kind: 'output', id: 'done', value: '{{nodes.worker}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'worker', kind: 'flow' },
+        { id: 'e2', from: 'worker', to: 'done', kind: 'flow' },
+      ],
+    })
+    const worker = objectDoc.nodes.find((node) => node.id === 'worker')
+    expect(worker && renderedArtifactDeclarations(worker, FRAME)).toEqual([
+      { glob: 'demo/*.md', title: 'demo design', summary: 'read', role: 'inplace' },
+    ])
   })
 })

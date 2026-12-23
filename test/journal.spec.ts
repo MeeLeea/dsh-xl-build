@@ -122,10 +122,25 @@ describe('journal builders', () => {
     // so pre-upgrade readers keep parsing the payload.
     expect(nodeEndRecord({
       runId: 'r1', nodeId: 'n1', status: 'failed', durationMs: 7, artifacts: [], output: undefined,
-    }).usage).toBeUndefined()
+   }).usage).toBeUndefined()
+ })
+
+  it('carries node model routes through and omits them when unreported', () => {
+    const models = [
+      { provider: 'deepseek', model: 'deepseek-chat' },
+      { provider: 'openai', model: 'gpt-x', reasoningEffort: 'high' },
+    ]
+    expect(nodeEndRecord({
+      runId: 'r1', nodeId: 'n1', status: 'completed', durationMs: 7, artifacts: [], output: 'done', models,
+    })).toMatchObject({ version: 1, models })
+
+    // A model-less host (or a deterministic node) records no models key at all.
+    expect(nodeEndRecord({
+      runId: 'r1', nodeId: 'n1', status: 'completed', durationMs: 7, artifacts: [], output: 'done', models: [],
+    }).models).toBeUndefined()
   })
 
-  it('records the byte size the envelope reported for an edge', () => {
+ it('records the byte size the envelope reported for an edge', () => {
     const envelope = renderEdgeEnvelope({ from: 'aa', to: 'bb', format: 'md', value: '# title' })
     expect(edgeTransferRecord({
       runId: 'r1', edgeId: 'e1', from: 'aa', to: 'bb', kind: 'flow', format: 'md', bytes: envelope.bytes,
