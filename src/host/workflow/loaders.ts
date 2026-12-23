@@ -6,7 +6,7 @@
  * A broken file is reported per file and never hides the others; loaders throw
  * only when a single file is requested explicitly. The schema-version gate
  * refuses missing, malformed, and newer versions with a reason and migrates
- * older ones step by step (plan.md §6.7).
+ * older ones step by step.
  */
 import { spawnSync } from 'node:child_process'
 import type { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from 'node:child_process'
@@ -196,8 +196,7 @@ export interface PythonLoadOptions {
 /**
  * Load one `.py` workflow definition by compiling it with the bundled
  * `xl_build` package (`python -m xl_build build <file> -o <tmp.json>`); the
- * plugin never reads Python source itself, only the compiled JSON document
- * (plan.md §6.7).
+ * plugin never reads Python source itself, only the compiled JSON document.
  * @param path - absolute or relative path to the `.py` definition.
  * @param options - interpreter candidates, spawn override, and compile budget.
  * @returns the validated document, with defaults filled in.

@@ -4,7 +4,7 @@ name: CModel chip pipeline
 description: >-
   designer 设计（实现细节经 ask 向用户确认）→ scaffold 脚本节点把脚手架拷贝为工作目录下的工程目录并清理 → implementer 落码 →
   builder 构建运行（失败回带 implementer 修正，3 轮）→ reviewer QA 终局核验 → packer 可选打包。报告类文件（设计、构建运行、
-  评审、打包）一律写入 <工作目录>/doc/；工程文件写入 <工作目录>/<芯粒名>/（chiplet 为空时为 demo/）。
+  评审、打包）一律写入 <工作目录>/<芯粒名>/doc/；工程文件写入 <工作目录>/<芯粒名>/（chiplet 为空时为 demo/）。
   唯一必填输入是 requirement：resourcesRoot、need_driver、pack 及任何影响实现的未决项必须由 designer 经 ask.questions 向用户提问，
   用户在发起会话作答后引擎把答复编回该节点重跑并落入 facts；designer 只有在无未决项时才输出 status: "done"，
   下游节点一律引用 nodes.designer.facts.*。宿主无 ask 通道或 ask 轮次用尽时不再单独中止，后续节点按现有
@@ -20,7 +20,7 @@ nodes:
     kind: agent
     agent: cmodel-designer
     task: |
-      为目标芯粒的 SystemC CModel 开发产出设计文档（只读检查，不写生成文件）。
+      为目标芯粒的 SystemC CModel 开发产出设计文档（只读检查现有工程；除设计文档文件外不写生成文件），根据用户的需求为芯粒项目目录命名<芯粒名>，设计文档写入 <工作目录>/<芯粒名>/doc/<工程目录名>.design.md（工程目录名即芯粒名，为空时为 demo）。
       目标芯粒与需求：{{input.requirement}}。
       只读检查工作目录已有的工程目录（inc/、src/、json_config/、CMakeLists.txt 与已有依赖）；尚无工程目录时以需求为准。
       按 cmodel-designer brief 的 ask 触发规则执行：facts 四项无法从需求与工程推断 → ask，可推断 → 直接填入 facts；
@@ -28,6 +28,8 @@ nodes:
       未决项不得只写进设计文档或待确认清单，只有全部确定后才输出 status: "done"；
       任务尾部出现「用户已答复上一轮 ask 的提问」块时逐题采用答复填入 facts 并输出 status: "done"，不要重复提问。
     context: { from: memory }
+    artifacts:
+      - doc/*.design.md
 
   - id: scaffold
     kind: script
@@ -66,13 +68,12 @@ nodes:
     task: |
       按【设计文档】把 CModel 生成文件写入工程目录（脚手架已由 scaffold 节点拷贝并清理就位）。
       工程目录：工作目录下 {{nodes.designer.facts.chiplet}}（为空时为 demo），生成文件一律写进该目录的 inc/、src/、json_config/、csv/ 子目录。
-      先把收到的【设计文档】原文写入 <工作目录>/doc/<工程目录名>.design.md。
+      设计文档已由 designer 节点写入 <工作目录>/doc/<工程目录名>.design.md，直接读取，不要重复写入。
       resourcesRoot：{{nodes.designer.facts.resourcesRoot}}（含 templates/ 与 demo/ 的 skill 目录绝对路径；缺失即 status: "blocked"）。
       目标芯粒：{{nodes.designer.facts.chiplet}}（替换模板占位符用；为空时按模板与配置自行命名）；目标芯粒与需求：{{input.requirement}}。
       need_driver 采用「{{nodes.designer.facts.need_driver}}」；若设计文档仍有影响实现的未决项、need_driver 无法采用或功耗公式无法推断，必须按你的 ask 提问规范经 ask.questions 向用户提问，不得自行采用默认值；不引入新依赖。
     context: { lastMessages: 1 }
     artifacts:
-      - doc/*.design.md
       - '*/inc/**'
       - '*/src/**'
       - '*/json_config/**'
@@ -86,9 +87,11 @@ nodes:
       沙箱约束：Windows 受限令牌下 cmake/ninja/gcc 无法经 piped stdio 捕获输出（EPERM）；所有外部命令用 cmd /c 把 stdout/stderr 重定向到 <工程目录>/build/<名称>.log，再用 Get-Content 读回，按 $LASTEXITCODE 判成败。
       SystemC 线索：$env:SYSTEMC_HOME，或工程目录预置的 parse-deps/systemc-install（lib/libsystemc.a 与 lib/cmake/SystemCLanguage/SystemCLanguageConfig.cmake）。
       工程目录：工作目录下 {{nodes.designer.facts.chiplet}}（为空时为 demo）。
-      把构建/运行报告与完整仿真输出（build/run.log 全文）写入 <工作目录>/doc/<工程目录名>.build.md；result 放结论并完整附上仿真输出。
-      实现产物清单见入边载荷；确认文件就位后再构建，缺文件时 status: "blocked" 附缺失清单。
-    context: { lastMessages: 1 }
+      把构建/运行报告与完整仿真输出（build/run.log 全文）写入 <工作目录>/doc/<工程目录名>.build.md；result 只放结论与报告文件路径，不要重复仿真输出全文。
+      实现产物清单见下方文件索引（implementer 节点的交付文件，路径相对工作目录）；确认索引中的文件就位后再构建，
+      缺文件时 status: "blocked" 附缺失清单。
+      {{artifacts.implementer}}
+    context: none
     artifacts:
       - doc/*.build.md
 
@@ -153,22 +156,26 @@ nodes:
       报告文件：<工作目录>/doc/ 下的设计文档、构建/运行报告（含仿真输出）、评审结论与打包清单
       ## 设计文档
       {{nodes.designer.result}}
-      ## 生成文件清单
-      {{nodes.implementer.result}}
-      ## 仿真输出
-      {{nodes.builder.result}}
+      设计文档文件索引：
+      {{artifacts.designer}}
+      ## 最近一轮实现文件索引与构建反馈（文件路径相对工作目录）
+      {{nodes.fix-loop}}
+      ## 构建/运行报告文件
+      <工作目录>/doc/<工程目录名>.build.md（结论、编译错误与 run.log 全文；工程目录名即芯粒名，为空时为 demo）
       ## 评审结论
       pass={{nodes.reviewer.pass}}
       {{nodes.reviewer.violations}}
-      ## 打包清单（pack 非 yes 时为空）
-      {{nodes.packer}}
+      评审报告文件索引：
+      {{artifacts.reviewer}}
+      ## 打包文件索引（pack 非 yes 时为空）
+      {{artifacts.packer}}
 
   - id: report-fail
     kind: output
     value: |
       # CModel 芯片流水线未通过
-      ## 构建/运行报告
-      {{nodes.builder}}
+      ## 构建/运行报告文件
+      构建节点状态：{{nodes.builder.status}}（为空表示构建节点异常结束）；报告文件：<工作目录>/doc/<工程目录名>.build.md（结论、编译错误与仿真输出全文）
       ## 评审 violations
       {{nodes.reviewer.violations}}
       ## 最近一轮实现与构建反馈
@@ -189,7 +196,8 @@ edges:
     kind: flow
     template: |
       【设计文档】
-      {{nodes.designer.result}}
+      设计文档文件索引（请读取索引中的文件）：
+      {{artifacts.designer}}
   - { id: loop-to-implementer, from: fix-loop, to: implementer, kind: flow }
   - { id: implementer-to-builder, from: implementer, to: builder, kind: flow }
   - id: builder-feedback
@@ -197,8 +205,11 @@ edges:
     to: fix-loop
     kind: loop-back
     template: |
-      本轮构建/运行报告。
-      {{nodes.builder}}
+      本轮构建节点状态：{{nodes.builder.status}}（为空表示构建节点异常结束）。
+      本轮实现交付的文件索引（路径相对工作目录）：
+      {{artifacts.implementer}}
+      构建/运行报告（结论、编译错误与 run.log 全文）已写入 <工作目录>/doc/<工程目录名>.build.md；
+      未通过时请读取该报告定位失败原因，只修正失败部分后重新交付。
   - { id: loop-to-build-router, from: fix-loop, to: build-router, kind: flow }
   - id: build-to-reviewer
     from: build-router

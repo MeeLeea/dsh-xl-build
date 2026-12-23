@@ -21,7 +21,6 @@ function runViewFixture(): XlBuildView['runs'][number] {
   return {
     runId: 'run-1',
     workflowId: 'release',
-    workflowHash: 'hash-1',
     status: 'completed',
     nodes: [],
     edges: [],
@@ -145,14 +144,24 @@ describe('ExportMermaid download', () => {
 })
 
 describe('WorkflowPanel export wiring', () => {
-  it('shows the export actions only when the catalog carries the run workflow', () => {
-    const cataloged = viewWith([{ id: 'release', name: 'Release', mermaid: MERMAID, nodes: [], edges: [] }])
-    const { unmount } = render(<WorkflowPanel wire={wireOf(cataloged)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
-    expect(screen.getByRole('button', { name: zh.downloadMermaid })).toBeTruthy()
-    unmount()
-
-    const uncataloged = viewWith([])
-    render(<WorkflowPanel wire={wireOf(uncataloged)} openArtifact={vi.fn()} openSideChat={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+  it('parks the export actions on the catalog structure preview, not the runs page', () => {
+    const cataloged = viewWith([{
+      id: 'release',
+      name: 'Release',
+      mermaid: MERMAID,
+      nodes: [
+        { id: 'start', kind: 'input' },
+        { id: 'done', kind: 'output' },
+      ],
+      edges: [{ id: 'e1', from: 'start', to: 'done', kind: 'flow' }],
+    }])
+    render(<WorkflowPanel wire={wireOf(cataloged)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    // The runs page's topology heading is bare: no copy, no download.
+    expect(screen.queryByRole('button', { name: zh.copyMermaid })).toBeNull()
     expect(screen.queryByRole('button', { name: zh.downloadMermaid })).toBeNull()
+    // The catalog structure preview pins the actions to the canvas's corner.
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabCatalog }))
+    expect(screen.getByRole('button', { name: zh.copyMermaid })).toBeTruthy()
+    expect(screen.getByRole('button', { name: zh.downloadMermaid })).toBeTruthy()
   })
 })

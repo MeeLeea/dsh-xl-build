@@ -6,7 +6,7 @@
  * Everything here is host-free and byte-bounded, so the engine records previews
  * the client can render without the engine knowing how the client displays them.
  */
-import type { NodeUsage } from '../events.ts'
+import type { NodeModel, NodeUsage } from '../events.ts'
 import { truncatePreview } from '../projection.ts'
 import type { AgentAskQuestion } from './ask-protocol.ts'
 
@@ -21,16 +21,22 @@ export interface NodeProgress {
 }
 
 /**
- * Per-node token usage accumulator. Each agent activation's child usage is
- * added at settlement — whatever the activation's outcome — so retries and
- * ask rounds all count toward the node's single node-end usage figure. A
- * sink nothing was added to reads undefined, which the record omits.
- */
+ * Per-node usage accumulator. Each agent activation's child usage is added
+ * at settlement — whatever the activation's outcome — so retries and ask
+ * rounds all count toward the node's single node-end usage figure. The model
+ * routes those children ran on are collected alongside, deduplicated in
+ * first-use order. A sink nothing was added to reads undefined usage and no
+ * routes, which the record omits.
+*/
 export interface NodeUsageSink {
   /** Fold one child session's cumulative usage into the node's total. */
   add(usage: NodeUsage): void
   /** The accumulated total, or undefined while nothing was added. */
   read(): NodeUsage | undefined
+  /** Record the model route one activation's child ran on; a route already recorded changes nothing. */
+  addModel(model: NodeModel): void
+  /** The distinct routes in first-use order; empty while none was recorded. */
+  readModels(): NodeModel[]
 }
 
 /**
@@ -39,6 +45,7 @@ export interface NodeUsageSink {
  */
 export function createNodeUsageSink(): NodeUsageSink {
   let total: NodeUsage | undefined
+  const models: NodeModel[] = []
   return {
     add: (usage) => {
       total = {
@@ -49,6 +56,11 @@ export function createNodeUsageSink(): NodeUsageSink {
       }
     },
     read: () => total === undefined ? undefined : { ...total },
+    addModel: (model) => {
+      if (!models.some((recorded) => recorded.provider === model.provider && recorded.model === model.model
+        && recorded.reasoningEffort === model.reasoningEffort)) models.push({ ...model })
+    },
+    readModels: () => models.map((model) => ({ ...model })),
   }
 }
 

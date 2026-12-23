@@ -19,6 +19,8 @@ prompt: |
   policy. An aborted ask round is an environment fact — nobody answered the
   ask relay — not evidence that agents should stop asking; a run that succeeded
   while skipping ask does not confirm any ask policy.
+
+  {{agent.convention}}
 outputSchema:
   type: object
   properties:

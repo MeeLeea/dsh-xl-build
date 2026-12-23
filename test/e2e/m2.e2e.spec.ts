@@ -1,5 +1,5 @@
 /**
- * M2 acceptance (doc/impl-plan.md test table): a real model runs the 3-node
+ * A real model runs the 3-node
  * chain through the engine — run input feeds the agent node, the agent output
  * reaches the output node, and the journal records the graph order.
  * Self-skips without DEEPSEEK_API_KEY.
@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -40,6 +41,7 @@ async function mount(workdir: string): Promise<Context> {
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(DeepSeekAuth)
   await ctx.plugin(LlmDeepSeek, { models: [{ id: 'deepseek-v4-flash' }] })
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
@@ -58,7 +60,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 600_000,
   scriptTimeoutMs: 120_000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 const RUNNER_AGENT = AgentSpecSchema.parse({
@@ -103,6 +104,14 @@ describe.skipIf(!process.env.DEEPSEEK_API_KEY)('m2 e2e: real model runs the 3-no
       initiatorParent: parent,
       resolveAgent: () => RUNNER_AGENT,
       record,
+      artifactsFor: () => createRunArtifactStore({
+        runsDir: join(workdir, 'runs'),
+        runId: 'run-1-child',
+        persistRuns: false,
+        sessionId: parent.id,
+        cwd: workdir,
+      }),
+      recordFor: () => async (name, payload) => { records.push({ name, payload }) },
       artifacts: createRunArtifactStore({
         runsDir: join(workdir, 'runs'),
         runId: 'run-1',

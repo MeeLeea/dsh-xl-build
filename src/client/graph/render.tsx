@@ -3,6 +3,7 @@
  * kind, one color class per run status, and edge labels carrying the wire
  * format, size, and truncation mark. The renderer draws the coordinates its
  * layout hands it; it never reads run state beyond the status maps given.
+ * Agent nodes carry their agent spec id as a bottom-right corner mark.
  */
 import type { ReactElement } from 'react'
 import { NODE_WIDTH, type PlacedEdge, type PlacedNode, type WorkflowLayout } from './layout.ts'
@@ -38,6 +39,8 @@ export interface WorkflowGraphProps {
   readonly selectedNodeId?: string | undefined
   /** Node click handler; omitting it removes the pointer affordance. */
   readonly onSelectNode?: ((nodeId: string) => void) | undefined
+  /** Display scale: the rendered size scales by it while the viewBox keeps layout coordinates. */
+  readonly zoom?: number | undefined
 }
 
 const STATUS_CLASS: Record<GraphNodeStatus, Css> = {
@@ -74,6 +77,12 @@ const LABEL_CHAR_WIDTH = 8
 
 /** Characters that fit inside one node box after the label inset. */
 export const NODE_LABEL_BUDGET = Math.max(1, Math.floor((NODE_WIDTH - LABEL_INSET * 2) / LABEL_CHAR_WIDTH))
+
+/** Approximate advance width of one agent-mark glyph at the corner font size. */
+const AGENT_CHAR_WIDTH = 6.5
+
+/** Characters that fit inside one node box for the agent corner mark. */
+export const AGENT_LABEL_BUDGET = Math.max(1, Math.floor((NODE_WIDTH - LABEL_INSET * 2) / AGENT_CHAR_WIDTH))
 
 /** Vertical gap between edge labels that share a midpoint. */
 const EDGE_LABEL_STAGGER = 8
@@ -129,12 +138,13 @@ function edgeLabelOrdinals(edges: readonly PlacedEdge[]): number[] {
  */
 export function WorkflowGraph(props: WorkflowGraphProps): ReactElement {
   const { layout, ariaLabel, nodeAriaLabel, truncatedMark, nodeStatuses, edgeStates, selectedNodeId, onSelectNode } = props
+  const zoom = props.zoom ?? 1
   const labelOffsets = edgeLabelOrdinals(layout.edges)
   return (
     <svg
       className={styles.graph}
-      width={layout.width}
-      height={layout.height}
+      width={layout.width * zoom}
+      height={layout.height * zoom}
       viewBox={'0 0 ' + layout.width + ' ' + layout.height}
       role="group"
       aria-label={ariaLabel}
@@ -288,8 +298,8 @@ function NodeGroup(props: {
       <g className={className} data-node-id={node.id}>
         <title>{node.id}</title>
         {shapeFor(node)}
-        {selectionRing(node, selected)}
         {nodeLabel(node, clipId)}
+        {agentLabel(node, clipId)}
       </g>
     )
   }
@@ -310,31 +320,9 @@ function NodeGroup(props: {
     >
       <title>{node.id}</title>
       {shapeFor(node)}
-      {selectionRing(node, selected)}
       {nodeLabel(node, clipId)}
+      {agentLabel(node, clipId)}
     </g>
-  )
-}
-
-/**
- * Inset ring drawn inside a selected node: the selection channel independent
- * of hue and stroke width, so selection is never read as node status.
- * @param node - placed node.
- * @param selected - whether the node is selected.
- * @returns the ring rect for a selected node, otherwise nothing.
- */
-function selectionRing(node: PlacedNode, selected: boolean): ReactElement | null {
-  if (!selected) return null
-  const inset = 3
-  return (
-    <rect
-      className={styles.nodeSelectionRing}
-      x={node.x + inset}
-      y={node.y + inset}
-      width={node.width - inset * 2}
-      height={node.height - inset * 2}
-      rx={6}
-    />
   )
 }
 
@@ -356,6 +344,30 @@ function nodeLabel(node: PlacedNode, clipId: string): ReactElement {
       clipPath={'url(#' + clipId + ')'}
     >
       {middleEllipsis(node.id, NODE_LABEL_BUDGET)}
+    </text>
+  )
+}
+
+/**
+ * The agent spec id pinned to the node's bottom-right corner: the mark that
+ * ties a structural node back to the subagent that runs it. Absent on
+ * non-agent nodes; middle-ellipsised to the corner budget and clipped to the
+ * node rect like the center label.
+ * @param node - placed node.
+ * @param clipId - clip-path id bound to the node rect.
+ * @returns the corner mark element, or nothing on non-agent nodes.
+ */
+function agentLabel(node: PlacedNode, clipId: string): ReactElement | null {
+  if (node.agent === undefined) return null
+  return (
+    <text
+      className={styles.nodeAgentLabel}
+      x={node.x + node.width - LABEL_INSET}
+      y={node.y + node.height - 7}
+      textAnchor="end"
+      clipPath={'url(#' + clipId + ')'}
+    >
+      {middleEllipsis(node.agent, AGENT_LABEL_BUDGET)}
     </text>
   )
 }

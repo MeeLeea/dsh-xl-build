@@ -135,4 +135,28 @@ describe('agent registry', () => {
     await waitFor(() => registry.resolveAgent('reviewer')?.name === 'Reviewer v2')
     expect(changes).toBe(afterRemoval)
   })
+
+  it('marks entry origins and locates definition files across user and built-in directories', () => {
+    const dir = createAgentsDir()
+    const builtInDir = createAgentsDir()
+    writeFileSync(join(dir, 'reviewer.yml'), `id: reviewer\nname: Reviewer\ndescription: Reviews a diff.\nprompt: You review diffs.\n`)
+    writeFileSync(join(builtInDir, 'planner.yml'), `id: planner\nname: Planner\ndescription: Plans.\nprompt: You plan.\n`)
+
+    const { scope } = createScope()
+    const registry = createAgentRegistry(scope, { agentsDir: dir }, { dir: builtInDir })
+
+    const entryOf = (id: string) => registry.listAgents().find((entry) => entry.status === 'valid' && entry.spec.id === id)
+    expect(entryOf('reviewer')).toMatchObject({ origin: 'user', file: 'reviewer.yml' })
+    expect(entryOf('planner')).toMatchObject({ origin: 'builtIn', file: 'planner.yml' })
+
+    const reviewer = registry.locateAgent('reviewer')
+    expect(reviewer?.origin).toBe('user')
+    expect(reviewer?.file).toBe('reviewer.yml')
+    expect(reviewer?.absolutePath).toBe(join(dir, 'reviewer.yml'))
+    expect(reviewer?.size).toBeGreaterThan(0)
+    const planner = registry.locateAgent('planner')
+    expect(planner?.origin).toBe('builtIn')
+    expect(planner?.absolutePath).toBe(join(builtInDir, 'planner.yml'))
+    expect(registry.locateAgent('missing')).toBeUndefined()
+  })
 })

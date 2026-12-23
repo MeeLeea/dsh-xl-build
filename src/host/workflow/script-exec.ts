@@ -3,7 +3,7 @@
  * seam. Script escape goes through the same approval and sandbox path as every
  * other shell consumer — this module adds no side channel.
  */
-import type { ShellExecRequest, ShellExecutor, ShellRunResult } from '@deepseek-ai/dsh-shell'
+import type { ShellExecRequest, ShellExecSpec, ShellRunResult } from '@deepseek-ai/dsh-shell'
 import { NodeExecutionError } from './contracts.ts'
 import type { ScriptExecutor, WorkflowRunServices } from './contracts.ts'
 import type { WorkflowNode } from './domain.ts'
@@ -13,6 +13,24 @@ const SCRIPT_STDOUT_MAX_BYTES = 1024 * 1024
 
 /** Tail of stderr included in a nonzero-exit failure message. */
 const STDERR_TAIL_CHARS = 2000
+
+/**
+ * The `ctx.shell` surface script execution uses: resolve a request into a
+ * spec, then execute that spec. Narrowing the parameter keeps the executor
+ * testable without a composed Cordis context.
+ */
+export interface ScriptShell {
+  /**
+   * @param request - the caller's request.
+   * @returns the fully-specified spec to execute.
+   */
+  resolve(request: ShellExecRequest): ShellExecSpec
+  /**
+   * @param spec - a resolved spec from {@link resolve}.
+   * @returns the handle whose `result` settles the run.
+   */
+  execute(spec: ShellExecSpec): Promise<{ result(): Promise<ShellRunResult> }>
+}
 
 /**
  * Build the script executor from the host shell service.
@@ -25,11 +43,11 @@ const STDERR_TAIL_CHARS = 2000
  * @returns the executor wired into {@link WorkflowRunServices.runScript}.
  */
 export function createShellScriptExecutor(
-  shell: ShellExecutor,
+  shell: ScriptShell,
   workdir: string,
   sandboxPolicy?: ShellExecRequest['sandboxPolicy'],
 ): ScriptExecutor {
-  return async ({ node, stdin, timeoutMs, signal }) => {
+  return async ({ node, stdin, env, timeoutMs, signal }) => {
     if (node.runtime === 'ptc') {
       // The PTC runtime seam arrives with a later milestone; refuse loudly instead of faking it.
       throw new NodeExecutionError('deterministic', 'ptc script runtime is not wired yet; only "shell" is available')
@@ -41,6 +59,7 @@ export function createShellScriptExecutor(
       stdoutMaxBytes: SCRIPT_STDOUT_MAX_BYTES,
       signal,
       ...stdin !== '' ? { stdin } : {},
+      ...Object.keys(env).length > 0 ? { env: { ...env } } : {},
       ...sandboxPolicy !== undefined ? { sandboxPolicy } : {},
     })
     const execution = await shell.execute(spec)

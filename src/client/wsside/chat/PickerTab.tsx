@@ -1,21 +1,19 @@
 /** Right-Sidebar page that picks a workspace and opens its side conversation. */
-import { useState, useSyncExternalStore } from 'react'
+import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+import { messageOf } from '../../shared/message.ts'
+import { useWorkspacesSnapshot, type WorkspacesFace } from '../../shared/workspaces.ts'
 import { wssideChatAddress } from '../address.ts'
 import { type NS } from '../locales.ts'
-import { type WsSideWorkspacesFace, type WsSideWorkspaceSnapshot } from '../workspaces.ts'
 import css from './WsSide.module.css'
-
-/** Snapshot shown while the workspaces service is absent. */
-const NO_WORKSPACES: WsSideWorkspaceSnapshot = { items: [], state: 'idle' }
 
 /** Services the picker body needs beyond the standard tab face. */
 export interface WsSidePickerInjected {
   readonly sessions: ISessions
-  readonly workspaces: WsSideWorkspacesFace | undefined
+  readonly workspaces: WorkspacesFace | undefined
   readonly t: TranslateNS<typeof NS>
 }
 
@@ -29,13 +27,7 @@ export type WsSidePickerTabProps = PropsRuntime<'sidebar.right.pane.tab'> & WsSi
  */
 export function PickerTab({ useTabInfo, sessions, workspaces, t }: WsSidePickerTabProps): ReactNode {
   const { tab } = useTabInfo()
-  const list = workspaces?.list
-  const subscribe = (listener: () => void) => list?.subscribe?.(listener) ?? (() => {})
-  const snapshot = useSyncExternalStore(
-    subscribe,
-    () => list?.getSnapshot() ?? NO_WORKSPACES,
-    () => NO_WORKSPACES,
-  )
+  const snapshot = useWorkspacesSnapshot(workspaces)
   const [pending, setPending] = useState<WorkspaceId | undefined>(undefined)
   const [failure, setFailure] = useState<string | undefined>(undefined)
 
@@ -68,35 +60,39 @@ export function PickerTab({ useTabInfo, sessions, workspaces, t }: WsSidePickerT
       </div>
     )
   }
-  const items = snapshot.items
+  const items = snapshot.items ?? []
+  const state = snapshot.state ?? 'idle'
   const body = items.length === 0
     ? (
       <p className={css.status}>
-        {snapshot.state === 'loading'
+        {state === 'loading'
           ? t('picker.loading')
-          : snapshot.state === 'error'
+          : state === 'error'
             ? t('picker.error')
             : t('picker.empty')}
       </p>
     )
     : (
       <div className={css.list}>
-        {items.map((workspace) => (
-          <button
-            key={workspace.workspaceId}
-            type="button"
-            className={css.item}
-            disabled={pending !== undefined}
-            aria-label={t('picker.openAria', { title: workspace.title })}
-            onClick={() => { openInWorkspace(workspace.workspaceId) }}
-          >
-            <span className={css.itemTitle}>
-              {pending === workspace.workspaceId ? t('picker.creating') : workspace.title}
-            </span>
-            <span className={css.itemMeta}>{t('picker.sessionCount', { count: workspace.sessionIds.length })}</span>
-            <span className={css.itemMeta}>{workspace.path}</span>
-          </button>
-        ))}
+        {items.map((workspace) => {
+          const title = workspace.title ?? workspace.workspaceId
+          return (
+            <button
+              key={workspace.workspaceId}
+              type="button"
+              className={css.item}
+              disabled={pending !== undefined}
+              aria-label={t('picker.openAria', { title })}
+              onClick={() => { openInWorkspace(workspace.workspaceId) }}
+            >
+              <span className={css.itemTitle}>
+                {pending === workspace.workspaceId ? t('picker.creating') : title}
+              </span>
+              <span className={css.itemMeta}>{t('picker.sessionCount', { count: workspace.sessionIds.length })}</span>
+              <span className={css.itemMeta}>{workspace.path ?? ''}</span>
+            </button>
+          )
+        })}
       </div>
     )
   return (
@@ -109,7 +105,3 @@ export function PickerTab({ useTabInfo, sessions, workspaces, t }: WsSidePickerT
   )
 }
 
-/** Render an unknown failure as displayable text. */
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}

@@ -19,7 +19,7 @@ import {
   runRetriedRecord,
   runStartRecord,
 } from '../src/host/workflow/journal.ts'
-import type { ArtifactRef } from '../src/host/events.ts'
+import type { ArtifactRef, HandoffFile } from '../src/host/events.ts'
 
 const RUN_ID = 'run-42'
 const WORKFLOW_ID = 'wf-chain'
@@ -39,6 +39,26 @@ function artifact(nodeId: string, id: string): ArtifactRef {
     bytes: 4,
     title: id,
   }
+}
+
+function handoffFile(path: string): HandoffFile {
+  return {
+    path,
+    bytes: 12,
+    sha256: 'a'.repeat(64),
+    role: 'handoff',
+    copied: false,
+  }
+}
+
+/** Write one node manifest exactly as the artifact store does. */
+function writeNodeManifest(runsDir: string, nodeId: string, summary: string | undefined, files: readonly HandoffFile[]): void {
+  mkdirSync(join(runsDir, RUN_ID, 'nodes', nodeId), { recursive: true })
+  writeFileSync(
+    join(runsDir, RUN_ID, 'nodes', nodeId, 'manifest.json'),
+    JSON.stringify({ version: 1, runId: RUN_ID, nodeId, round: 2, attempt: 3, generatedAt: '2026-12-18T00:00:00.000Z', ...(summary !== undefined ? { summary } : {}), files }, null, 2),
+    'utf8',
+  )
 }
 
 /** Write a journal (one JSON line per record) into runsDir/<runId>/journal.jsonl. */
@@ -156,6 +176,77 @@ describe('loadRetryPlan', () => {
     if (result.kind !== 'plan') return
     expect(result.plan.seed.completed.get('n0')).toEqual({ output: null, artifacts: [] })
     expect(result.plan.degradedNodeIds).toEqual([])
+  })
+
+  it('restores handoff, round, attempt, and the manifest summary of a completed node', () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-retry-'))
+    const files = [handoffFile('doc/design.md'), handoffFile('src/main.ts')]
+    writeJournal(runsDir, [
+      started(),
+      line(XL_EVENTS.nodeEnd, nodeEndRecord({
+        runId: RUN_ID, nodeId: 'n1', status: 'completed', durationMs: 4, artifacts: [], output: 'one',
+        handoff: files, round: 2, attempt: 3,
+      })),
+      line(XL_EVENTS.runEnd, runEndRecord({ runId: RUN_ID, outcome: 'failed', totalDurationMs: 9, artifacts: [] })),
+    ])
+    writeOutput(runsDir, 'n1', 'one')
+    writeNodeManifest(runsDir, 'n1', '设计说明，实现前必读', files)
+
+    const result = loadRetryPlan({ runsDir, runId: RUN_ID })
+    expect(result.kind).toBe('plan')
+    if (result.kind !== 'plan') return
+    expect(result.plan.seed.completed.get('n1')).toEqual({
+      output: 'one',
+      artifacts: [],
+      handoff: files,
+      round: 2,
+      attempt: 3,
+      summary: '设计说明，实现前必读',
+    })
+  })
+
+  it('restores handoff without a persisted manifest: no summary, round/attempt default to 1', () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-retry-'))
+    const files = [handoffFile('doc/design.md')]
+    writeJournal(runsDir, [
+      started(),
+      line(XL_EVENTS.nodeEnd, nodeEndRecord({
+        runId: RUN_ID, nodeId: 'n1', status: 'completed', durationMs: 4, artifacts: [], output: 'one',
+        handoff: files,
+      })),
+      line(XL_EVENTS.runEnd, runEndRecord({ runId: RUN_ID, outcome: 'failed', totalDurationMs: 9, artifacts: [] })),
+    ])
+    writeOutput(runsDir, 'n1', 'one')
+
+    const result = loadRetryPlan({ runsDir, runId: RUN_ID })
+    expect(result.kind).toBe('plan')
+    if (result.kind !== 'plan') return
+    expect(result.plan.seed.completed.get('n1')).toEqual({
+      output: 'one',
+      artifacts: [],
+      handoff: files,
+      round: 1,
+      attempt: 1,
+    })
+  })
+
+  it('keeps a tampered handoff record out when the node output degraded', () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-retry-'))
+    const files = [handoffFile('doc/design.md')]
+    writeJournal(runsDir, [
+      started(),
+      line(XL_EVENTS.nodeEnd, nodeEndRecord({
+        runId: RUN_ID, nodeId: 'gone', status: 'completed', durationMs: 1, artifacts: [], output: 'v1',
+        handoff: files, round: 1, attempt: 2,
+      })),
+      line(XL_EVENTS.runEnd, runEndRecord({ runId: RUN_ID, outcome: 'failed', totalDurationMs: 5, artifacts: [] })),
+    ])
+
+    const result = loadRetryPlan({ runsDir, runId: RUN_ID })
+    expect(result.kind).toBe('plan')
+    if (result.kind !== 'plan') return
+    expect(result.plan.degradedNodeIds).toEqual(['gone'])
+    expect(result.plan.seed.completed.size).toBe(0)
   })
 
   it('carries state across a run-retried boundary so a second retry reuses it', () => {

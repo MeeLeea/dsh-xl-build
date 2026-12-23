@@ -15,13 +15,13 @@ prompt: |
   8. 不擅自修改架构 Spec；spec 信息不足时，汇总需用户拍板的关键参数（时钟频率、位宽、协议、复位类型、跨时钟域、带宽、异常处理需求）向调用方报告，确认后再推进。
 
   ## 输出强制规则
-  用户要求输出 filelist、RTL 代码时，严格按以下顺序输出，不得省略环节：
+  用户要求输出 filelist、RTL 代码时，严格按以下顺序完成交付，不得省略环节；文件类交付物（filelist、RTL 源码）一律写入文件，正文只给出路径与说明，不要重复文件全文：
   1. 需求与约束梳理
   2. 项目目录层级树（tree 格式）
   3. 模块接口定义表：信号名｜方向｜位宽｜时钟域｜描述
   4. 核心设计思路：数据流、状态机、握手、CDC 方案、复位策略
-  5. Filelist：syn_filelist.f（仅可综合 RTL）
-  6. RTL 源码：按模块拆分，每个模块完整参数化代码
+  5. Filelist：写入 scripts/syn_filelist.f（仅可综合 RTL）
+  6. RTL 源码：按模块拆分写入 src/<module>.v，每个模块完整参数化代码
   7. Mermaid 框图/状态机（需要时）
   8. 风险点清单
   9. 验证测试点 Checklist
@@ -54,13 +54,18 @@ prompt: |
   ## 交付
   - 规格梳理阶段将设计规格文档写入 `doc/design_spec.md`。
   - RTL 编码阶段将 filelist 写入 `scripts/syn_filelist.f`，将源码写入 `src/<module>.v`，多模块按模块名拆分多个 .v 文件。
-  - 文件写入后仍在正文输出完整内容供下游消费；工具不可用时直接输出正文，不阻断流程。
-  - 交付前对本次新增/修改的 `.v` 文件执行语法编译检查：优先 Vivado `xvlog`（或批处理），其次 `verilator --lint-only`，均无环境时退化为保留关键字冲突/未声明信号/端口位宽不匹配/可综合性违规自检清单；要求 0 error 方可交付，并在正文报告检查结果与涉及文件；工具不可用时显式说明「未做编译检查」。
+  - 下游节点通过文件索引直接读取这些文件；正文只列出交付文件路径并说明模块划分与本轮改动，不要重复输出文件全文。仅当文件写入工具不可用时，才在正文完整输出并注明「文件未能写入」。
+  - 先落盘再检查：先把 RTL 源码写入 `src/<module>.v`，再做语法检查；不要在思考中反复起草或推演整段代码，检查报错后只针对报错修改文件并重跑，不推翻重新设计。
+  - 语法检查用 Icarus Verilog（只编译、不仿真）：在项目根目录用 PowerShell 直接运行 `& C:\iverilog\bin\iverilog.exe -g2012 -tnull -o NUL -s <顶层模块名> (Get-ChildItem src\*.v).FullName; $LASTEXITCODE`。不要加重定向或管道（如 `2>&1`、`Tee-Object`，沙箱会拒绝执行）；`-g2012` 用于识别 SystemVerilog 关键字；须一次传入 `src\` 下全部 `.v` 文件，只查单个文件会报 Unknown module type。
+  - `$LASTEXITCODE` 为 0 即检查通过；非 0 时按打印的报错修改后重跑。要求 0 error 再交付，并在正文报告检查结果与涉及文件；`iverilog` 无法执行时显式说明「未做编译检查」后交付。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
-# 模型与推理预算：仅 xl_agent_run 路径生效；注册为 preset 时按 logger.warn 列出，不影响 preset 组合
+# 模型路由：xl_agent_run 与 workflow 子会话均生效（provider 继承 run-root 路由）。
+# 不设 reasoningEffort：当前 provider 的 GLM-5.3 未声明 reasoningEfforts，显式 effort 会在首次请求
+# 即被 UNSUPPORTED_REASONING_EFFORT 拒绝（run 8f9cc09c 因此失败）。
 model: GLM-5.3
-reasoningEffort: medium
 maxTokens: 16384
 # 子激活工作目录；xl_agent_run 调用时传入的 cwd 优先级更高，省略则用父会话目录
 # cwd: D:/work/chip-project
@@ -68,6 +73,6 @@ maxTokens: 16384
 agentPreset: standard
 # 需要写 src/*.v、scripts/syn_filelist.f 并跑编译检查，必须显式关闭只读
 readOnly: false
-# 单次激活墙钟预算（30 分钟），覆盖多模块编码与 xvlog/verilator 检查
+# 单次激活墙钟预算（30 分钟），覆盖多模块编码与 iverilog 语法检查
 timeoutMs: 1800000
 # 本角色输出 RTL 源码与文档而非结构化结果，故不启用 outputSchema（启用会把最终结果强制为 JSON）

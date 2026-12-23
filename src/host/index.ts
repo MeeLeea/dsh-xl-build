@@ -10,9 +10,11 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-loop'
 import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import type { Context } from '@deepseek-ai/cordis'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord, SessionId } from '@deepseek-ai/dsh-session'
-import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
+import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import type { ReadonlySessionData } from '@deepseek-ai/dsh-session-data'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { ShellExecRequest } from '@deepseek-ai/dsh-shell'
 import { createActivationGate } from './agents/gate.ts'
@@ -22,17 +24,22 @@ import { createAgentRegistry, resolveBuiltInAgentsDir, type AgentRegistry } from
 import { createAgentRunner, type AgentRunner } from './agents/run.ts'
 import { createAgentListTool, createAgentRunTool } from './agents/tool.ts'
 import type { AgentSpec } from './agents/spec.ts'
-import { createCatalogPublisher, type CatalogPublisher } from './catalog.ts'
+import { createCatalogPublisher, createCatalogSeeder, type CatalogPublisher } from './catalog.ts'
 import { createWorkflowCommand } from './commands/workflow.ts'
 import { Config } from './config.ts'
-import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload, type XlEventType } from './events.ts'
+import { registerWriteRoute } from './file-view-write-route.ts'
+import { registerAgentYmlRoutes } from './agent-yml-route.ts'
+import { NodeModelSchema, NodeUsageSchema, XL_EVENTS, type NodeEndPayload, type NodeErrorPayload, type NodeModel, type NodeUsage } from './events.ts'
+import { isPathInside } from './paths.ts'
 import { createXlBuildProjection } from './projection.ts'
+import { titleRunRootSession, type SessionTitleFace } from './run-root-title.ts'
 import { createRunArtifactStore } from './workflow/artifact-store.ts'
 import type { AgentAskAnswer } from './workflow/ask-protocol.ts'
 import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workflow/ask-protocol.ts'
 import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
 import type { WorkflowDocument } from './workflow/domain.ts'
-import type { AskRoundRequest, WorkflowAnswerResult, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
+import type { AskRoundRequest, RunArtifactStore, WorkflowAnswerResult, WorkflowRecordSink, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
+import { NodeExecutionError } from './workflow/contracts.ts'
 import { digestOf } from './workflow/journal.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
 import { loadRetryPlan } from './workflow/retry-loader.ts'
@@ -41,22 +48,9 @@ import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleO
 import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
 import { startWorkflowRun } from './workflow/run.ts'
 import { createShellScriptExecutor } from './workflow/script-exec.ts'
-
-declare module '@deepseek-ai/dsh-session-projection/types' {
-  interface SessionProjectionStateMap {
-    /** Narrow read of the host session-stats unit's state; the figures the live node preview shows. */
-    sessionStats: { readonly steps: number, readonly llmMs: number }
-    /** Narrow read of the host turn-outline unit's state; the drafting tail the preview shows. */
-    turnOutline: { readonly draft: string }
-    /** Narrow read of the host token-usage unit's state (token-meter); the per-node token figures the timeline shows. */
-    tokenUsage: {
-      readonly uncachedInputTokens: number
-      readonly cacheReadTokens: number
-      readonly cacheWriteTokens: number
-      readonly outputTokens: number
-    }
-  }
-}
+import { classifyToolFailure } from './workflow/tool-failure.ts'
+import { toolNodeIssues } from './workflow/tool-readiness.ts'
+import type { ToolReadinessIssue } from './workflow/tool-readiness.ts'
 
 export { Config }
 
@@ -86,6 +80,79 @@ interface PendingAskEntry {
   readonly resolve: (answers: readonly AgentAskAnswer[]) => void
 }
 
+/** Structural read of the host `sessionStats` unit's state; absent or malformed figures skip the preview. */
+function sessionStatsProgress(view: ReadonlySessionData): { steps: number, llmMs: number } | undefined {
+  const value = view.getState('sessionStats')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { steps, llmMs } = value as { steps?: unknown, llmMs?: unknown }
+  if (typeof steps !== 'number' || typeof llmMs !== 'number') return undefined
+  return { steps, llmMs }
+}
+
+/** Structural read of the host `turnOutline` unit's drafting tail; absent or malformed reads skip the preview. */
+function turnOutlineDraft(view: ReadonlySessionData): { draft: string } | undefined {
+  const value = view.getState('turnOutline')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { draft } = value as { draft?: unknown }
+  if (typeof draft !== 'string') return undefined
+  return { draft }
+}
+
+/**
+ * Structural read of the host `tokenUsage` unit's state, which keeps the
+ * buckets under `totals` (only its client wire view is the bare buckets); a
+ * bare-bucket state reads too. Absent or malformed figures read undefined.
+ */
+export function nodeTokenUsage(view: ReadonlySessionData): NodeUsage | undefined {
+  const value = view.getState('tokenUsage')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { totals } = value as { totals?: unknown }
+  const parsed = NodeUsageSchema.safeParse(totals ?? value)
+  return parsed.success ? parsed.data : undefined
+}
+
+/**
+ * Structural read of the host `modelSelection` unit's state: the route the
+ * child's latest model request used. A child that reached no model request,
+ * an absent unit, or a malformed route reads undefined.
+ */
+export function nodeModelSelection(view: ReadonlySessionData): NodeModel | undefined {
+  const value = view.getState('modelSelection')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { lastUsed } = value as { lastUsed?: unknown }
+  if (typeof lastUsed !== 'object' || lastUsed === null) return undefined
+  const parsed = NodeModelSchema.safeParse(lastUsed)
+  return parsed.success ? parsed.data : undefined
+}
+
+/** Whether a Session's log already carries an agent or workflow catalog, as a fork or a reopened Session does. */
+function carriesCatalog(session: Session): boolean {
+  const value = session.readonlyView().getState('xlBuild')?.value
+  if (typeof value !== 'object' || value === null) return false
+  const { catalog } = value as { catalog?: { agents?: unknown, workflows?: unknown } }
+  return (Array.isArray(catalog?.agents) && catalog.agents.length > 0)
+    || (Array.isArray(catalog?.workflows) && catalog.workflows.length > 0)
+}
+
+/**
+ * Publish the catalog into every Session that enters the store. The first
+ * model step republishes it when the agent or workflow sources change (see
+ * the step handler in `apply`); this is what keeps a brand-new conversation's
+ * `@` popup and run board from staying empty until its first message.
+ * @param ctx - The plugin scope that owns the listener.
+ * @param catalog - The per-Session catalog publisher shared with the step handler.
+ */
+export function seedCatalogForNewSessions(ctx: Context, catalog: Pick<CatalogPublisher, 'ensure'>): void {
+  ctx.on('session/created', createCatalogSeeder<Session>({
+    publisher: catalog,
+    sessions: ctx.sessions,
+    append: (session, payload) => { appendPluginRecord(session, XL_EVENTS.catalog, payload) },
+    carried: carriesCatalog,
+    sessionId: (session) => session.id,
+    warn: (message) => { ctx.logger.warn(message) },
+  }))
+}
+
 /** Inputs the workflow run runtime needs from the host wiring. */
 interface WorkflowRunRuntimeInputs {
   readonly ctx: Context
@@ -101,9 +168,9 @@ interface WorkflowRunRuntimeInputs {
 }
 
 /**
- * The `/workflow run` executor: each request grows one dormant run-root
- * session whose journal carries the run records, and reports the outcome
- * back to the initiating session as a notice.
+ * The `/workflow run` executor: the initiating session is the run root — it
+ * parents every workflow agent and carries the run records in its own
+ * journal — and the run reports its outcome back to it as a notice.
  * @param inputs - host services and resolved configuration.
  * @returns the runtime the workflow command hands run requests to.
  */
@@ -115,7 +182,6 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     runTimeoutMs: config.runTimeoutMs,
     scriptTimeoutMs: config.scriptTimeoutMs,
     allowedScriptRuntimes: config.allowedScriptRuntimes,
-    retryableToolErrors: config.retryableToolErrors,
     // While an ask waits for the user, the run holds all new node starts.
     pauseWhileAsking: config.pauseWhileAsking,
     // The engine truncates preview snapshots to the same budget the wire
@@ -123,6 +189,18 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     previewBudgetBytes: config.wirePreviewBytes,
   }
   const describe = (error: unknown): string => error instanceof Error ? error.message : String(error)
+  /**
+   * Tool nodes the initiating session cannot execute. Checked before a run
+   * starts so a misconfigured graph never leaves run records, a journal, or
+   * an artifact directory behind only to fail at its first tool node.
+   */
+  const toolReadinessIssues = (document: WorkflowDocument, initiator: Agent): ToolReadinessIssue[] => toolNodeIssues(document, {
+    allowedTools: config.allowedTools,
+    visible: (name) => ctx.tools.get(name, initiator) !== undefined,
+    // A PTC-presenting scope carries the reserved `run_code` transport, and a
+    // direct call to any other tool is rejected there before policy runs.
+    ptcOnly: ctx.tools.get(RUN_CODE_NAME, initiator) !== undefined,
+  })
   // Live-run registry: run ids to the handles that can abort them. The
   // settle continuation removes each entry, so a settled run never blocks
   // later orphan recovery, and a host restart starts the registry empty —
@@ -174,11 +252,13 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
     return { kind: 'missing' }
   }
   /**
-   * Launch one engine run under a fresh or re-opened run identity: create the
-   * dormant run-root, wire the services, start the engine, and own the
-   * post-run continuation. `/workflow run` starts fresh; `/workflow retry`
-   * re-enters here with the journal-loaded seed under the same run id, so the
-   * engine re-uses the run directory and continues the same journal.
+   * Launch one engine run under a fresh or re-opened run identity: wire the
+   * services, start the engine, and own the post-run continuation. The
+   * initiating session is the run root, so every workflow agent is a
+   * continuable child of the conversation that started the run. `/workflow
+   * run` starts fresh; `/workflow retry` re-enters here with the
+   * journal-loaded seed under the same run id, so the engine re-uses the run
+   * directory and continues the same journal.
    */
   const launchRun = async (
     initiator: Agent,
@@ -192,199 +272,186 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
   ): Promise<{ readonly runId: string }> => {
     const runId = request.runId
     const nodeEvents: string[] = []
-      // The run-root is the delegation parent of every workflow child, and a
-      // dormant agent never runs a step, so children inherit `runRoot.options`
-      // verbatim (there is no request header to read). It must therefore carry
-      // a real LLM route — provider AND model — or each child fails its first
-      // step with "has no provider/model". Default to the initiating session's
-      // own route; config overrides win when set.
-      const route = {
-        provider: config.runRootProvider ?? initiator.options.provider,
-        model: config.runRootModel ?? initiator.options.model,
+    // The initiating session is the delegation parent of every workflow
+    // child, and children inherit its current model route. It must
+    // therefore carry a real LLM route — provider AND model — or each
+    // child fails its first step with "has no provider/model". Config
+    // overrides win when set and are applied per activation below.
+    const currentRoute = initiator.model.current()
+    const route = {
+      provider: config.runRootProvider ?? currentRoute?.provider ?? initiator.options.provider,
+      model: config.runRootModel ?? currentRoute?.model ?? initiator.options.model,
+    }
+    if (route.provider === undefined || route.provider === '' || route.model === undefined || route.model === '') {
+      throw new Error(
+        'xl-build: workflow agents have no LLM route. Set the plugin config '
+        + 'runRootProvider and runRootModel, or start the run from a session '
+        + 'that has a provider/model route.',
+      )
+    }
+    // Fail before writing any record: an unknown adapter id surfaces here
+    // as one readable run error instead of one opaque `ended (error)` per
+    // workflow node.
+    await ctx.llm.resolveModelInfo(route.provider, route.model)
+    // The run root is the initiating session itself: no second session is
+    // created, so every workflow agent is a continuable child of the very
+    // conversation that started the run — its header catalog lists the
+    // agents and opens them natively — and the run records live in that
+    // conversation's own journal.
+    const runRoot = initiator
+    // Agents and scripts work in the initiating session's cwd (the process
+    // cwd as the fallback).
+    const runRootCwd = await realpath(initiator.session.header.cwd ?? process.cwd()).catch(() => process.cwd())
+    // The ask relay is structural: this plugin does not depend on the
+    // user-questions package, so the service is discovered by name and the
+    // ask port is only bound when the host actually provides one. A host
+    // without it keeps the legacy pass-through ask behavior.
+    const askService = ctx.get('userQuestions') as {
+      ask(request: {
+        readonly questions: readonly {
+          readonly id: string
+          readonly question: string
+          readonly header?: string
+          readonly options?: readonly { readonly label: string, readonly description?: string }[]
+        }[]
+        readonly agent: unknown
+        readonly signal?: AbortSignal
+      }): Promise<{ readonly answers: readonly { readonly id: string, readonly selected: readonly string[], readonly custom?: string }[] }>
+    } | undefined
+    // Script nodes run through `ctx.shell`, whose policy otherwise resolves
+    // without a session: deployment-default mode under the host process
+    // cwd, which denies writes to the workspace the run targets. Resolve
+    // the initiating session's policy once per run — the same precedent
+    // the workflow-ptc host follows — so script commands are confined
+    // exactly like the session that launched them. Discovery is structural
+    // for the same reason as the ask relay: this plugin carries no
+    // dependency on the sandbox-policy package.
+    const sandboxPolicyService = ctx.get('sandboxPolicy') as {
+      resolve(request: { readonly session: unknown }): ShellExecRequest['sandboxPolicy']
+    } | undefined
+    const scriptSandboxPolicy = sandboxPolicyService?.resolve({ session: initiator.session })
+    // Bring the initiating session's catalog up to date, best-effort.
+    // Its `xlBuild` fold only sees records appended while the session is
+    // live, and the creation seed already gave this session one; this
+    // ensure publishes a new record when the registry or the workflow
+    // directory changed since, so the composer's `@` popup and the run
+    // board's agent list match the run that is about to start instead of
+    // waiting for its next model step. Going through `catalog.ensure` keys
+    // the publisher's per-session fingerprint, so a later pre-step ensure
+    // for the same session cannot append a duplicate.
+    try {
+      catalog.ensure(initiator.session, (payload) => {
+        appendPluginRecord(initiator.session, XL_EVENTS.catalog, payload)
+      })
+      await ctx.sessions.flush(initiator.session)
+    } catch (error) {
+      ctx.logger.warn(`xl-build run ${runId}: initiator catalog seed failed: ${describe(error)}`)
+    }
+    // A configured route (runRootProvider / runRootModel) replaces the one
+    // children would otherwise inherit from the initiating session. The
+    // agent spec's own model still wins over the override, exactly as it
+    // did when a dedicated run-root carried the route.
+    const routeOverride = config.runRootProvider !== undefined || config.runRootModel !== undefined
+      ? { provider: route.provider, model: route.model }
+      : undefined
+    const engineRunner: AgentRunner<Agent> = routeOverride === undefined ? runner : {
+      start: (input) => runner.start({ ...input, route: routeOverride }),
+      disposeAll: () => runner.disposeAll(),
+    }
+      // Run-scoped store options shared by the parent run and every nested run:
+      // only the directory and the run identity differ per run.
+      const storeBase = {
+        runsDir,
+        persistRuns: config.persistRuns,
+        sessionId: runRoot.id,
+        // Agents and scripts write into the run root's cwd; declared artifact
+        // patterns resolve against the same directory.
+        cwd: runRootCwd,
+        handoff: config.artifactHandoff,
+        artifactMaxBytes: config.artifactMaxBytes,
+        artifactMaxTotalBytes: config.artifactMaxTotalBytes,
+        artifactAttemptHistory: config.artifactAttemptHistory,
+        indexMaxBytes: config.artifactIndexMaxBytes,
+        keepScratch: config.keepScratch,
       }
-      if (route.provider === undefined || route.provider === '' || route.model === undefined || route.model === '') {
-        throw new Error(
-          'xl-build: workflow agents have no LLM route. Set the plugin config '
-          + 'runRootProvider and runRootModel, or start the run from a session '
-          + 'that has a provider/model route.',
+      // The draft area templates address as {{run.scratchDir}}. When the runs
+      // directory sits outside the run working directory the sandbox would
+      // reject writes there, so the root is disabled (one warning) and the
+      // template renders empty instead.
+      const scratchPath = join(runsDir, runId, 'scratch')
+      const scratchInsideOrigin = isPathInside(runRootCwd, scratchPath)
+      if (!scratchInsideOrigin) {
+        ctx.logger.warn(
+          `xl-build run ${runId}: runs directory "${runsDir}" is outside the run working directory "${runRootCwd}"; {{run.scratchDir}} is disabled because the sandbox rejects writes there`,
         )
       }
-      // Fail before creating any session: an unknown adapter id surfaces here
-      // as one readable run error instead of one opaque `ended (error)` per
-      // workflow node.
-      await ctx.llm.resolveModelInfo(route.provider, route.model)
-      // `ctx.agents.create` returns an owned handle: the run-root agent and its
-      // session are torn down with the run's post-run chain rather than
-      // outliving the run. Narrowed copy: AgentOptions is optional-string
-      // under exactOptionalPropertyTypes, so the guarded route is re-packed
-      // into a fully-defined object.
-      const agentOptions = { provider: route.provider, model: route.model }
-      // The run-root carries the initiating session's cwd (the process cwd
-      // as the fallback): the session list only lists persisted sessions
-      // that have a cwd, the sidebar groups sessions by workspace, and the
-      // post-run disposal turns the run-root into exactly such a cold row.
-      const runRootCwd = await realpath(initiator.session.header.cwd ?? process.cwd()).catch(() => process.cwd())
-      const runRootHandle = await ctx.agents.create({
-        sessionId: SessionId(randomUUID()),
-        agentOptions,
-        meta: { cwd: runRootCwd },
+      const artifacts: RunArtifactStore = createRunArtifactStore({
+        ...storeBase,
+        runId,
+        ...(scratchInsideOrigin ? { scratchDir: scratchPath } : {}),
       })
-      const runRoot = runRootHandle.agent
-      // The ask relay is structural: this plugin does not depend on the
-      // user-questions package, so the service is discovered by name and the
-      // ask port is only bound when the host actually provides one. A host
-      // without it keeps the legacy pass-through ask behavior.
-      const askService = ctx.get('userQuestions') as {
-        ask(request: {
-          readonly questions: readonly {
-            readonly id: string
-            readonly question: string
-            readonly header?: string
-            readonly options?: readonly { readonly label: string, readonly description?: string }[]
-          }[]
-          readonly agent: unknown
-          readonly signal?: AbortSignal
-        }): Promise<{ readonly answers: readonly { readonly id: string, readonly selected: readonly string[], readonly custom?: string }[] }>
-      } | undefined
-      // Script nodes run through `ctx.shell`, whose policy otherwise resolves
-      // without a session: deployment-default mode under the host process
-      // cwd, which denies writes to the workspace the run targets. Resolve
-      // the initiating session's policy once per run — the same precedent
-      // the workflow-ptc host follows — so script commands are confined
-      // exactly like the session that launched them. Discovery is structural
-      // for the same reason as the ask relay: this plugin carries no
-      // dependency on the sandbox-policy package.
-      const sandboxPolicyService = ctx.get('sandboxPolicy') as {
-        resolve(request: { readonly session: unknown }): ShellExecRequest['sandboxPolicy']
-      } | undefined
-      const scriptSandboxPolicy = sandboxPolicyService?.resolve({ session: initiator.session })
-      // A dormant run-root never runs a step, so the pre-step catalog
-      // handler never fires for it. Seed the catalog here so the `xlBuild`
-      // projection carries a non-empty value from the first record onward
-      // and the run-root is a full-fidelity wire source, not a blank row.
-      catalog.ensure(runRoot.session, (payload) => {
-        appendPluginRecord(runRoot.session, XL_EVENTS.catalog, payload)
-      })
-      await ctx.sessions.flush(runRoot.session)
-      // Seed the same catalog into the initiating session, best-effort. The
-      // initiator's own `xlBuild` fold only ever sees the mirrored run
-      // records — never a catalog record — so the composer's `@` popup and
-      // the run board's agent list come up blank in the very conversation
-      // that started the run until its next model step re-seeds one. Going
-      // through `catalog.ensure` (rather than the record mirror) also keys
-      // the publisher's per-session fingerprint, so a later pre-step ensure
-      // for the same session cannot append a duplicate record.
-      try {
-        catalog.ensure(initiator.session, (payload) => {
-          appendPluginRecord(initiator.session, XL_EVENTS.catalog, payload)
+      // A nested run roots under this run's directory; `segments` is its path
+      // relative to the top-level run root and composes per nesting level.
+      const artifactsFor = (segments: readonly string[]): RunArtifactStore => {
+        const childDir = join(runsDir, runId, ...segments)
+        const childScratch = join(childDir, 'scratch')
+        return createRunArtifactStore({
+          ...storeBase,
+          runId: segments.at(-1) ?? runId,
+          directory: childDir,
+          ...(scratchInsideOrigin ? { scratchDir: childScratch } : {}),
         })
-        await ctx.sessions.flush(initiator.session)
-      } catch (error) {
-        ctx.logger.warn(`xl-build run ${runId}: initiator catalog seed failed: ${describe(error)}`)
       }
-      // Attach the run-root to the workspace owning its cwd so it sits
-      // beside the initiating session in the sidebar, the way an ordinary
-      // chat session is grouped. Attachment is best-effort: no registry,
-      // an unregistered directory, or a failed attach never fails the run.
-      try {
-        const registry = ctx.get('workspaceRegistry')
-        const workspace = registry === undefined ? undefined
-          : registry.list().find((candidate: { readonly path: string }) => candidate.path === runRootCwd)
-        await workspace?.attachSession(runRoot.session.id)
-      } catch (error) {
-        ctx.logger.warn(`xl-build run ${runId}: workspace attachment failed: ${describe(error)}`)
-      }
-      // Every run record is mirrored into the initiating session after the
-      // run-root journal: the chat timeline folds `plugin:xl-build/*` records
-      // into one keyed run card, so the conversation that started the run
-      // watches it settle without opening the panel, and the panel's
-      // runId-deduplicated wire gains a full-fidelity second copy. The mirror
-      // is best-effort by design: a closed or evicted initiator never fails
-      // the run's own journal, so both the append and the flush are contained.
-      const mirrorToInitiator = async <P extends XlEventType>(
-        recordName: P,
-        payload: PluginRecordMap[P],
-      ): Promise<void> => {
+      // The durable-record sink is bound to one run's store: the journal is
+      // the only destination that differs per run; the initiating session
+      // write stays shared, so the board and the conversation card fold a
+      // nested run's records exactly like the parent's.
+      const recordFor = (store: RunArtifactStore): WorkflowRecordSink => async (recordName, payload) => {
+        if (recordName === XL_EVENTS.nodeEnd) {
+          const ended = payload as NodeEndPayload
+          nodeEvents.push(`[node ${ended.nodeId}] ${ended.status}`)
+        } else if (recordName === XL_EVENTS.nodeError) {
+          const failed = payload as NodeErrorPayload
+          nodeEvents.push(`[node ${failed.nodeId}] ${failed.class}: ${failed.message}`)
+        }
+        await store.appendJournal(recordName, payload)
+        // The journal is written first, so the run's own durable record
+        // never depends on the initiating session's health: a disposed or
+        // evicted initiator only costs the live view, never the record.
         try {
-          appendPluginRecord(initiator.session, recordName, payload)
-          await ctx.sessions.flush(initiator.session)
+          appendPluginRecord(runRoot.session, recordName, payload)
+          await ctx.sessions.flush(runRoot.session)
         } catch (error) {
-          ctx.logger.warn(`xl-build run ${runId}: initiator mirror failed: ${describe(error)}`)
+          ctx.logger.warn(`xl-build run ${runId}: initiating session record failed: ${describe(error)}`)
         }
       }
-      // The engine parents every workflow child to the dormant run-root, so
-      // the `subagent/catalog` discovery facts the subagent manager appends
-      // land in the run-root's log and the initiating session's own catalog
-      // stays empty: its header badge and catalog menu never learn the run's
-      // agents. Wrap the shared runner for this run so every activation the
-      // engine starts under the run-root is also appended to the initiator
-      // as a v2 `external` catalog entry — the badge counts it, the menu
-      // lists it by label, and the entry deliberately claims no navigable
-      // parent-child relationship, because the engine (not this
-      // conversation) owns the child. Self-node activations run under the
-      // initiator itself and already carry a real catalog entry, so they are
-      // skipped. Best-effort, like every initiator write.
-      const mirroringRunner: AgentRunner<Agent> = {
-        start: async (input) => {
-          const execution = await runner.start(input)
-          if (input.parent === runRoot) {
-            try {
-              initiator.session.append('subagent/catalog', {
-                version: 2,
-                childId: SessionId(execution.childId),
-                childCreatedAt: Date.now(),
-                mode: 'external',
-                label: input.spec.name,
-              })
-              await ctx.sessions.flush(initiator.session)
-            } catch (error) {
-              ctx.logger.warn(`xl-build run ${runId}: initiator catalog entry failed: ${describe(error)}`)
-            }
-          }
-          return execution
-        },
-        disposeAll: () => runner.disposeAll(),
-      }
       const services: WorkflowRunServices<Agent> = {
-        runner: mirroringRunner,
+        runner: engineRunner,
+        // The initiating session is both the run root and the initiator:
+        // workflow agents are its continuable children, so the conversation's
+        // header catalog lists them and the chat UI opens them natively.
         parent: runRoot,
         initiatorParent: initiator,
         // Tagged onto the run-start record: the panel maps runId -> this
-        // session to offer deletion (archiving) without list heuristics.
+        // session, both to hide the run once the conversation is archived
+        // and to tell a conversation-rooted run from a legacy run-root.
         runRootSessionId: runRoot.session.id,
-        // Also tagged onto the run-start record: the engine mirrors the
-        // record stream to the initiator live, but a run settled by orphan
-        // recovery reaches only the journals it can read, and the initiator
-        // id recorded here is the only clue the journal carries.
+        // Also tagged onto the run-start record: orphan recovery settles a
+        // run in every journal it can read, and this id is the only clue the
+        // journal carries (it equals the run-root id for conversation-rooted
+        // runs).
         initiatorSessionId: initiator.session.id,
         resolveAgent: (id) => {
           const spec = registry.resolveAgent(id)
           if (spec === undefined) throw new Error(`unknown agent "${id}"`)
           return spec
         },
-        record: async (recordName, payload) => {
-          if (recordName === XL_EVENTS.nodeEnd) {
-            const ended = payload as NodeEndPayload
-            nodeEvents.push(`[node ${ended.nodeId}] ${ended.status}`)
-          } else if (recordName === XL_EVENTS.nodeError) {
-            const failed = payload as NodeErrorPayload
-            nodeEvents.push(`[node ${failed.nodeId}] ${failed.class}: ${failed.message}`)
-          }
-          appendPluginRecord(runRoot.session, recordName, payload)
-          await ctx.sessions.flush(runRoot.session)
-          // The mirror follows the run-root write so the run's own durable
-          // record never depends on the initiating session's health.
-          await mirrorToInitiator(recordName, payload)
-        },
-        artifacts: createRunArtifactStore({
-          runsDir,
-          runId,
-          persistRuns: config.persistRuns,
-          sessionId: runRoot.id,
-          // Agents and scripts write into the run root's cwd; declared
-          // artifact patterns resolve against the same directory.
-          cwd: runRootCwd,
-        }),
+        record: recordFor(artifacts),
+        // The run's journal, manifests, and copies root at <runsDir>/<runId>;
+        // nested runs get their own store and sink through these factories.
+        artifacts,
+        artifactsFor,
+        recordFor,
         loadSubworkflow: (id) => {
           const { entries } = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflowsDir)
           const found = entries.find(
@@ -394,6 +461,41 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           return found.document
         },
         runScript: createShellScriptExecutor(ctx.shell, runRootCwd, scriptSandboxPolicy),
+        // Tool nodes dispatch through the full registry pipeline, so the
+        // initiating agent's scope restrictions, approval policy, and the
+        // tool's own timeout wrapper apply exactly as for a model-issued call.
+        runTool: async ({ node, args, signal }) => {
+          if (!config.allowedTools.includes(node.tool)) {
+            const allowed = config.allowedTools.length === 0 ? 'empty' : config.allowedTools.join(', ')
+            throw new NodeExecutionError(
+              'deterministic',
+              `tool "${node.tool}" is not allowed (allowedTools: ${allowed})`,
+            )
+          }
+          const batch = await ctx.tools.execute({
+            calls: [{
+              type: 'tool-call',
+              id: ToolCallId(`xl-tool-${runId}-${node.id}-${randomUUID()}`),
+              name: node.tool,
+              arguments: JSON.stringify(args),
+            }],
+            agent: initiator,
+            signal,
+          })
+          const call = batch.results[0]
+          if (call === undefined) {
+            throw new NodeExecutionError('deterministic', `tool "${node.tool}" returned no result`)
+          }
+          if (call.result.isError) {
+            const failure = classifyToolFailure({
+              message: call.result.error.message,
+              code: call.result.error.info?.code,
+              retryableToolErrors: config.retryableToolErrors,
+            })
+            throw new NodeExecutionError(failure.errorClass, failure.message)
+          }
+          return call.result.value
+        },
         readMemory: (workflowId) => readMemory(workflowId, {
           memoryDir,
           memoryEnabled: config.memoryEnabled,
@@ -402,13 +504,16 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         // Live progress for one agent child, from the sessionStats and
         // turnOutline units the host registers. A host without either unit
         // (or a disposed child) reads undefined and the engine skips live
-        // previews for that node.
+        // previews for that node. States read through the session-data State
+        // Map: the draft lives only in the turnOutline unit's state, never in
+        // its client wire view.
         readNodeProgress: (childId) => {
           try {
             const child = ctx.sessions.get(SessionId(childId))
             if (child === undefined) return undefined
-            const stats = ctx.sessionProjections.stateOf(child, 'sessionStats')
-            const outline = ctx.sessionProjections.stateOf(child, 'turnOutline')
+            const view = child.readonlyView()
+            const stats = sessionStatsProgress(view)
+            const outline = turnOutlineDraft(view)
             if (stats === undefined && outline === undefined) return undefined
             return {
               steps: stats?.steps ?? 0,
@@ -428,19 +533,22 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           try {
             const child = ctx.sessions.get(SessionId(childId))
             if (child === undefined) return undefined
-            const state = ctx.sessionProjections.stateOf(child, 'tokenUsage')
-            if (state === undefined || state === null || typeof state !== 'object') return undefined
-            const usage = state as { uncachedInputTokens?: unknown, cacheReadTokens?: unknown, cacheWriteTokens?: unknown, outputTokens?: unknown }
-            if (typeof usage.uncachedInputTokens !== 'number' || typeof usage.cacheReadTokens !== 'number'
-              || typeof usage.cacheWriteTokens !== 'number' || typeof usage.outputTokens !== 'number') return undefined
-            return {
-              uncachedInputTokens: usage.uncachedInputTokens,
-              cacheReadTokens: usage.cacheReadTokens,
-              cacheWriteTokens: usage.cacheWriteTokens,
-              outputTokens: usage.outputTokens,
-            }
+            return nodeTokenUsage(child.readonlyView())
           } catch {
             // Best-effort: one bad projection read skips this child's usage.
+            return undefined
+          }
+        },
+        // The model route one agent child's latest request used, from the
+        // modelSelection unit the agent loop registers. A host without the
+        // unit (or a child that never reached a model request) reads
+        // undefined and the node-end record omits models for that node.
+        readNodeModel: (childId) => {
+          try {
+            const child = ctx.sessions.get(SessionId(childId))
+            return child === undefined ? undefined : nodeModelSelection(child.readonlyView())
+          } catch {
+            // Best-effort: one bad projection read skips this child's model.
             return undefined
           }
         },
@@ -508,10 +616,20 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         services,
       })
       liveRuns.set(runId, { handle, runRootSessionId: runRoot.session.id })
-      // One contained continuation owns notice delivery, curation, and the
-      // run-root teardown. `Agent.followup` is synchronous and can throw on a
-      // disposed session, `handle.outcome` can reject, and `dispose` can fail:
-      // each is contained here so nothing becomes an unhandled rejection.
+      // The run root is the session the user returns to, so an untitled one
+      // takes the workflow's name and the run's short id; a title already
+      // there, the user's or an earlier run's, stays.
+      titleRunRootSession(
+        ctx.get('sessionTitle') as SessionTitleFace | undefined,
+        runRoot.session,
+        request.document.name,
+        runId,
+        (message) => ctx.logger.warn(message),
+      )
+      // One contained continuation owns notice delivery and curation.
+      // `Agent.followup` is synchronous and can throw on a disposed session
+      // and `handle.outcome` can reject: each is contained here so nothing
+      // becomes an unhandled rejection.
       const settle = async (): Promise<void> => {
         try {
           const summary = await handle.outcome
@@ -534,7 +652,6 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
             record: async (payload) => {
               appendPluginRecord(runRoot.session, XL_EVENTS.memoryUpdated, payload)
               await ctx.sessions.flush(runRoot.session)
-              await mirrorToInitiator(XL_EVENTS.memoryUpdated, payload)
             },
             resolveCurator: () => registry.resolveAgent(config.memoryCurator),
           })
@@ -542,23 +659,25 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           ctx.logger.error(`xl-build run post-run continuation failed: ${describe(error)}`)
         } finally {
           liveRuns.delete(runId)
-          try {
-            await runRootHandle.dispose()
-          } catch (error) {
-            ctx.logger.error(`xl-build run ${runId}: run-root disposal failed: ${describe(error)}`)
-          }
         }
       }
       void settle()
       return { runId: handle.runId }
   }
   return {
-    startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => launchRun(initiator, {
-      document,
-      inputs: runInputs,
-      ...(selfNodeId !== undefined ? { selfNodeId } : {}),
-      runId: randomUUID(),
-    }),
+    startRun: async ({ document, inputs: runInputs, selfNodeId }, initiator) => {
+      const issues = toolReadinessIssues(document, initiator)
+      const blocking = issues.filter((issue) => issue.severity === 'error')
+      if (blocking.length > 0) {
+        throw new Error(`workflow "${document.id}" cannot run: ${blocking.map((issue) => issue.message).join('; ')}`)
+      }
+      return launchRun(initiator, {
+        document,
+        inputs: runInputs,
+        ...(selfNodeId !== undefined ? { selfNodeId } : {}),
+        runId: randomUUID(),
+      })
+    },
     retryRun: async ({ runId }, initiator): Promise<WorkflowRetryResult> => {
       /** Resolve the addressed run: exact id, then a unique prefix across every journaled run. */
       const resolveRun = (): { readonly kind: 'resolved', readonly runId: string }
@@ -600,6 +719,11 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       if (digestOf(JSON.stringify(document)) !== plan.workflowHash) {
         return { kind: 'rejected', reason: `workflow "${plan.workflowId}" changed since run "${resolved.runId}"; start a fresh run instead` }
       }
+      const toolIssues = toolReadinessIssues(document, initiator)
+      const blocking = toolIssues.filter((issue) => issue.severity === 'error')
+      if (blocking.length > 0) {
+        return { kind: 'rejected', reason: blocking.map((issue) => issue.message).join('; ') }
+      }
       const launched = await launchRun(initiator, {
         document,
         inputs: plan.inputs,
@@ -625,7 +749,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       const aborted: string[] = []
       for (const [runId, entry] of liveRuns) {
         if (entry.runRootSessionId === sessionId) {
-          entry.handle.abort(new Error('run stopped because its run-root session was stopped'))
+          entry.handle.abort(new Error('run stopped because its run-root session (the initiating conversation) was stopped'))
           aborted.push(runId)
         }
       }
@@ -681,7 +805,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
  * @param ctx - host plugin context.
  * @param config - validated plugin configuration.
  */
-export function apply(ctx: Context, config: Config): void {
+export async function apply(ctx: Context, config: Config): Promise<void> {
   const builtInAgentsDir = resolveBuiltInAgentsDir()
   const registry = createAgentRegistry(
     ctx,
@@ -714,13 +838,13 @@ export function apply(ctx: Context, config: Config): void {
   })
   // A previous host process may have died mid-run: those journals carry a
   // run-start but no run-end, and no engine exists to write one, so the
-  // panel and the run-root sessions would show them as running forever.
+  // panel and the owning conversations would show them as running forever.
   // Settle them durably as cancelled now; live runs of this process are
   // re-checked at settle time and never touched.
   void runtime.recoverOrphanedRuns().catch((error) => {
     ctx.logger.warn(`xl-build orphan recovery failed: ${error instanceof Error ? error.message : String(error)}`)
   })
-  // Deleting (archiving) a run's run-root session stops the run itself: the
+  // Stopping or archiving a conversation stops the runs rooted in it: the
   // workspace dispatches 'workspace/session-stop' after writing the archive
   // set, and every live run rooted in that session aborts here so it cannot
   // outlive its own journal owner. The event is not part of this plugin's
@@ -771,10 +895,13 @@ export function apply(ctx: Context, config: Config): void {
   ctx.effect(() => () => presetReconciler.dispose())
   ctx.effect(() => () => curator.dispose())
 
-  ctx.effect(() => {
-    const dispose = ctx.sessionProjections.register(createXlBuildProjection(config))
-    return () => dispose()
-  })
+  // Awaiting the registration is the modern pattern every in-repo plugin
+  // uses: the loader holds the plugin's readiness on it, and the owning
+  // fiber releases the unit when the plugin unloads.
+  await ctx.sessionProjections.register(createXlBuildProjection(config))
+  // The creation seed and the step handler below share one publisher, so the
+  // first step adds no duplicate record for a catalog that has not changed.
+  seedCatalogForNewSessions(ctx, catalog)
   ctx.effect(() => {
     const dispose = ctx.tools.register(createAgentListTool(registry))
     return () => dispose()
@@ -784,7 +911,7 @@ export function apply(ctx: Context, config: Config): void {
     return () => dispose()
   })
   ctx.effect(() => ctx.commands.register(createWorkflowCommand({
-    workflowsDir, runtime,
+    workflowsDir, runtime, allowedTools: config.allowedTools, artifactHandoff: config.artifactHandoff,
     ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}),
   })))
   ctx.effect(() => ctx.on('agent/pre-step', createMentionStepHandler<Agent>({
@@ -803,4 +930,14 @@ export function apply(ctx: Context, config: Config): void {
     }),
   })))
   ctx.effect(() => () => runner.disposeAll())
+
+  // The file viewer's edit mode saves through one version-guarded Host route.
+  // It needs the filesystem, sandbox policy and web server services, which only
+  // a Host that serves the web client provides, so the wiring is optional.
+  ctx.inject(['fs', 'webServer', 'sandboxPolicy'], (scope) => {
+    scope.effect(() => registerWriteRoute(scope, { maxBytes: config.fileViewWriteMaxBytes }), 'xl-build: file-view write route')
+    // The catalog page's agent editor reads and writes the definition files
+    // the registry loaded; the paths never come from the client.
+    scope.effect(() => registerAgentYmlRoutes(ctx, { registry }), 'xl-build: agent yml routes')
+  })
 }

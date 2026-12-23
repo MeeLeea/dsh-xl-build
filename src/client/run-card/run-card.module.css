@@ -21,16 +21,6 @@
   outline-offset: -2px;
 }
 
-.runLeading {
-  display: inline-flex;
-  flex: none;
-  width: calc(16px + var(--dsh-content-font-delta, 0px));
-  height: calc(16px + var(--dsh-content-font-delta, 0px));
-  align-items: center;
-  justify-content: center;
-  color: inherit;
-}
-
 .runTitle {
   overflow: hidden;
   flex: none;

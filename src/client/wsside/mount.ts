@@ -11,14 +11,15 @@
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { WorkspaceSelectedHandler } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ResourceProvider } from '@deepseek-ai/dsh-client-resources/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import { type WorkspacesFace } from '../shared/workspaces.ts'
 import { type WsSideChatResource, WS_SIDE_ADDRESS, parseWssideChatAddress } from './address.ts'
 import { ChatTab, WsSideConversationSlotPanel } from './chat/ChatTab.tsx'
 import { PickerTab } from './chat/PickerTab.tsx'
 import { type WsSideKey, NS, en, zh } from './locales.ts'
-import { type WsSideWorkspacesFace } from './workspaces.ts'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap {
@@ -36,6 +37,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'ws-side.conversation': {
       kind: 'single'
       scope: 'session'
+      owner: { onWorkspaceSelected: WorkspaceSelectedHandler }
     }
   }
   interface LocaleNamespaceMap {
@@ -86,6 +88,9 @@ export function wssideChatResourceProvider(sessions: ISessions): ResourceProvide
       if (isAbortRequested(options.signal)) return
       const reference = sessions.retain(sessionId, {
         source: 'wssideConversation',
+        // The conversation facet makes the client fold this session's history
+        // for the tab; the reference alone only keeps the session open.
+        facets: { conversation: true },
         signal: options.signal,
       })
       try {
@@ -105,7 +110,7 @@ export function wssideChatResourceProvider(sessions: ISessions): ResourceProvide
 export function registerWsSide(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ws-side: locale')
   const t = ctx.locale.bind(NS)
-  const workspaces = ctx.get('workspaces') as WsSideWorkspacesFace | undefined
+  const workspaces = ctx.get('workspaces') as WorkspacesFace | undefined
   ctx.effect(() => ctx.resources.register(wssideChatResourceProvider(ctx.sessions)), 'ws-side: chat resources')
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: WS_SIDE_TAB_ID,
@@ -136,6 +141,7 @@ export function registerWsSide(ctx: ClientContext): void {
     name: 'sidebar.right.pane.tab',
     key: WS_SIDE_TAB_ID,
     children: { 'ws-side.conversation': { kind: 'single', scope: 'session' } },
+    inject: () => ({ sessions: ctx.sessions }),
   }, ChatTab)), 'ws-side: chat tab body')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab',

@@ -44,7 +44,7 @@ class FakeLocale extends Service {
 /** Recorded retain calls and the references they handed out. */
 interface RetainCall {
   readonly target: string
-  readonly options: { source: string, signal: AbortSignal | undefined }
+  readonly options: { source: string, facets: Record<string, boolean> | undefined, signal: AbortSignal | undefined }
   readonly reference: { sessionId: string, release: () => void }
 }
 
@@ -56,12 +56,12 @@ class FakeSessions extends Service {
     super(ctx, 'sessions')
   }
 
-  retain(target: string, options: { source: string, signal?: AbortSignal }): RetainCall['reference'] {
+  retain(target: string, options: { source: string, facets?: Record<string, boolean>, signal?: AbortSignal }): RetainCall['reference'] {
     const reference = {
       sessionId: target,
       release: vi.fn(),
     }
-    this.retainCalls.push({ target, options: { source: options.source, signal: options.signal }, reference })
+    this.retainCalls.push({ target, options: { source: options.source, facets: options.facets, signal: options.signal }, reference })
     return reference as unknown as RetainCall['reference']
   }
 
@@ -193,7 +193,7 @@ it('retains the session while the resource is open and releases it on abort', as
   })
   expect(sessions.retainCalls).toEqual([{
     target: 'session-9',
-    options: { source: 'wssideConversation', signal: controller.signal },
+    options: { source: 'wssideConversation', facets: { conversation: true }, signal: controller.signal },
     reference: sessions.retainCalls[0]!.reference,
   }])
 

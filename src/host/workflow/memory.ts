@@ -1,7 +1,7 @@
 /**
  * The workflow's cross-run distilled memory: one bounded Markdown file per workflow id.
  *
- * The file is the only source of truth (plan.md §6.8): a run reads it once at start
+ * The file is the only source of truth: a run reads it once at start
  * and injects it only through the `{{memory}}` template reference and the
  * `context: { from: 'memory' }` preamble; after the run ends one curation activation
  * rewrites it wholesale. A missing file or a disabled switch yields the empty string
@@ -112,14 +112,7 @@ function structuredMemory(structured: unknown): string | undefined {
   return typeof memory === 'string' ? memory : undefined
 }
 
-/**
- * Markers around the engine-preserved invariant block. Keep the marker strings in
- * sync with the memory-curator prompt, which instructs the curator to copy the
- * block forward verbatim; the engine enforces it regardless of what it does.
- */
-export const INVARIANT_BEGIN = '<!-- invariant:begin -->'
-export const INVARIANT_END = '<!-- invariant:end -->'
-
+/** The engine-preserved invariant block; the curator prompt uses the same markers. */
 const INVARIANT_SPAN = /<!--\s*invariant:begin\s*-->[\s\S]*?<!--\s*invariant:end\s*-->/
 
 /**

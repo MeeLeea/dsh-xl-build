@@ -6,7 +6,6 @@ import { parseXlBuildView } from '../src/client/wire.ts'
 const validRun = {
   runId: 'run-1',
   workflowId: 'chain',
-  workflowHash: 'h',
   status: 'completed',
   nodes: [],
   edges: [],
@@ -25,6 +24,8 @@ describe('parseXlBuildView', () => {
       runs: [validRun, { runId: 42 }, { ...validRun, runId: 'run-2' }],
     })
     expect(view?.runs.map((run) => run.runId)).toEqual(['run-1', 'run-2'])
+    expect(view?.runs[0]).not.toHaveProperty('workflowHash')
+    expect(view?.runs[0]).not.toHaveProperty('selfNodeId')
   })
 
   it('keeps the agent prompt and tolerates its absence for legacy records', () => {
@@ -59,10 +60,24 @@ describe('parseXlBuildView', () => {
       catalog,
       runs: [{ ...validRun, nodes: [{ ...nodes[0], usage: undefined }] }],
     })
-    expect(legacy?.runs[0]?.nodes[0]?.usage).toBeUndefined()
+   expect(legacy?.runs[0]?.nodes[0]?.usage).toBeUndefined()
+ })
+
+  it('keeps a node model route and omits it for legacy nodes', () => {
+    const models = [{ provider: 'deepseek', model: 'deepseek-chat' }, { provider: 'openai', model: 'gpt-x', reasoningEffort: 'high' }]
+    const node = {
+      nodeId: 'n1', kind: 'agent', attempt: 1, status: 'completed', startedAt: 0,
+      inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false,
+      artifacts: [], durationMs: 7, models,
+    }
+    expect(parseXlBuildView({ catalog, runs: [{ ...validRun, nodes: [node] }] })?.runs[0]?.nodes[0]?.models).toEqual(models)
+    // A legacy host omits the key entirely rather than sending an empty route list.
+    const legacyNode = Object.fromEntries(Object.entries(node).filter(([key]) => key !== 'models'))
+    const legacy = parseXlBuildView({ catalog, runs: [{ ...validRun, nodes: [legacyNode] }] })
+    expect(legacy?.runs[0]?.nodes[0]).not.toHaveProperty('models')
   })
 
-  it('falls back to an empty catalog while keeping valid runs', () => {
+ it('falls back to an empty catalog while keeping valid runs', () => {
     const view = parseXlBuildView({ catalog: { agents: 'nope' }, runs: [validRun] })
     expect(view?.catalog).toEqual({ agents: [], workflows: [] })
     expect(view?.runs).toHaveLength(1)
@@ -86,13 +101,14 @@ describe('parseXlBuildView', () => {
           id: 'chain',
           name: 'Chain',
           mermaid: 'graph TD',
-          nodes: [{ id: 'start', kind: 'input' }, { id: 'plan', kind: 'agent' }],
+          nodes: [{ id: 'start', kind: 'input' }, { id: 'plan', kind: 'agent', agent: 'planner' }],
           edges: [{ id: 'start-to-plan', from: 'start', to: 'plan', kind: 'flow' }],
         }],
       },
       runs: [validRun],
     })
     expect(structural?.catalog.workflows[0]?.nodes.map((node) => node.id)).toEqual(['start', 'plan'])
+    expect(structural?.catalog.workflows[0]?.nodes[1]?.agent).toBe('planner')
     expect(structural?.catalog.workflows[0]?.edges).toHaveLength(1)
   })
 

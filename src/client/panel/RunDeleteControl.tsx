@@ -1,14 +1,17 @@
 /**
  * Two-step inline delete for one run's session. Deletion is archiving: the
  * first click only arms the confirmation, the second asks the shell to
- * archive the run's run-root session, and a failure surfaces as an inline
- * alert the next interaction clears. Without an owner session the control
- * renders nothing — the run's records reached the client without their
- * journal owner, so there is nothing to delete.
+ * archive the run's owner session — a legacy run's separate run-root, or
+ * the conversation that roots a conversation-rooted run — and a failure
+ * surfaces as an inline alert the next interaction clears. Without an owner
+ * session the control renders nothing: the run's records reached the client
+ * without their journal owner, and deleting the wrong session is worse
+ * than deleting nothing.
  */
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { messageOf } from '../shared/message.ts'
 import css from './panel.module.css'
 
 /** Props the run rows pass to the delete control. */
@@ -16,7 +19,7 @@ export type RunDeleteControlProps =
   PropsLocale<'xl-build'> & {
     /** The run whose session the control deletes. */
     readonly runId: string
-    /** Owner run-root session id of the run; undefined hides the control. */
+    /** Separate run-root session id of the run; undefined hides the control. */
     readonly ownerSessionId: string | undefined
     /** Archives the run's owner session; rejects on host refusal. */
     readonly onArchive: (runId: string) => Promise<void>
@@ -51,7 +54,7 @@ export function RunDeleteControl(props: RunDeleteControlProps): ReactNode {
       // reset only matters when the host archived without a list refresh.
       setConfirming(false)
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      setError(messageOf(failure))
     } finally {
       setPending(false)
     }
