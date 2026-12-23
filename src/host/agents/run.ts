@@ -16,7 +16,7 @@ import type { ActivationGate, GatedActivation } from './gate.ts'
 import type { AgentSpec } from './spec.ts'
 import { stripAgentConventionPlaceholders } from './convention.ts'
 
-/** Read-only declaration prefixed to a child's prompt (`plan.md` §5.2). */
+/** Read-only declaration prefixed to a child's prompt. */
 export const READ_ONLY_PREFIX = 'Read-only mode: report findings and do not modify files, '
   + 'and do not run commands that change state.'
 

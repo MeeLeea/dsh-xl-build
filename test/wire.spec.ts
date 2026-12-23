@@ -100,13 +100,14 @@ describe('parseXlBuildView', () => {
           id: 'chain',
           name: 'Chain',
           mermaid: 'graph TD',
-          nodes: [{ id: 'start', kind: 'input' }, { id: 'plan', kind: 'agent' }],
+          nodes: [{ id: 'start', kind: 'input' }, { id: 'plan', kind: 'agent', agent: 'planner' }],
           edges: [{ id: 'start-to-plan', from: 'start', to: 'plan', kind: 'flow' }],
         }],
       },
       runs: [validRun],
     })
     expect(structural?.catalog.workflows[0]?.nodes.map((node) => node.id)).toEqual(['start', 'plan'])
+    expect(structural?.catalog.workflows[0]?.nodes[1]?.agent).toBe('planner')
     expect(structural?.catalog.workflows[0]?.edges).toHaveLength(1)
   })
 

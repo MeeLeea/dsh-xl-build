@@ -1,6 +1,7 @@
 /**
  * Rendered shape of the node detail block: failed nodes expose the error
- * class and attempt count required by the M3 exit criteria.
+ * class and attempt count required by the M3 exit criteria, and the detail
+ * splits into two cards around a named seam.
  */
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
@@ -60,6 +61,7 @@ describe('NodeDetail', () => {
     expect(markup).toContain('report.md')
     expect(markup).not.toContain('dsh-resource://')
     expect(markup).toContain(zh.detailArtifacts)
+    expect(markup).toContain(zh.detailSplitAria)
     expect(markup).not.toContain(zh.detailKeyNoRetry)
   })
 

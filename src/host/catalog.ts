@@ -49,6 +49,7 @@ export function buildCatalog(
           id: node.id,
           kind: node.kind,
           ...node.kind === 'loop' ? { body: node.body } : {},
+          ...node.kind === 'agent' ? { agent: node.agent } : {},
         })),
         edges: entry.document.edges.map((edge) => ({
           id: edge.id,

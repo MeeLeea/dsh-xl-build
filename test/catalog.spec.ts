@@ -137,7 +137,7 @@ describe('buildCatalog', () => {
     const workflow = catalog.workflows.find((entry) => entry.id === 'pipeline')
     expect(workflow?.nodes).toEqual([
       { id: 'start', kind: 'input' },
-      { id: 'plan', kind: 'agent' },
+      { id: 'plan', kind: 'agent', agent: 'planner' },
       { id: 'build', kind: 'loop', body: 'plan' },
     ])
     expect(workflow?.edges).toEqual([

@@ -1,13 +1,14 @@
 /**
- * The xl-build main panel: an in-panel tab strip over three pages —
- * catalog, runs (topology + node detail), and artifacts (run rows, the
- * artifact board, and the selected run's timeline) — plus
- * the selection state shared across pages (active tab, run, node, and the
- * resizable block heights). The panel is root-scoped and carries no Session
- * binding; it renders whatever the injected wire face currently exposes
- * and computes no run state of its own. The title row carries the active
- * page's icon actions on its right: the runs page's chat action embeds the
- * selected run's owner session conversation in the column beside the pages.
+ * The xl-build main panel: an in-panel tab strip over two pages —
+ * catalog, and runs (the run history table, the selected run's artifact
+ * board and timeline as side-by-side cards, its topology, and node
+ * detail) — plus the selection state shared across pages (active tab, run,
+ * node, and the resizable block heights). The panel is root-scoped and
+ * carries no Session binding; it renders whatever the injected wire face
+ * currently exposes and computes no run state of its own. The title row
+ * carries the active page's icon actions on its right: the runs page's
+ * chat action embeds the selected run's owner session conversation in the
+ * column beside the pages.
  *
  * Beside the pages rides an embedded conversation column: the board
  * declares the session-scoped 'xl-build.conversation' child slot on its
@@ -27,13 +28,12 @@ import { parseFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import type { XlBuildKey } from '../locales.ts'
 import type { WireSource, XlBuildRunView, XlBuildView } from '../wire.ts'
 import { ArtifactColumn } from './ArtifactColumn.tsx'
-import { ArtifactsPage } from './ArtifactsPage.tsx'
 import { CatalogPage } from './CatalogPage.tsx'
 import { ColumnResizeHandle } from './ColumnResizeHandle.tsx'
 import { ConversationColumn } from './ConversationColumn.tsx'
 import type { XlBuildColumnWorkspacesFace } from './ConversationColumn.tsx'
 import { EmptyState } from './EmptyState.tsx'
-import { BlockHeightProvider, useBlockHeightStore } from './ResizableBlock.tsx'
+import { BlockLayoutProvider, useBlockLayoutStore } from './ResizableBlock.tsx'
 import { RunsPage } from './RunsPage.tsx'
 import css from './panel.module.css'
 
@@ -100,7 +100,7 @@ export interface XlBuildInjected {
   /**
    * Retains the Session an artifact address names, for the embedded artifact
    * column: the viewer resolves the file against that Session's workspace
-   * (`plan.md` §7.3). The column releases the reference when it closes.
+   * The column releases the reference when it closes.
    */
   readonly retainArtifactSession: (sessionId: SessionId) => SessionReference
   /** Retains one run-owner session in the client; the returned reference pins the embedded conversation column. */
@@ -124,7 +124,7 @@ export type WorkflowPanelProps =
   PropsLocale<'xl-build'>
 
 /** Page ids in tab order. */
-const TAB_ORDER = ['catalog', 'runs', 'artifacts'] as const
+const TAB_ORDER = ['catalog', 'runs'] as const
 
 /** One tab strip entry: locale key and element ids for the ARIA wiring. */
 interface TabDescriptor {
@@ -137,7 +137,6 @@ interface TabDescriptor {
 const TABS: readonly TabDescriptor[] = [
   { id: 'catalog', labelKey: 'tabCatalog', tabId: 'xl-build-tab-catalog', panelId: 'xl-build-panel-catalog' },
   { id: 'runs', labelKey: 'tabRuns', tabId: 'xl-build-tab-runs', panelId: 'xl-build-panel-runs' },
-  { id: 'artifacts', labelKey: 'tabArtifacts', tabId: 'xl-build-tab-artifacts', panelId: 'xl-build-panel-artifacts' },
 ]
 
 /**
@@ -157,10 +156,10 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined)
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | undefined>(undefined)
-  // Every page block height is a layout preference, not run state: the store
-  // survives tab switches (each page unmounts) and shares the topology block
-  // between the catalog preview and the runs page.
-  const blockHeights = useBlockHeightStore()
+  // Every page block height and card split is a layout preference, not run
+  // state: the store survives tab switches (each page unmounts) and shares
+  // the topology block between the catalog preview and the runs page.
+  const blockLayout = useBlockLayoutStore()
   // The graph zoom is a view preference like the window height, so it is
   // shared by both graph pages and survives tab switches and selection
   // changes.
@@ -232,10 +231,10 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     setSelectedNodeId(undefined)
   }
 
-  // Deletion resolves a legacy run's separate run-root session through the
-  // wire's owner map and hands it to the injected archive command; refusal
-  // bubbles to the delete control's inline alert. Runs rooted in their own
-  // conversation never ask for it: their rows render no delete control.
+  // Deletion resolves the run's owner session through the wire's owner map
+  // — a legacy run's separate run-root, or the initiating conversation
+  // itself for a run rooted in it — and hands it to the injected archive
+  // command; refusal bubbles to the delete control's inline alert.
   const deleteRun = async (runId: string): Promise<void> => {
     const owner = wire.runOwners?.get(runId)
     if (owner === undefined) throw new Error(t('deleteRunNoOwner'))
@@ -324,7 +323,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
               ? <EmptyState>{t('emptyNoWorkflows')}</EmptyState>
               : active !== undefined && (
                 <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
-                  <BlockHeightProvider store={blockHeights}>
+                  <BlockLayoutProvider store={blockLayout}>
                     {activeTab === 'catalog' && (
                       <CatalogPage
                         view={view}
@@ -351,22 +350,11 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                           graphZoom={graphZoom}
                           onGraphZoomChange={setGraphZoom}
                           openArtifact={openArtifact}
-                        />
-                        ))}
-                    {activeTab === 'artifacts' && (run === undefined
-                      ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
-                      : (
-                        <ArtifactsPage
-                          view={view}
-                          run={run}
-                          onSelectRun={selectRun}
                           runOwners={wire.runOwners}
                           onDeleteRun={deleteRun}
-                          t={t}
-                          onOpen={openArtifact}
                         />
-                      ))}
-                  </BlockHeightProvider>
+                        ))}
+                  </BlockLayoutProvider>
                 </div>
               )}
         </div>

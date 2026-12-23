@@ -1,7 +1,7 @@
 /**
  * The workflow's cross-run distilled memory: one bounded Markdown file per workflow id.
  *
- * The file is the only source of truth (plan.md §6.8): a run reads it once at start
+ * The file is the only source of truth: a run reads it once at start
  * and injects it only through the `{{memory}}` template reference and the
  * `context: { from: 'memory' }` preamble; after the run ends one curation activation
  * rewrites it wholesale. A missing file or a disabled switch yields the empty string

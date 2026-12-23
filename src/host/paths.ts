@@ -3,8 +3,8 @@
  * references recorded in `node-end.artifacts` and the run summary.
  *
  * `path` on every reference is a `dsh-resource://file/…` address generated
- * here, so the client opens artifacts without ever assembling a path
- * (`plan.md` §7.3). The address is session-scoped: a path inside the run's
+ * here, so the client opens artifacts without ever assembling a path. The
+ * address is session-scoped: a path inside the run's
  * working directory resolves against that session's workspace root, and a
  * path outside it stays absolute inside the same session's address, which
  * the host still resolves.

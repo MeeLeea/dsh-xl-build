@@ -1,5 +1,5 @@
 /**
- * M1 acceptance (doc/impl-plan.md §3.2 M1-6): one real model turn resolves a
+ * One real model turn resolves a
  * `@subagent` mention, calls `xl_agent_run`, and the child's completion is
  * delivered back into the parent session; `/workflow list` runs the real
  * command path. Self-skips without DEEPSEEK_API_KEY.

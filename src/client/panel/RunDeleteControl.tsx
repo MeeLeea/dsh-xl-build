@@ -1,11 +1,12 @@
 /**
  * Two-step inline delete for one run's session. Deletion is archiving: the
  * first click only arms the confirmation, the second asks the shell to
- * archive the run's run-root session, and a failure surfaces as an inline
- * alert the next interaction clears. Without an owner session the control
- * renders nothing: either the run's records reached the client without
- * their journal owner, or the run is rooted in its own conversation, which
- * the panel never archives — in both cases there is nothing to delete.
+ * archive the run's owner session — a legacy run's separate run-root, or
+ * the conversation that roots a conversation-rooted run — and a failure
+ * surfaces as an inline alert the next interaction clears. Without an owner
+ * session the control renders nothing: the run's records reached the client
+ * without their journal owner, and deleting the wrong session is worse
+ * than deleting nothing.
  */
 import { useState } from 'react'
 import type { ReactNode } from 'react'

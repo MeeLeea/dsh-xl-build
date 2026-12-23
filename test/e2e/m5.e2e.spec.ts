@@ -1,5 +1,5 @@
 /**
- * M5 acceptance (doc/impl-plan.md §3.6 M5-3): the same workflow runs twice for
+ * The same workflow runs twice for
  * real. The first run's curation distills a memory file; the second run
  * injects it through both channels, and the injected text is fully
  * reconstructable from the second run's node-input record. Self-skips without

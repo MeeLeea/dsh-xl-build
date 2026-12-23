@@ -72,7 +72,7 @@ export type ArtifactBaseline = ReadonlyMap<string, ArtifactBaselineEntry>
  *
  * When `persistRuns` is false nothing writes to the run directory: the journal
  * stays unwritten and node outputs are not produced, so the run view degrades
- * to digests exactly as `plan.md` §6.5 requires. Declared-artifact scanning is
+ * to digests. Declared-artifact scanning is
  * read-only against the run cwd and works in both modes: the files it links
  * were written by the nodes themselves, not by this store. Handoff manifests
  * are kept in memory in both modes so the artifact index is always available.

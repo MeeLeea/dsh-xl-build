@@ -102,8 +102,8 @@ Workflow documents live under `workflowsDir`; the `/workflow` command (`list` / 
 ## Known limitations
 
 - **Memory is per workflow.** Long-term memory is one `<workflowId>.md` file, read only by workflow runs and distilled by one curation activation after each settled run; the `xl_agent_run` tool and @-mention paths never read or write memory (`doc/user-guide.md` covers the mechanism and its cost).
-- **No resume.** A run interrupted mid-graph does not restart from its journal yet (`plan.md` §6.5 leaves the boundary to a later scope).
-- **No PTC export.** The one-way compile of pure-agent topologies to the built-in `workflow` engine (`plan.md` G13) is not provided; the plugin never registers `ctx.workflowEngine`.
+- **No resume.** A run interrupted mid-graph does not restart from its journal yet.
+- **No PTC export.** The one-way compile of pure-agent topologies to the built-in `workflow` engine is not provided; the plugin never registers `ctx.workflowEngine`.
 - **Live-run acceptance is manual.** `dsh plugin add`, a real `/workflow run`, and board observation need an installed dsh with a model; the mechanical surface (build, unit tests, the Python compile path) runs in `npm run build`.
 - `lib/` is build output; a fresh clone must run `npm install` before `npm run build`.
 
@@ -136,7 +136,5 @@ src/client          # TypeScript client sources
 py/                 # bundled Python DSL package (xl_build); ships in npm files
 tools/              # build pipeline: clean-build, build, run-tests
 test/               # node:test contracts (*.test.js) + vitest specs (*.spec.ts)
-doc/plan.md         # design authority
-doc/impl-plan.md    # construction plan (task order and acceptance)
 doc/user-guide.md   # usage guide: install, entry points, artifacts, Config table
 ```

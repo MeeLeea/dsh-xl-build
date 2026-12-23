@@ -152,6 +152,8 @@ const CatalogWorkflowViewSchema = z.object({
     id: z.string(),
     kind: z.string(),
     body: z.string().optional(),
+    /** Agent spec id; present on agent nodes only, rendered as the node's corner mark. */
+    agent: z.string().optional(),
   })).default([]),
   /** Structural edge list of the catalogued document; empty for catalogs persisted before it existed. */
   edges: z.array(z.object({

@@ -173,6 +173,35 @@ it('clips a long node label, exposes the full id as a title, and ellipsises it',
   expect(markup).toContain('\u2026')
 })
 
+it('pins the agent id to the node bottom-right corner and ellipsises it', () => {
+  const box = layoutWorkflow(
+    [
+      { id: 'start', kind: 'input' },
+      { id: 'research', kind: 'agent', agent: 'researcher' },
+      { id: 'plan', kind: 'agent', agent: 'cmodel-' + 'x'.repeat(40) },
+    ],
+    [
+      { id: 'e1', from: 'start', to: 'research', kind: 'flow' },
+      { id: 'e2', from: 'research', to: 'plan', kind: 'flow' },
+    ],
+  )
+  const { container } = render(<WorkflowGraph layout={box} ariaLabel="board" />)
+  // Non-agent nodes carry no corner mark.
+  expect(mustQuery(container, '[data-node-id="start"]').querySelector('text[class*="nodeAgentLabel"]')).toBeNull()
+  const research = box.nodes.find((node) => node.id === 'research')
+  if (research === undefined) throw new Error('missing research node')
+  const mark = mustQuery(mustQuery(container, '[data-node-id="research"]'), 'text[class*="nodeAgentLabel"]')
+  expect(mark.textContent).toBe('researcher')
+  // The mark anchors to the box's bottom-right corner and clips like the center label.
+  expect(mark.getAttribute('text-anchor')).toBe('end')
+  expect(mark.getAttribute('x')).toBe(String(research.x + research.width - 4))
+  expect(mark.getAttribute('y')).toBe(String(research.y + research.height - 7))
+  expect(mark.getAttribute('clip-path')).toBe('url(#xl-node-clip-1)')
+  // A long agent id middle-ellipsises to the corner budget.
+  const longMark = mustQuery(mustQuery(container, '[data-node-id="plan"]'), 'text[class*="nodeAgentLabel"]')
+  expect(longMark.textContent).toContain('\u2026')
+})
+
 it('staggers labels of edges sharing a midpoint', () => {
   const box = layoutWorkflow(
     [

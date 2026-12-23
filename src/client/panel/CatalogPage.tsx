@@ -5,9 +5,11 @@
  * agent's system prompt in the panel's side column (the panel shell mounts
  * the lazy column over the read-only CodeMirror editor the file viewer
  * shares), so no prompt panel takes page space.
- * Each workflow card carries its own Mermaid export and selects the
- * structure preview — the catalog graph in the topology block the runs page
- * shares.
+ * The workflow block tiles the saved workflows as a wrapping grid of
+ * landscape cards; a card carries only the workflow's name and its node and
+ * edge counts, and selects the structure preview below, whose canvas pins
+ * the Mermaid export to its top-right corner and marks each agent node with
+ * its agent id.
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
@@ -132,7 +134,12 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
   // the page never opens without a structure.
   const selected = workflows.find((workflow) => workflow.id === props.selectedWorkflowId) ?? workflows[0]
   const layout = selected === undefined ? undefined : layoutWorkflow(
-    selected.nodes.map((node) => ({ id: node.id, kind: node.kind, ...node.body !== undefined ? { body: node.body } : {} })),
+    selected.nodes.map((node) => ({
+      id: node.id,
+      kind: node.kind,
+      ...node.body !== undefined ? { body: node.body } : {},
+      ...node.agent !== undefined ? { agent: node.agent } : {},
+    })),
     selected.edges.map((edge) => ({ id: edge.id, from: edge.from, to: edge.to, kind: edge.kind })),
   )
   const graphScrollRef = useGraphZoom(props.graphZoom, props.onGraphZoomChange)
@@ -189,21 +196,18 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
                   key={workflow.id}
                   className={workflow.id === selected?.id ? `${css.catalogCard} ${css.catalogCardActive}` : css.catalogCard}
                 >
-                  <div className={css.catalogCardHead}>
-                    <button
-                      type="button"
-                      className={css.catalogCardButton}
-                      aria-pressed={workflow.id === selected?.id}
-                      aria-label={t('catalogWorkflowAria', { name: workflow.name })}
-                      onClick={() => { props.onSelectWorkflow(workflow.id) }}
-                    >
-                      <span className={css.catalogCardName}>{workflow.name}</span>
-                      <span className={css.catalogCardMeta}>
-                        {workflow.id} · {t('cardMemberCount', { count: workflow.nodes.length })} · {t('catalogEdgeCount', { count: workflow.edges.length })}
-                      </span>
-                    </button>
-                    <ExportMermaid mermaid={workflow.mermaid} filename={workflow.id + '.mmd'} t={t} />
-                  </div>
+                  <button
+                    type="button"
+                    className={css.catalogCardButton}
+                    aria-pressed={workflow.id === selected?.id}
+                    aria-label={t('catalogWorkflowAria', { name: workflow.name })}
+                    onClick={() => { props.onSelectWorkflow(workflow.id) }}
+                  >
+                    <span className={css.catalogCardName}>{workflow.name}</span>
+                    <span className={css.catalogCardMeta}>
+                      {t('cardMemberCount', { count: workflow.nodes.length })} · {t('catalogEdgeCount', { count: workflow.edges.length })}
+                    </span>
+                  </button>
                 </li>
               ))}
             </ul>
@@ -213,24 +217,32 @@ export function CatalogPage(props: CatalogPageProps): ReactNode {
       {selected !== undefined && layout !== undefined && (
         <>
           <div className={css.heading}>{t('catalogStructureHeading')}</div>
-          <ResizableBlock
-            id="graph"
-            ariaLabel={t('resizeGraph')}
-            hint={t('resizeBlockHint')}
-            defaultHeight={GRAPH_WINDOW_DEFAULT_HEIGHT}
-            minHeight={GRAPH_WINDOW_MIN_HEIGHT}
-            maxHeight={GRAPH_WINDOW_MAX_HEIGHT}
-            className={css.graphWindow}
-            bodyClassName={css.graphScroll}
-            bodyRef={graphScrollRef}
-          >
-            <WorkflowGraph
-              layout={layout}
-              zoom={props.graphZoom}
-              ariaLabel={t('topologyAriaLabel')}
-              truncatedMark={t('truncatedMark')}
-            />
-          </ResizableBlock>
+          <div className={css.graphBlockWrap}>
+            <ResizableBlock
+              id="graph"
+              ariaLabel={t('resizeGraph')}
+              hint={t('resizeBlockHint')}
+              defaultHeight={GRAPH_WINDOW_DEFAULT_HEIGHT}
+              minHeight={GRAPH_WINDOW_MIN_HEIGHT}
+              maxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+              className={css.graphWindow}
+              bodyClassName={css.graphScroll}
+              bodyRef={graphScrollRef}
+            >
+              <WorkflowGraph
+                layout={layout}
+                zoom={props.graphZoom}
+                ariaLabel={t('topologyAriaLabel')}
+                truncatedMark={t('truncatedMark')}
+              />
+            </ResizableBlock>
+            {/* The Mermaid export rides the canvas's top-right corner — one
+                overlay for the selected workflow, pinned while the graph
+                scrolls underneath it. */}
+            <div className={css.graphTools}>
+              <ExportMermaid mermaid={selected.mermaid} filename={selected.id + '.mmd'} t={t} />
+            </div>
+          </div>
         </>
       )}
     </>

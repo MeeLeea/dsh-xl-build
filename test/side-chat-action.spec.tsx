@@ -104,7 +104,7 @@ describe('Runs page side-chat action', () => {
   it('shows on the runs page only', () => {
     renderPanel(wireOf(runFixture('run-1-aaaaaaaa'), new Map([['run-1-aaaaaaaa', OWNER]])))
     expect(chatAction()).not.toBeNull()
-    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabCatalog }))
     expect(chatAction()).toBeNull()
     fireEvent.click(screen.getByRole('tab', { name: zh.tabRuns }))
     expect(chatAction()).not.toBeNull()

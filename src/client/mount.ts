@@ -463,10 +463,10 @@ function registerUi(ctx: ClientContext): void {
       // scopes the picker to the bound session's workspace.
       sessions: ctx.sessions,
       workspaces,
-      // Deletion is archiving: the durable archive set hides a legacy run's
-      // separate run-root session (and the run itself through the wire's
-      // owner filter) while stopping any work it still has in flight. Runs
-      // rooted in their own conversation never reach this command.
+      // Deletion is archiving: the durable archive set hides the run's owner
+      // session (and the run itself through the wire's owner filter) while
+      // stopping any work it still has in flight — the owner is a legacy
+      // run's separate run-root or the conversation that roots the run.
       archiveRunSession: (sessionId: SessionId) => {
         if (workspaces === undefined) {
           return Promise.reject(new Error('xl-build: workspaces service is unavailable'))

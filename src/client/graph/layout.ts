@@ -23,6 +23,8 @@ export interface LayoutNodeInput {
   readonly kind: string
   /** Entry node of the body, present on loop nodes only. */
   readonly body?: string
+  /** Agent spec id, present on agent nodes only; rendered as the node's corner mark. */
+  readonly agent?: string
 }
 
 /** One edge of the layout input; endpoints outside the subset drop the edge. */
@@ -43,6 +45,8 @@ export interface LayoutPoint {
 export interface PlacedNode {
   readonly id: string
   readonly kind: string
+  /** Agent spec id carried from the input; rendered as the node's corner mark. */
+  readonly agent?: string
   /** Topological layer index, 0 at the left edge. */
   readonly layer: number
   readonly x: number
@@ -143,6 +147,7 @@ function placeNodes(nodes: readonly LayoutNodeInput[], layer: Map<string, number
     return {
       id: node.id,
       kind: node.kind,
+      ...node.agent !== undefined ? { agent: node.agent } : {},
       layer: layerIndex,
       x: ORIGIN_X + layerIndex * (NODE_WIDTH + GAP_X),
       y: ORIGIN_Y + row * (NODE_HEIGHT + GAP_Y),

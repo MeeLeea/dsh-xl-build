@@ -1,5 +1,5 @@
 /**
- * M2 acceptance (doc/impl-plan.md test table): a real model runs the 3-node
+ * A real model runs the 3-node
  * chain through the engine — run input feeds the agent node, the agent output
  * reaches the output node, and the journal records the graph order.
  * Self-skips without DEEPSEEK_API_KEY.

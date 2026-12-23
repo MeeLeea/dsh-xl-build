@@ -221,7 +221,7 @@ describe('WorkflowPanel artifact wiring', () => {
     // Nothing is retained or rendered until an artifact link is followed.
     expect(container.querySelector('[data-xl-build-artifact]')).toBeNull()
     expect(retain).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    // The runs page opens by default; its artifact board card carries the link.
     fireEvent.click(screen.getByRole('button', { name: 'one.md' }))
 
     const column = await waitFor(() => {
@@ -229,8 +229,8 @@ describe('WorkflowPanel artifact wiring', () => {
       expect(found).not.toBeNull()
       return found!
     })
-    // The board stays put: the artifacts page is still on screen beside the column.
-    expect(screen.getByRole('tab', { name: zh.tabArtifacts }).getAttribute('aria-selected')).toBe('true')
+    // The board stays put: the runs page is still on screen beside the column.
+    expect(screen.getByRole('tab', { name: zh.tabRuns }).getAttribute('aria-selected')).toBe('true')
     expect(retain).toHaveBeenCalledExactlyOnceWith('session-1')
     await waitFor(() => {
       expect(column.querySelector('[data-session="session-1"] [data-factory="xl-build.file-view"]')?.textContent).toBe(ADDRESS)

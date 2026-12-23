@@ -138,6 +138,19 @@
   pointer-events: none;
 }
 
+/* Agent spec id pinned to a node's bottom-right corner; secondary tone so
+   it reads as metadata next to the node id. */
+.nodeAgentLabel {
+  fill: var(--dsw-alias-label-secondary);
+  /* The corner mark runs three points below the content font. */
+  font-size: calc(var(--dsh-content-font-size, 14px) - 3px);
+  /* Italic sets the agent id apart from the node id it annotates. */
+  font-style: italic;
+  /* Glyphs never take the group's status stroke (see nodeLabel). */
+  stroke: none;
+  pointer-events: none;
+}
+
 .loop {
   stroke-dasharray: 5 3;
 }

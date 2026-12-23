@@ -8,7 +8,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BlockHeightProvider, ResizableBlock, useBlockHeightStore } from '../src/client/panel/ResizableBlock.tsx'
+import { BlockLayoutProvider, ResizableBlock, useBlockLayoutStore } from '../src/client/panel/ResizableBlock.tsx'
 import css from '../src/client/panel/panel.module.css'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -25,9 +25,9 @@ function drag(handle: HTMLElement, fromY: number, dy: number): void {
 
 /** Shell owning the store, like WorkflowPanel; `show` unmounts the block. */
 function Shell(props: { show: boolean }): ReactElement {
-  const store = useBlockHeightStore()
+  const store = useBlockLayoutStore()
   return (
-    <BlockHeightProvider store={store}>
+    <BlockLayoutProvider store={store}>
       {props.show
         ? (
           <ResizableBlock id="a" ariaLabel="resize" hint="hint" defaultHeight={200}>
@@ -35,7 +35,7 @@ function Shell(props: { show: boolean }): ReactElement {
           </ResizableBlock>
         )
         : null}
-    </BlockHeightProvider>
+    </BlockLayoutProvider>
   )
 }
 

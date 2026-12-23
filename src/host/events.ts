@@ -9,7 +9,7 @@
  * stored representation; the zod schemas below are the owner validation the
  * durable-record contract requires before a restored payload is trusted.
  *
- * `plan.md` §5.5 lists the record names; this module adds `catalog`, because a
+ * This module adds `catalog`, because a
  * Session projection can only fold logged events and the client `@` source
  * reads the agent/workflow catalog from that projection.
  */
@@ -135,6 +135,8 @@ export const CatalogWorkflowNodeSchema = z.object({
   kind: z.string(),
   /** Entry node of the loop body; present on loop nodes only. */
   body: z.string().optional(),
+  /** Agent spec id; present on agent nodes only, rendered as the node's corner mark. */
+  agent: z.string().optional(),
 })
 export type CatalogWorkflowNode = z.infer<typeof CatalogWorkflowNodeSchema>
 

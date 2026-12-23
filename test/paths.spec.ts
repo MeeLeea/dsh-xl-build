@@ -1,5 +1,5 @@
 /**
- * Artifact registration (`plan.md` §7.3): every reference carries a
+ * Artifact registration: every reference carries a
  * host-generated `dsh-resource://` address, and an absolute path always
  * stays absolute inside the session-scoped address — the address names the
  * same file after the Session's directory moves — while a relative path
