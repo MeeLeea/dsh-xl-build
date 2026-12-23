@@ -6,7 +6,7 @@ import { parseWssideChatAddress, wssideChatAddress } from '../src/client/wsside/
 import { ChatTab, type WsSideChatTabProps } from '../src/client/wsside/chat/ChatTab.tsx'
 import { PickerTab, type WsSidePickerTabProps } from '../src/client/wsside/chat/PickerTab.tsx'
 import { zh, type WsSideKey } from '../src/client/wsside/locales.ts'
-import type { WsSideWorkspacesFace, WsSideWorkspaceSnapshot } from '../src/client/wsside/workspaces.ts'
+import type { WorkspacesFace, WorkspacesSnapshot } from '../src/client/shared/workspaces.ts'
 
 /** Interpolating zh translator, like the real locale service's bound t. */
 const t = (key: WsSideKey, params?: Record<string, string | number>): string => {
@@ -15,7 +15,7 @@ const t = (key: WsSideKey, params?: Record<string, string | number>): string => 
   return template.replace(/\{(\w+)\}/g, (_, name: string) => String(params[name]))
 }
 
-const WORKSPACES: WsSideWorkspaceSnapshot = {
+const WORKSPACES: WorkspacesSnapshot = {
   items: [
     { workspaceId: 'ws-1', title: '主工作区', path: 'D:/work/main', sessionIds: ['session-1', 'session-2'] },
     { workspaceId: 'ws-2', title: '发布区', path: 'D:/work/release', sessionIds: [] },
@@ -23,7 +23,7 @@ const WORKSPACES: WsSideWorkspaceSnapshot = {
   state: 'idle',
 }
 
-const faceOf = (snapshot: WsSideWorkspaceSnapshot): WsSideWorkspacesFace => ({
+const faceOf = (snapshot: WorkspacesSnapshot): WorkspacesFace => ({
   list: { getSnapshot: () => snapshot, subscribe: () => () => {} },
 })
 

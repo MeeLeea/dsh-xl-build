@@ -11,6 +11,7 @@
 import { useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import { messageOf } from '../shared/message.ts'
 import css from './panel.module.css'
 
 /** Props the run rows pass to the delete control. */
@@ -53,7 +54,7 @@ export function RunDeleteControl(props: RunDeleteControlProps): ReactNode {
       // reset only matters when the host archived without a list refresh.
       setConfirming(false)
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
+      setError(messageOf(failure))
     } finally {
       setPending(false)
     }

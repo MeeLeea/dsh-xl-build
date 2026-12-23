@@ -32,10 +32,11 @@ import { XlBuildIcon } from './XlBuildIcon.tsx'
 import { registerAskSubmitter, unregisterAskSubmitter } from './ask-submit.ts'
 import { NS, en, zh, type XlBuildKey } from './locales.ts'
 import { CATALOG_PROJECTION_KEY, catalogAgentsFromProjection, createMentionSource } from './mention.ts'
+import type { WorkspacesFace } from './shared/workspaces.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { xlBuildRunDefinition } from './run-card/definition.ts'
 import { XlBuildRunCard } from './run-card/XlBuildRunCard.tsx'
-import { XlBuildConversationSlotPanel, type XlBuildColumnWorkspaceItem } from './panel/ConversationColumn.tsx'
+import { XlBuildConversationSlotPanel } from './panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from './panel/WorkflowPanel.tsx'
 import { parseXlBuildView, type WireSource, type XlBuildView, type XlBuildWire } from './wire.ts'
 import { registerWsSide, WS_SIDE_INJECT } from './wsside/mount.ts'
@@ -49,24 +50,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     /** xl-build panel copy. */
     'xl-build': XlBuildKey
   }
-}
-
-/**
- * Narrow structural type of the workspaces client service the wire and the
- * conversation column read. The plugin carries no dependency on the
- * workspace-controller package, so the face is described by the members it
- * uses — the same structural-discovery rule the host applies to
- * `userQuestions` and `workspaceRegistry`.
- */
-interface XlBuildWorkspacesFace {
-  readonly list: {
-    getSnapshot(): {
-      readonly items?: readonly XlBuildColumnWorkspaceItem[] | undefined
-      readonly archivedSessionIds?: readonly string[] | undefined
-    }
-    subscribe?: (listener: () => void) => () => void
-  }
-  archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
 }
 
 /** Client services the xl-build UI injects. */
@@ -91,7 +74,7 @@ const LIST_REFRESH_INTERVAL_MS = 5000
  * the archive filter the wire applies and the session-archive command.
  * @returns an observable wire for the panel's useSyncExternalStore.
  */
-function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace | undefined): WireSource {
+function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undefined): WireSource {
   const listeners = new Set<() => void>()
   let stopList: (() => void) | undefined
   let stopArchived: (() => void) | undefined
@@ -432,7 +415,7 @@ function registerUi(ctx: ClientContext): void {
     agentsFor: (sessionId) => catalogAgentsFromProjection(readCatalog(ctx, sessionId)),
     section: () => t('mentionSection'),
   })), 'client-ui-xl-build: @ source')
-  const workspaces = ctx.get('workspaces') as XlBuildWorkspacesFace | undefined
+  const workspaces = ctx.get('workspaces') as WorkspacesFace | undefined
   const wire = createWireSource(ctx, workspaces)
   // The artifact column retains the file's Session the same way, without a
   // facet: the embedded viewer reads through the workspace-files Remote, which
@@ -468,7 +451,7 @@ function registerUi(ctx: ClientContext): void {
       // stopping any work it still has in flight — the owner is a legacy
       // run's separate run-root or the conversation that roots the run.
       archiveRunSession: (sessionId: SessionId) => {
-        if (workspaces === undefined) {
+        if (workspaces?.archiveSession === undefined) {
           return Promise.reject(new Error('xl-build: workspaces service is unavailable'))
         }
         return workspaces.archiveSession(sessionId, { stopActivity: true })

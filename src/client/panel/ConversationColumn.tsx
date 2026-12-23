@@ -31,7 +31,9 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import { FixedChatConversationView } from '../wsside/chat/ChatTab.tsx'
+import { SessionContentSlot } from '../shared/SessionContentSlot.tsx'
+import { messageOf } from '../shared/message.ts'
+import { useWorkspacesSnapshot, type WorkspacesFace } from '../shared/workspaces.ts'
 import css from './panel.module.css'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
@@ -63,49 +65,14 @@ export type XlBuildConversationSlotPanelProps =
   PropsRuntime<'xl-build.conversation'> & PropsRenderFactories
 
 /**
- * Render the embedded conversation body: the host's `conversation.content`
- * factory in embedded variant, pinned to the fixed chat view.
+ * Render the embedded conversation body through the shared slot content: the
+ * host's `conversation.content` factory in embedded variant, pinned to the
+ * fixed chat view.
  * @param props - session standard props plus render factories.
  * @returns the embedded Conversation occurrence for the bound session.
  */
 export function XlBuildConversationSlotPanel(props: XlBuildConversationSlotPanelProps): ReactNode {
-  const { sessionId, onWorkspaceSelected } = props
-  const session = props.useSession((value) => value)
-  const conversation = props.useConversation((value) => value)
-  // Settling/hero/active mirrors the center conversation shell: a retained
-  // session starts as loading, so the first frames render the settling
-  // skeleton instead of a flash of empty content.
-  const active = conversation.activeTargets.size > 0 || (!session.blank && !session.awaitingFirstTurn) || session.running
-  const shellPhase = active ? 'active' : session.promptAttempted ? 'engaging' : 'blank'
-  const summaryBlank = props.useSessions((state) => state.byId[sessionId]?.blank)
-  const settling = shellPhase === 'blank' && session.openState === 'loading' && summaryBlank !== true
-  const hero = shellPhase === 'blank' && (session.openState === 'open' || summaryBlank === true)
-  const phase = settling ? 'settling' : hero ? 'hero' : 'active'
-  return props.renderFactorySlot('conversation.content', { variant: 'embedded', phase, hero, onWorkspaceSelected }, {
-    slots: { views: FixedChatConversationView },
-  })
-}
-
-/** One workspace the picker may scope its session list to. */
-export interface XlBuildColumnWorkspaceItem {
-  readonly workspaceId: WorkspaceId
-  readonly sessionIds: readonly SessionId[]
-}
-
-/**
- * Narrow structural type of the workspaces client service the column reads.
- * The plugin carries no workspace-controller dependency, so the face is
- * described by the members it uses — the same structural-discovery rule the
- * mount applies to its own workspaces face.
- */
-export interface XlBuildColumnWorkspacesFace {
-  readonly list: {
-    getSnapshot(): {
-      readonly items?: readonly XlBuildColumnWorkspaceItem[] | undefined
-      readonly archivedSessionIds?: readonly string[] | undefined
-    }
-    subscribe?: (listener: () => void) => () => void
-  }
+  return <SessionContentSlot {...props} />
 }
 
 /** Props the panel shell passes to the embedded conversation column. */
@@ -118,7 +85,7 @@ export type ConversationColumnProps =
     /** Session client: the picker lists, creates, and re-catalogues sessions through it. */
     readonly sessions: ISessions
     /** Workspaces face, when the host provides one; it scopes the picker to the bound session's workspace. */
-    readonly workspaces: XlBuildColumnWorkspacesFace | undefined
+    readonly workspaces: WorkspacesFace | undefined
     /** Rebinds the column to another session; the picker and the create action call it. */
     readonly onBindSession: (sessionId: SessionId) => void
     /** Header title naming the bound run; absent for a session no run owns. */
@@ -132,11 +99,6 @@ export type ConversationColumnProps =
     /** Host session-area component, handed down by the panel shell; absent on hosts without the contract. */
     readonly SessionProvider: SessionProviderComponent | undefined
   }
-
-/** Reduce an unknown rejection to displayable text, like the ws-side picker. */
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
-}
 
 /**
  * Render the embedded conversation column: header (title, session
@@ -178,12 +140,12 @@ export function ConversationColumn(props: ConversationColumnProps): ReactNode {
   const summary = sessionList.byId[sessionId]
 
   // The picker scope: the workspace holding the bound session, when the
-  // workspaces face lists one; the whole session list otherwise. The
-  // workspaces snapshot is read during render — it changes together with the
-  // session list, whose subscription already re-renders the column.
-  const workspacesSnapshot = props.workspaces?.list.getSnapshot()
-  const workspace = workspacesSnapshot?.items?.find((item) => item.sessionIds.includes(sessionId))
-  const archived = new Set(workspacesSnapshot?.archivedSessionIds ?? [])
+  // workspaces face lists one; the whole session list otherwise. The shared
+  // hook subscribes to the workspaces list, so an archive or a workspace move
+  // re-renders the column even before the session list changes.
+  const workspacesSnapshot = useWorkspacesSnapshot(props.workspaces)
+  const workspace = workspacesSnapshot.items?.find((item) => item.sessionIds.includes(sessionId))
+  const archived = new Set(workspacesSnapshot.archivedSessionIds ?? [])
   const candidateIds = workspace !== undefined
     ? workspace.sessionIds.filter((id) => sessionList.byId[id] !== undefined && !archived.has(id))
     : sessionList.ids.filter((id) => !archived.has(id))

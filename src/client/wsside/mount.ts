@@ -15,11 +15,11 @@ import type { WorkspaceSelectedHandler } from '@deepseek-ai/dsh-client-ui-conver
 import type { ResourceProvider } from '@deepseek-ai/dsh-client-resources/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
+import { type WorkspacesFace } from '../shared/workspaces.ts'
 import { type WsSideChatResource, WS_SIDE_ADDRESS, parseWssideChatAddress } from './address.ts'
 import { ChatTab, WsSideConversationSlotPanel } from './chat/ChatTab.tsx'
 import { PickerTab } from './chat/PickerTab.tsx'
 import { type WsSideKey, NS, en, zh } from './locales.ts'
-import { type WsSideWorkspacesFace } from './workspaces.ts'
 
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
   interface SessionReferenceSourceMap {
@@ -110,7 +110,7 @@ export function wssideChatResourceProvider(sessions: ISessions): ResourceProvide
 export function registerWsSide(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ws-side: locale')
   const t = ctx.locale.bind(NS)
-  const workspaces = ctx.get('workspaces') as WsSideWorkspacesFace | undefined
+  const workspaces = ctx.get('workspaces') as WorkspacesFace | undefined
   ctx.effect(() => ctx.resources.register(wssideChatResourceProvider(ctx.sessions)), 'ws-side: chat resources')
   ctx.effect(() => ctx.sidebarRightTabs.register({
     id: WS_SIDE_TAB_ID,

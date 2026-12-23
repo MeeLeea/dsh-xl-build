@@ -4,7 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
-import { ConversationColumn, type XlBuildColumnWorkspacesFace } from '../src/client/panel/ConversationColumn.tsx'
+import { ConversationColumn } from '../src/client/panel/ConversationColumn.tsx'
+import type { WorkspacesFace } from '../src/client/shared/workspaces.ts'
 import { zh, type XlBuildKey } from '../src/client/locales.ts'
 
 const t = (key: XlBuildKey, params?: Record<string, string | number>): string => {
@@ -57,7 +58,7 @@ function sessionsFace(options: { created?: SessionId, createError?: Error } = {}
 function workspacesFace(
   items: { workspaceId: string, sessionIds: SessionId[] }[],
   archived: string[] = [],
-): XlBuildColumnWorkspacesFace {
+): WorkspacesFace {
   const snapshot = { items, archivedSessionIds: archived }
   return { list: { getSnapshot: () => snapshot, subscribe: () => () => undefined } }
 }

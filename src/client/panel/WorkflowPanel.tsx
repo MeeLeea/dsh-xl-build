@@ -26,14 +26,14 @@ import type { ISessions, SessionReference } from '@deepseek-ai/dsh-api-session-c
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { parseFileAddress } from '@deepseek-ai/dsh-util-workspace-path'
 import type { XlBuildKey } from '../locales.ts'
+import type { WorkspacesFace } from '../shared/workspaces.ts'
 import type { WireSource, XlBuildRunView, XlBuildView } from '../wire.ts'
 import { ArtifactColumn } from './ArtifactColumn.tsx'
 import { CatalogPage } from './CatalogPage.tsx'
-import { ColumnResizeHandle } from './ColumnResizeHandle.tsx'
 import { ConversationColumn } from './ConversationColumn.tsx'
-import type { XlBuildColumnWorkspacesFace } from './ConversationColumn.tsx'
 import { EmptyState } from './EmptyState.tsx'
 import { BlockLayoutProvider, useBlockLayoutStore } from './ResizableBlock.tsx'
+import { ResizeHandle } from './ResizeHandle.tsx'
 import { RunsPage } from './RunsPage.tsx'
 import css from './panel.module.css'
 
@@ -108,7 +108,7 @@ export interface XlBuildInjected {
   /** Session client: the conversation column lists, creates, and rebinds sessions through it. */
   readonly sessions: ISessions
   /** Workspaces face, when the host provides one; it scopes the column's session picker. */
-  readonly workspaces: XlBuildColumnWorkspacesFace | undefined
+  readonly workspaces: WorkspacesFace | undefined
   /** Archives (deletes) one legacy run's separate run-root session, stopping its live work. */
   readonly archiveRunSession: (sessionId: SessionId) => Promise<void>
 }
@@ -360,7 +360,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
         </div>
         {chatSessionId !== undefined && (
           <>
-            <ColumnResizeHandle
+            <ResizeHandle
+              orientation="x"
               ariaLabel={t('resizeChatColumn')}
               value={chatWidth}
               min={CHAT_COLUMN_MIN_WIDTH}
@@ -384,7 +385,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
         )}
         {artifact !== undefined && (
           <>
-            <ColumnResizeHandle
+            <ResizeHandle
+              orientation="x"
               ariaLabel={t('resizeArtifactColumn')}
               value={artifactWidth}
               min={ARTIFACT_COLUMN_MIN_WIDTH}
@@ -405,7 +407,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
         )}
         {promptAgent !== undefined && (
           <>
-            <ColumnResizeHandle
+            <ResizeHandle
+              orientation="x"
               ariaLabel={t('resizePromptColumn')}
               value={promptWidth}
               min={PROMPT_COLUMN_MIN_WIDTH}
