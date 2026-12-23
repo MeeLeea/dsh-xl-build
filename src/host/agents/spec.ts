@@ -9,6 +9,9 @@
  */
 import { z } from 'zod'
 
+/** Placeholder in an agent prompt that marks where the workflow convention text goes. */
+export const AGENT_CONVENTION_PLACEHOLDER = '{{agent.convention}}'
+
 export const AgentSpecSchema = z.object({
   /** Stable lowercase identifier used by tools, `@` mentions, and workflow nodes. */
   id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/),
@@ -16,7 +19,11 @@ export const AgentSpecSchema = z.object({
   name: z.string().min(1),
   /** One-line capability summary; never the prompt itself. */
   description: z.string().min(1),
-  /** System prompt delivered to the child activation. */
+  /**
+   * System prompt delivered to the child activation. `{{agent.convention}}`
+   * marks where the workflow convention goes (at most once; see
+   * `convention.ts`).
+   */
   prompt: z.string().min(1),
   /** Registered subagent provider name (`spawn`, `fork`, ...). */
   provider: z.string().default('spawn'),
@@ -34,8 +41,17 @@ export const AgentSpecSchema = z.object({
   readOnly: z.boolean().default(true),
   /** Plugin-owned timeout for one activation, in milliseconds. */
   timeoutMs: z.number().int().positive().default(600_000),
-  /** JSON schema the child result must satisfy. */
-  outputSchema: z.record(z.string(), z.unknown()).optional(),
+ /** JSON schema the child result must satisfy. */
+ outputSchema: z.record(z.string(), z.unknown()).optional(),
+}).superRefine((spec, ctx) => {
+  const placeholders = spec.prompt.split(AGENT_CONVENTION_PLACEHOLDER).length - 1
+  if (placeholders > 1) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['prompt'],
+      message: `prompt may contain ${AGENT_CONVENTION_PLACEHOLDER} at most once`,
+    })
+  }
 })
 
 /** One validated agent definition. */

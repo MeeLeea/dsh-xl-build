@@ -1,13 +1,28 @@
 /** The xl-build client surfaces — dictionaries, the `@` source, panel slots — follow plugin disposal. */
 import { Context, Service } from '@deepseek-ai/cordis'
 import { expect, it, vi } from 'vitest'
+import { submitAskText } from '../src/client/ask-submit.ts'
 import { apply as mountClient, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
-import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
 import { XlBuildIcon } from '../src/client/XlBuildIcon.tsx'
+import { XlBuildConversationSlotPanel } from '../src/client/panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from '../src/client/panel/WorkflowPanel.tsx'
 import { XlBuildRunCard } from '../src/client/run-card/XlBuildRunCard.tsx'
 import { xlBuildRunDefinition } from '../src/client/run-card/definition.ts'
+
+// The file viewer registers its own factories and has its own spec; the mount
+// specs stub it and only assert that mounting the client reaches it.
+vi.mock('../src/client/viewer/index.ts', () => ({ applyViewer: vi.fn() }))
+
+/**
+ * Resolve a possibly-thunked list label at read time — the same semantics the
+ * ui-slots runtime applies to `options.label` (`resolveSlotLabel`); inlined
+ * here because that value lives in the module-table `/client` runtime, which
+ * a plain vitest import cannot load.
+ */
+function resolveSlotLabel(label: string | (() => string) | undefined): string | undefined {
+  return typeof label === 'function' ? label() : label
+}
 
 // The npm primitives bundle pulls undeclared third-party deps that fail in
 // node; the icon never renders here, so a stub suffices.
@@ -22,7 +37,7 @@ type Dict = Record<string, string>
 /** The projection value the fixture session publishes under `xlBuild`. */
 const CATALOG = {
   catalog: {
-    agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.' }],
+    agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.', prompt: '## Role\nYou review diffs.' }],
     workflows: [],
   },
   runs: [],
@@ -66,7 +81,6 @@ const CACHED_RUN = {
   runs: [{
     runId: 'run-done',
     workflowId: 'wf',
-    workflowHash: '00000000',
     status: 'completed',
     nodes: [],
     edges: [],
@@ -89,7 +103,6 @@ const TAGGED_RUN = {
   runs: [{
     runId: 'run-done',
     workflowId: 'wf',
-    workflowHash: '00000000',
     sessionId: 'session-run-root',
     status: 'completed',
     nodes: [],
@@ -107,20 +120,77 @@ const LIST_WITH_TAGGED_MIRROR = {
   },
 }
 
+// An orphan-settled run: the run-root's fold settled to cancelled while the
+// initiating session's mirrored copy is still folded on running — and that
+// initiator is the more recently updated session, so a first-hit-wins dedupe
+// would let the stale mirror win the merged view.
+const SETTLED_RUN_ROOT_VIEW = {
+  catalog: { agents: [], workflows: [] },
+  runs: [{
+    runId: 'run-stale',
+    workflowId: 'wf',
+    sessionId: 'session-run-root',
+    status: 'cancelled',
+    nodes: [],
+    edges: [],
+    artifacts: [],
+    totalDurationMs: 1000,
+  }],
+}
+const RUNNING_INITIATOR_VIEW = {
+  catalog: { agents: [], workflows: [] },
+  runs: [{
+    runId: 'run-stale',
+    workflowId: 'wf',
+    sessionId: 'session-run-root',
+    status: 'running',
+    nodes: [],
+    edges: [],
+    artifacts: [],
+  }],
+}
+const LIST_WITH_STALE_MIRROR = {
+  ids: ['session-initiator', 'session-run-root'],
+  byId: { 'session-initiator': { updatedAt: 3, blank: false }, 'session-run-root': { updatedAt: 2, blank: false } },
+  phase: 'ready',
+  projectionsBySession: {
+    'session-initiator': { values: { xlBuild: RUNNING_INITIATOR_VIEW }, state: 'idle', error: null },
+    'session-run-root': { values: { xlBuild: SETTLED_RUN_ROOT_VIEW }, state: 'idle', error: null },
+  },
+}
+type ListState = typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN | typeof LIST_WITH_TAGGED_MIRROR | typeof LIST_WITH_STALE_MIRROR
+
 /** Minimal session wire face: one retained session whose `xlBuild` projection is published. */
 class FakeSessions extends Service {
   /** Live face subscription, recorded so the spec can tell reads from binding. */
   readonly faceSubscribe = vi.fn<() => () => void>(() => () => {})
+
+  /** Command lines admitted through the session's command channel. */
+  readonly commandCalls: string[] = []
+
+  /** Whether the next command admission matches a registered command. */
+  commandMatched = true
+
+  /**
+   * Chat prompts seen on the fake face: the ask submitter must never use
+   * them (a chat prompt costs a full LLM turn), so specs assert emptiness.
+   */
+  readonly promptCalls: { parts: unknown, mode: string }[] = []
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
   }
 
   binding(sessionId: string): {
-    session: { projections: { faceOf: (key: string) => { getSnapshot: () => unknown, subscribe: () => () => void } } }
+    session: {
+      projections: { faceOf: (key: string) => { getSnapshot: () => unknown, subscribe: () => () => void } }
+      command: (line: string) => Promise<{ ok: boolean, value: { matched: boolean } }>
+      prompt: (parts: unknown, mode: string) => Promise<{ ok: boolean }>
+    }
   } | undefined {
     if (sessionId !== 'session-1') return undefined
     const subscribe = this.faceSubscribe
+    const that = this
     return {
       session: {
         projections: {
@@ -129,15 +199,47 @@ class FakeSessions extends Service {
             subscribe,
           }),
         },
+        command: async (line: string) => {
+          that.commandCalls.push(line)
+          return { ok: true, value: { matched: that.commandMatched } }
+        },
+        prompt: async (parts: unknown, mode: string) => {
+          that.promptCalls.push({ parts, mode })
+          return { ok: true }
+        },
       },
     }
   }
 
+  /** Retain calls the face saw, recorded so specs can assert sources and releases. */
+  readonly retainCalls: { target: string, source: string, facets: Record<string, boolean> | undefined, released: boolean }[] = []
+
+  /**
+   * Retain a session reference: the panel's chat column goes through this to
+   * keep its run-owner session live, so the fake records the source tag and
+   * hands back a reference whose release flips the record.
+   */
+  retain(target: string, options: { source: string, facets?: Record<string, boolean> }): {
+    sessionId: string
+    binding: undefined
+    ready: Promise<undefined>
+    release: () => void
+  } {
+    const call = { target, source: options.source, facets: options.facets, released: false }
+    this.retainCalls.push(call)
+    return {
+      sessionId: target,
+      binding: undefined,
+      ready: Promise.resolve(undefined),
+      release: () => { call.released = true },
+    }
+  }
+
   /** The list snapshot the wire source reads; specs swap it to simulate list refreshes. */
-  listState: typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN = LIST_STATE
+  listState: ListState = LIST_STATE
 
   get list(): {
-    getSnapshot(): typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN
+    getSnapshot(): ListState
     subscribe(listener: () => void): () => void
   } {
     const that = this
@@ -157,7 +259,7 @@ class FakeSessions extends Service {
   readonly listeners: (() => void)[] = []
 
   /** Swap the list snapshot and notify, like a refreshList landing. */
-  publishList(state: typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN): void {
+  publishList(state: ListState): void {
     this.listState = state
     for (const listener of [...this.listeners]) listener()
   }
@@ -283,6 +385,32 @@ class FakeSidebarRight extends Service {
   }
 }
 
+/**
+ * The embedded file viewer (mocked above) reads the workspace-file Remote and the
+ * resource service at registration; the mount declares both, so every host here
+ * provides present-but-unused stubs. The gateway publishes every Remote namespace
+ * as a service named `remote.<namespace>`, which is what the mount's inject entry
+ * names, so the stub does the same.
+ */
+class FakeRemote extends Service {
+  readonly readBytes = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'remote')
+    this.ctx.effect(() => ctx.provide('remote.workspaceFiles', { readBytes: this.readBytes }), 'fake remote.workspaceFiles')
+  }
+
+  get workspaceFiles(): { readBytes: typeof this.readBytes } {
+    return { readBytes: this.readBytes }
+  }
+}
+
+class FakeResources extends Service {
+  constructor(ctx: Context) {
+    super(ctx, 'resources')
+  }
+}
+
 /** Minimal conversation registry: records registered event definitions. */
 class FakeUiConversation extends Service {
   readonly registered: unknown[] = []
@@ -314,9 +442,13 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
   const triggers = new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
+    const { applyViewer } = await import('../src/client/viewer/index.ts')
+    expect(vi.mocked(applyViewer)).toHaveBeenCalledOnce()
     expect(locale.bind('xl-build')('panel')).toBe(zh.panel)
     expect(locale.bind('xl-build')('mentionSection')).toBe(zh.mentionSection)
 
@@ -346,11 +478,13 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   const ctx = new Context()
   new FakeLocale(ctx)
   const sessions = new FakeSessions(ctx)
-  new FakeWorkspaces(ctx)
+  const workspaces = new FakeWorkspaces(ctx)
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
-  const sidebar = new FakeSidebarRight(ctx)
+  new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -365,9 +499,38 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     const unsubscribe = face.wire.subscribe(() => {})
     expect(sessions.faceSubscribe).toHaveBeenCalledTimes(1)
     unsubscribe()
-    const address = 'dsh-resource://file/session/session-1/artifacts/done/output.md'
-    face.openArtifact(address)
-    expect(sidebar.openResource).toHaveBeenCalledWith(address)
+    // The artifact column retains the file's Session without a facet: the
+    // embedded viewer only needs a live scope to resolve the path against,
+    // and the column releases the reference when it closes.
+    const retained = face.retainArtifactSession('session-1')
+    expect(sessions.retainCalls.at(-1)).toMatchObject({ target: 'session-1', source: 'xlBuildArtifact', facets: undefined })
+    retained.release()
+    expect(sessions.retainCalls.at(-1)?.released).toBe(true)
+    // The chat column's retention goes straight through the sessions face,
+    // tagged with the xl-build conversation source and holding the conversation
+    // facet (without it the client never folds the session's history into the
+    // embedded view); the returned reference releases without touching the
+    // rest of the face.
+    const reference = face.retainConversation('session-1')
+    expect(sessions.retainCalls.at(-1)).toEqual({ target: 'session-1', source: 'xlBuildConversation', facets: { conversation: true }, released: false })
+    reference.release()
+    expect(sessions.retainCalls.at(-1)?.released).toBe(true)
+
+    // The column's session management rides the same faces: the session
+    // client backs the picker's list/create/refresh, and the workspaces
+    // face scopes the picker to the bound session's workspace. Cordis hands
+    // out traceable proxies, so identity is asserted through the underlying
+    // fake state the proxies forward to.
+    expect(face.sessions.list.getSnapshot()).toBe(sessions.listState)
+    expect(face.workspaces?.list.getSnapshot()).toBe(workspaces.snapshot)
+
+    // The board declares the session-scoped conversation child the column
+    // renders through, and the child registration lands under that name.
+    expect(panel?.options.children).toEqual({ 'xl-build.conversation': { kind: 'single', scope: 'session' } })
+    const conversationSlot = slots.entries('xl-build.conversation').find(
+      (entry) => entry.component === XlBuildConversationSlotPanel,
+    )
+    expect(conversationSlot?.options).toMatchObject({ name: 'xl-build.conversation' })
 
     const row = slots.entries('sidebar.panellist').find((entry) => entry.component === XlBuildIcon)
     expect(row?.options).toMatchObject({ id: 'xl-build', order: 40 })
@@ -382,6 +545,7 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   }
 
   expect(slots.entries('main')).toEqual([])
+  expect(slots.entries('xl-build.conversation')).toEqual([])
   expect(slots.entries('sidebar.panellist')).toEqual([])
   expect(slots.entries('conversation.chat.node')).toEqual([])
   expect(conversation.registered).toEqual([])
@@ -397,6 +561,8 @@ it('retains a completed run whose cached projection values arrive with the list,
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -413,9 +579,10 @@ it('retains a completed run whose cached projection values arrive with the list,
     const merged = face.wire.getSnapshot()
     expect(merged.view).toBeDefined()
     expect(merged.view?.runs.map((run) => run.runId)).toEqual(['run-done'])
-    // The merged catalog is the newest contributing view (the run session,
-    // updatedAt 2 over 1) — pre-existing merge semantics, unchanged by this fix.
-    expect(merged.view?.catalog).toEqual(CACHED_RUN.catalog)
+    // The catalog follows the newest view that carries one: the blank run
+    // session (updatedAt 2) has an empty seeded catalog and must not blank
+    // out the retained session's catalog the way the newest-view rule did.
+    expect(merged.view?.catalog).toEqual(CATALOG.catalog)
     // The run session is the run's only carrier, so it owns the run in the
     // wire (legacy attribution for records without a session tag).
     expect([...(merged.runOwners ?? [])]).toEqual([['run-done', 'session-run']])
@@ -433,6 +600,8 @@ it('attributes legacy runs to their unique carrier session and drops them once a
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
@@ -464,6 +633,80 @@ it('attributes legacy runs to their unique carrier session and drops them once a
   await ctx.fiber.dispose()
 })
 
+it('prefers the settled copy of a run over a more recent running mirror', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  // The wire source reads the workspace archive set when merging session views.
+  new FakeWorkspaces(ctx)
+  const slots = new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const panel = slots.entries('main').find((entry) => entry.component === WorkflowPanel)
+    const face = panel?.inject?.() as XlBuildInjected
+
+    // The initiating session (updatedAt 3) mirrors a run folded on running;
+    // the run-root session (updatedAt 2) folds the same run settled to
+    // cancelled. The merged view must carry the settlement, not the stale
+    // running copy the recency order would pick.
+    sessions.publishList(LIST_WITH_STALE_MIRROR)
+    const merged = face.wire.getSnapshot()
+    expect(merged.view?.runs).toHaveLength(1)
+    expect(merged.view?.runs[0]?.runId).toBe('run-stale')
+    expect(merged.view?.runs[0]?.status).toBe('cancelled')
+    expect(merged.view?.runs[0]?.totalDurationMs).toBe(1000)
+    // The recorded tag, not recency, still names the owner.
+    expect([...(merged.runOwners ?? [])]).toEqual([['run-stale', 'session-run-root']])
+  } finally {
+    await fiber.dispose()
+  }
+  await ctx.fiber.dispose()
+})
+
+it('answers asks through the session command channel, never the chat prompt', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
+  new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const line = '/workflow answer run-1 "q1=方案A"'
+    // The mounted submitter admits the composed line through the session's
+    // command channel: pure admission semantics, no LLM turn.
+    expect(await submitAskText('session-1', line)).toBe(true)
+    expect(sessions.commandCalls).toEqual([line])
+    expect(sessions.promptCalls).toEqual([])
+
+    // An unmatched line (a host without the command registered) resolves
+    // false so the card falls back to its copyable command hint.
+    sessions.commandMatched = false
+    expect(await submitAskText('session-1', line)).toBe(false)
+    expect(sessions.promptCalls).toEqual([])
+
+    // A detached session has no live binding to carry the admission.
+    expect(await submitAskText('session-other', line)).toBe(false)
+  } finally {
+    await fiber.dispose()
+  }
+
+  // Disposal withdraws the submitter: no transport remains.
+  expect(await submitAskText('session-1', '/workflow answer run-1 "q1=方案A"')).toBe(false)
+  await ctx.fiber.dispose()
+})
+
 it('maps tagged runs by their recorded session id and drops them once that session is archived', async () => {
   const ctx = new Context()
   new FakeLocale(ctx)
@@ -472,6 +715,8 @@ it('maps tagged runs by their recorded session id and drops them once that sessi
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber

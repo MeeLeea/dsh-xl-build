@@ -8,6 +8,8 @@ import {
 } from '../src/host/events.ts'
 
 const EXPECTED = [
+  'plugin:xl-build/ask-settled',
+  'plugin:xl-build/ask-waiting',
   'plugin:xl-build/catalog',
   'plugin:xl-build/edge-transfer',
   'plugin:xl-build/memory-updated',
@@ -19,6 +21,7 @@ const EXPECTED = [
   'plugin:xl-build/node-input',
   'plugin:xl-build/node-start',
   'plugin:xl-build/run-end',
+  'plugin:xl-build/run-retried',
   'plugin:xl-build/run-start',
 ]
 

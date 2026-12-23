@@ -8,6 +8,7 @@ import {
   nodeInputRecord,
   nodeStartRecord,
   runEndRecord,
+  runRetriedRecord,
   runStartRecord,
 } from '../src/host/workflow/journal.ts'
 
@@ -34,6 +35,12 @@ describe('journal builders', () => {
 
     expect(runStartRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', inputs: {}, sessionId: 'run-root-1' }))
       .toMatchObject({ version: 1, sessionId: 'run-root-1' })
+
+    expect(runStartRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', inputs: {}, sessionId: 'run-root-1', initiatorSessionId: 'initiator-1' }))
+      .toMatchObject({ version: 1, sessionId: 'run-root-1', initiatorSessionId: 'initiator-1' })
+
+    expect(runStartRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', inputs: {} }))
+      .not.toHaveProperty('initiatorSessionId')
 
     expect(nodeInputRecord({ runId: 'r1', nodeId: 'n1', edges: [], text: 'text' }))
       .toEqual({ version: 1, runId: 'r1', nodeId: 'n1', edges: [], text: 'text' })
@@ -70,6 +77,39 @@ describe('journal builders', () => {
     }).outputDigest).toBe(digestOf('null'))
   })
 
+  it('builds the run-retried record with a stamped retry time', () => {
+    const before = Date.now()
+    const record = runRetriedRecord({
+      runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: ['n1', 'n2'],
+    })
+    const after = Date.now()
+    expect(record).toEqual({
+      version: 1,
+      runId: 'r1',
+      workflowId: 'w1',
+      workflowHash: 'h1',
+      reusedNodeIds: ['n1', 'n2'],
+      retriedAt: expect.any(Number),
+    })
+    expect(record.retriedAt).toBeGreaterThanOrEqual(before)
+    expect(record.retriedAt).toBeLessThanOrEqual(after)
+    // The builder copies the list, so a later mutation cannot rewrite the record.
+    const ids: string[] = ['n1']
+    const copied = runRetriedRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: ids })
+    ids.push('n2')
+    expect(copied.reusedNodeIds).toEqual(['n1'])
+
+    expect(runRetriedRecord({
+      runId: 'r1', workflowId: 'w1', workflowHash: 'h1',
+      sessionId: 'run-root-1', initiatorSessionId: 'initiator-1', reusedNodeIds: [],
+    })).toMatchObject({ version: 1, sessionId: 'run-root-1', initiatorSessionId: 'initiator-1' })
+
+    expect(runRetriedRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: [] }))
+      .not.toHaveProperty('sessionId')
+    expect(runRetriedRecord({ runId: 'r1', workflowId: 'w1', workflowHash: 'h1', reusedNodeIds: [] }))
+      .not.toHaveProperty('initiatorSessionId')
+  })
+
   it('carries node token usage through and omits it when unreported', () => {
     const usage = {
       uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 0, outputTokens: 560,
@@ -82,10 +122,25 @@ describe('journal builders', () => {
     // so pre-upgrade readers keep parsing the payload.
     expect(nodeEndRecord({
       runId: 'r1', nodeId: 'n1', status: 'failed', durationMs: 7, artifacts: [], output: undefined,
-    }).usage).toBeUndefined()
+   }).usage).toBeUndefined()
+ })
+
+  it('carries node model routes through and omits them when unreported', () => {
+    const models = [
+      { provider: 'deepseek', model: 'deepseek-chat' },
+      { provider: 'openai', model: 'gpt-x', reasoningEffort: 'high' },
+    ]
+    expect(nodeEndRecord({
+      runId: 'r1', nodeId: 'n1', status: 'completed', durationMs: 7, artifacts: [], output: 'done', models,
+    })).toMatchObject({ version: 1, models })
+
+    // A model-less host (or a deterministic node) records no models key at all.
+    expect(nodeEndRecord({
+      runId: 'r1', nodeId: 'n1', status: 'completed', durationMs: 7, artifacts: [], output: 'done', models: [],
+    }).models).toBeUndefined()
   })
 
-  it('records the byte size the envelope reported for an edge', () => {
+ it('records the byte size the envelope reported for an edge', () => {
     const envelope = renderEdgeEnvelope({ from: 'aa', to: 'bb', format: 'md', value: '# title' })
     expect(edgeTransferRecord({
       runId: 'r1', edgeId: 'e1', from: 'aa', to: 'bb', kind: 'flow', format: 'md', bytes: envelope.bytes,

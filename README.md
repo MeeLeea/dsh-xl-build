@@ -44,10 +44,11 @@ Every field is overridable from `cordis.yml`; the schema defaults in `src/host/c
 | `runsDir` | `.dsh/xl-build/runs` | Directory receiving per-run artifacts |
 | `maxConcurrentNodes` | `4` | Graph nodes executing at once within one run |
 | `maxConcurrentAgentTools` | `4` | Unsettled activations started through `xl_agent_run` |
-| `runTimeoutMs` | `1800000` | Wall-clock budget for one run |
+| `runTimeoutMs` | `3600000` | Wall-clock budget for one run |
 | `maxSteps` | `200` | Engine steps allowed per run |
 | `scriptTimeoutMs` | `120000` | Wall-clock budget for one script node |
 | `allowedScriptRuntimes` | `['shell', 'ptc']` | Runtimes a script node may request |
+| `allowedTools` | `[]` | Host tool names a `tool` node may call; empty rejects every tool node at run start |
 | `retryableToolErrors` | `[]` | Tool error codes that may be retried; empty means never |
 | `wirePreviewBytes` | `2048` | Byte budget for one node preview in the client projection |
 | `recentRuns` | `5` | Settled runs kept in the client projection alongside active runs |
@@ -57,8 +58,14 @@ Every field is overridable from `cordis.yml`; the schema defaults in `src/host/c
 | `memoryMaxBytes` | `16000` | Byte budget for one workflow's memory file |
 | `memoryCurator` | `memory-curator` | Agent spec id curating memory |
 | `presetIdPrefix` | `xl-` | Namespace prepended to each agent spec id when registering it as a dsh agent preset |
-| `runRootProvider` | — (inherits the initiating session) | LLM adapter id of the dormant run-root session a `/workflow run` executes in; workflow children inherit their route from it |
-| `runRootModel` | — (inherits the initiating session) | Model id for the run-root session |
+| `artifactHandoff` | `off` | Node handoff mode: `off` scans links only, `reference` records each handoff file's path/size/SHA-256, `copy` also duplicates the files into the run directory |
+| `artifactMaxBytes` | `8388608` (8 MiB) | Per-file byte ceiling for one handoff file; larger files degrade to references |
+| `artifactMaxTotalBytes` | `67108864` (64 MiB) | Byte ceiling for one node's total copied handoff set; entries over it degrade to references |
+| `artifactIndexMaxBytes` | `64000` | Byte budget for the rendered `{{artifacts.*.files}}` index injected into a task |
+| `keepScratch` | `false` | Whether the run's `scratch/` directory survives settle instead of being deleted |
+| `artifactAttemptHistory` | `1` | Number of historical `attempts/<round>-<attempt>/` manifests kept per node |
+| `runRootProvider` | — (inherits the initiating session) | LLM adapter id that pins the route of the workflow agents a `/workflow run` starts; unset, they follow the initiating session's current route |
+| `runRootModel` | — (inherits the initiating session) | Model id that pins the workflow agents' model |
 
 ## Agent definitions
 
@@ -86,7 +93,7 @@ Every valid definition (except the `memoryCurator` id) is also registered as a d
 
 ## Workflows
 
-Workflow documents live under `workflowsDir`; the `/workflow` command (`list` / `validate <file>` / `run <id> ["<single input>"] [--input k=v] [--self <nodeId>]` / `export <id> --mermaid`) drives them, and the package's own `workflow/` directory ships as a built-in catalog merged under it — a valid user document with the same id shadows the shipped one, so the bundled example runs without any `workflowsDir` configuration. The engine executes the graph with per-node state, edge payloads, joins, loops, and interactive ask rounds (explicit `ask` nodes plus LLM-initiated `xl-ask` questions on any agent node), and settled runs are written under `runsDir` with artifacts, journal, and `dsh-resource://` links in the run board. Every run also mirrors its event records into the initiating session, so the chat timeline folds them into a live run card — per-node status, memory summary, final outcome — visible in the conversation that started it without opening the board; the mirror is best-effort and a closed initiator never fails the run itself. [workflow/README.md](workflow/README.md) is the field-by-field reference: creation flow, every document/node/edge field with its default, template and condition syntax, the V1–V17 validation table, and which fields the engine does not consume yet. [doc/user-guide.md](doc/user-guide.md) covers installation, the three entry points, the Python DSL (compile with the bundled `py/xl_build` package: `python py/xl_build build <file>.py -o <out>.json`, or `python -m xl_build` with `py/` on `PYTHONPATH`; the plugin reads the compiled JSON only), memory limits of `self` nodes, the long-term memory file (read at run start, distilled by one curation activation after each settled run), and the division of labor with the built-in `workflow` tool.
+Workflow documents live under `workflowsDir`; the `/workflow` command (`list` / `validate <file>` / `run <id> ["<single input>"] [--input k=v] [--self <nodeId>]` / `export <id> --mermaid`) drives them, and the package's own `workflow/` directory ships as a built-in catalog merged under it — a valid user document with the same id shadows the shipped one, so the bundled example runs without any `workflowsDir` configuration. The engine executes the graph with per-node state, edge payloads, joins, loops, interactive ask rounds (explicit `ask` nodes plus LLM-initiated `xl-ask` questions on any agent node), and `tool` nodes that call host tools through the tool registry under the `allowedTools` allowlist (a document-level `tools` list can only narrow it; tool nodes are pre-checked before a run starts). Settled runs are written under `runsDir` with artifacts, journal, and `dsh-resource://` links in the run board; with `artifactHandoff` on, declared node artifacts also settle into per-node and run-root manifests that downstream nodes can inject through the agent node's `inputs` field. Every run also writes its event records into the initiating session, so the chat timeline folds them into a live run card —per-node status, memory summary, final outcome— visible in the conversation that started it without opening the board; the initiating session is the run root, so the workflow agents are continuable child sessions of that conversation (open them from the top-bar agent menu), and a closed initiator never fails the run's own journal. [workflow/README.md](workflow/README.md) is the field-by-field reference: creation flow, every document/node/edge field with its default, template and condition syntax, the V1–V22 validation table, and which fields the engine does not consume yet. [doc/user-guide.md](doc/user-guide.md) covers installation, the three entry points, the Python DSL (compile with the bundled `py/xl_build` package: `python py/xl_build build <file>.py -o <out>.json`, or `python -m xl_build` with `py/` on `PYTHONPATH`; the plugin reads the compiled JSON only), memory limits of `self` nodes, the long-term memory file (read at run start, distilled by one curation activation after each settled run), and the division of labor with the built-in `workflow` tool.
 
 ## Model Experience
 
@@ -95,8 +102,8 @@ Workflow documents live under `workflowsDir`; the `/workflow` command (`list` / 
 ## Known limitations
 
 - **Memory is per workflow.** Long-term memory is one `<workflowId>.md` file, read only by workflow runs and distilled by one curation activation after each settled run; the `xl_agent_run` tool and @-mention paths never read or write memory (`doc/user-guide.md` covers the mechanism and its cost).
-- **No resume.** A run interrupted mid-graph does not restart from its journal yet (`plan.md` §6.5 leaves the boundary to a later scope).
-- **No PTC export.** The one-way compile of pure-agent topologies to the built-in `workflow` engine (`plan.md` G13) is not provided; the plugin never registers `ctx.workflowEngine`.
+- **No resume.** A run interrupted mid-graph does not restart from its journal yet.
+- **No PTC export.** The one-way compile of pure-agent topologies to the built-in `workflow` engine is not provided; the plugin never registers `ctx.workflowEngine`.
 - **Live-run acceptance is manual.** `dsh plugin add`, a real `/workflow run`, and board observation need an installed dsh with a model; the mechanical surface (build, unit tests, the Python compile path) runs in `npm run build`.
 - `lib/` is build output; a fresh clone must run `npm install` before `npm run build`.
 
@@ -129,7 +136,5 @@ src/client          # TypeScript client sources
 py/                 # bundled Python DSL package (xl_build); ships in npm files
 tools/              # build pipeline: clean-build, build, run-tests
 test/               # node:test contracts (*.test.js) + vitest specs (*.spec.ts)
-doc/plan.md         # design authority
-doc/impl-plan.md    # construction plan (task order and acceptance)
 doc/user-guide.md   # usage guide: install, entry points, artifacts, Config table
 ```

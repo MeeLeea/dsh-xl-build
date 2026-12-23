@@ -11,8 +11,6 @@ import { z } from 'zod'
 export type XlBuildArtifactView = z.infer<typeof ArtifactViewSchema>
 /** One node execution, as the panel receives it. */
 export type XlBuildNodeView = z.infer<typeof NodeViewSchema>
-/** One settled or live edge transfer, as the panel receives it. */
-export type XlBuildEdgeView = z.infer<typeof EdgeViewSchema>
 /** One run, as the panel receives it. */
 export type XlBuildRunView = z.infer<typeof RunViewSchema>
 /** Full projection value the host publishes under the \`xlBuild\` key. */
@@ -20,7 +18,6 @@ export type XlBuildView = z.infer<typeof XlBuildViewSchema>
 
 const ArtifactViewSchema = z.object({
   id: z.string(),
-  nodeId: z.string(),
   kind: z.string(),
   /** Host-generated `dsh-resource://file/…` address; the panel opens it as-is. */
   path: z.string(),
@@ -31,7 +28,20 @@ const ArtifactViewSchema = z.object({
 const NodeErrorViewSchema = z.object({
   class: z.enum(['transient', 'timeout', 'deterministic', 'auth']),
   message: z.string(),
-  attempt: z.number().int().nonnegative(),
+  /** Present when the engine stopped after this failure: why no retry followed. */
+  refusal: z.enum(['not-retryable-class', 'attempts-exhausted']).optional(),
+})
+
+/** One model route a node's agent activations ran on, as the panel receives it. */
+export type XlBuildNodeModelView = z.infer<typeof NodeModelViewSchema>
+
+const NodeModelViewSchema = z.object({
+  /** The provider that served the requests. */
+  provider: z.string(),
+  /** The provider's model id. */
+  model: z.string(),
+  /** The reasoning effort the requests ran with, when the provider offers one. */
+  reasoningEffort: z.string().optional(),
 })
 
 /** Token usage one node consumed, as the panel receives it. */
@@ -46,6 +56,23 @@ const NodeUsageViewSchema = z.object({
   cacheWriteTokens: z.number().int().nonnegative(),
   /** Output tokens, reasoning included. */
   outputTokens: z.number().int().nonnegative(),
+})
+
+const AskOptionViewSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+})
+
+const AskQuestionViewSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  header: z.string().optional(),
+  options: z.array(AskOptionViewSchema).optional(),
+})
+
+const AskWaitingViewSchema = z.object({
+  round: z.number().int().nonnegative(),
+  questions: z.array(AskQuestionViewSchema),
 })
 
 const NodeViewSchema = z.object({
@@ -63,6 +90,10 @@ const NodeViewSchema = z.object({
   artifacts: z.array(ArtifactViewSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageViewSchema.optional(),
+  /** Model routes the node's activations ran on, deduplicated in first-use order; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelViewSchema).optional(),
+  /** Pending ask questions this node relayed; present while an answer is awaited. */
+  askWaiting: AskWaitingViewSchema.optional(),
 })
 
 const EdgeViewSchema = z.object({
@@ -77,10 +108,10 @@ const EdgeViewSchema = z.object({
 const RunViewSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
-  workflowHash: z.string(),
-  selfNodeId: z.string().optional(),
-  /** Run-root session id recorded at run start; absent on pre-upgrade records. */
+  /** Run-root session id recorded at run start — the initiating session itself for current runs; absent on pre-upgrade records. */
   sessionId: z.string().optional(),
+  /** Initiating session id recorded at run start; absent on pre-upgrade records. */
+  initiatorSessionId: z.string().optional(),
   status: z.enum(['running', 'completed', 'failed', 'cancelled']),
   nodes: z.array(NodeViewSchema),
   edges: z.array(EdgeViewSchema),
@@ -99,13 +130,14 @@ const RunViewSchema = z.object({
 const CatalogWorkflowViewSchema = z.object({
   id: z.string(),
   name: z.string(),
-  description: z.string().optional(),
   mermaid: z.string(),
   /** Structural node list of the catalogued document; empty for catalogs persisted before it existed. */
   nodes: z.array(z.object({
     id: z.string(),
     kind: z.string(),
     body: z.string().optional(),
+    /** Agent spec id; present on agent nodes only, rendered as the node's corner mark. */
+    agent: z.string().optional(),
   })).default([]),
   /** Structural edge list of the catalogued document; empty for catalogs persisted before it existed. */
   edges: z.array(z.object({
@@ -117,7 +149,17 @@ const CatalogWorkflowViewSchema = z.object({
 })
 
 const CatalogSchema = z.object({
-  agents: z.array(z.object({ id: z.string(), name: z.string(), description: z.string() })),
+  agents: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    description: z.string(),
+    /** Full system prompt shown on the catalog page; absent on pre-upgrade records. */
+    prompt: z.string().optional(),
+    /** Definition file name inside its agents directory; absent on pre-upgrade records. */
+    file: z.string().optional(),
+    /** Which agents directory holds the file; absent on pre-upgrade records. */
+    origin: z.enum(['user', 'builtIn']).optional(),
+  })),
   workflows: z.array(CatalogWorkflowViewSchema),
 })
 

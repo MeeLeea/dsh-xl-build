@@ -2,7 +2,9 @@
 /**
  * Interactive shape of the collapsible, drag-resizable preview windows: the
  * toggle discloses the payload, the peek line survives static markup, and the
- * resize strip answers pointer drags and Arrow/Home/End keys.
+ * resize strip answers pointer drags and Arrow/Home/End keys. The detail
+ * splits into two cards — identity and artifacts left, previews right —
+ * around a draggable seam.
  */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -73,6 +75,20 @@ describe('preview windows', () => {
     fireEvent.pointerMove(handle, { pointerId: 1, clientY: 340 })
     fireEvent.pointerUp(handle, { pointerId: 1 })
     expect(handle.getAttribute('aria-valuenow')).toBe('100')
+  })
+
+  it('split the detail into two cards around a draggable seam', () => {
+    render(<NodeDetail node={node} t={t} />)
+    const seam = screen.getByRole('separator', { name: t('detailSplitAria') })
+    expect(seam.getAttribute('aria-orientation')).toBe('vertical')
+    expect(seam.getAttribute('title')).toBe(t('detailSplitHint'))
+    const row = seam.parentElement as HTMLElement
+    const left = row.children[0] as HTMLElement
+    expect(left.textContent).toContain('designer')
+    expect(left.textContent).toContain(zh.detailKeyId)
+    const right = row.children[2] as HTMLElement
+    expect(right.textContent).toContain(zh.detailInput)
+    expect(right.textContent).toContain(zh.detailOutput)
   })
 })
 

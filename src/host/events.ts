@@ -9,7 +9,7 @@
  * stored representation; the zod schemas below are the owner validation the
  * durable-record contract requires before a restored payload is trusted.
  *
- * `plan.md` §5.5 lists the record names; this module adds `catalog`, because a
+ * This module adds `catalog`, because a
  * Session projection can only fold logged events and the client `@` source
  * reads the agent/workflow catalog from that projection.
  */
@@ -40,6 +40,13 @@ export type NodeStatus = z.infer<typeof NodeStatusSchema>
 export const NodeErrorClassSchema = z.enum(['transient', 'timeout', 'deterministic', 'auth'])
 export type NodeErrorClass = z.infer<typeof NodeErrorClassSchema>
 
+/**
+ * Why the retry policy stopped after one failure: its class is never retried,
+ * or the node's attempt cap was reached.
+ */
+export const RetryRefusalSchema = z.enum(['not-retryable-class', 'attempts-exhausted'])
+export type RetryRefusal = z.infer<typeof RetryRefusalSchema>
+
 /** Why a mention token could not be resolved to a live agent. */
 export const MentionUnresolvedReasonSchema = z.enum(['unknown-agent', 'ambiguous-label', 'stale-definition'])
 export type MentionUnresolvedReason = z.infer<typeof MentionUnresolvedReasonSchema>
@@ -58,8 +65,37 @@ export const ArtifactRefSchema = z.object({
   bytes: z.number().int().nonnegative().optional(),
   /** Display name, when the host recorded one. */
   title: z.string().optional(),
+  /** Handoff role for the client; absent on records written before it existed. */
+  role: z.enum(['handoff', 'inplace']).optional(),
 })
 export type ArtifactRef = z.infer<typeof ArtifactRefSchema>
+
+/**
+ * One file in a node's handoff manifest, as carried inside a `node-end`
+ * record. `path` is relative to the origin working directory; `storedPath`
+ * (relative to the run root) is present only when the file was copied.
+ */
+export const HandoffFileSchema = z.strictObject({
+  /** Run-relative path in the origin working directory. */
+  path: z.string(),
+  /** Run-root-relative path of the stored copy; absent on a reference entry. */
+  storedPath: z.string().optional(),
+  /** Display name carried into the index. */
+  title: z.string().optional(),
+  /** Byte size at record time. */
+  bytes: z.number().int().nonnegative(),
+  /** SHA-256 of the file content at record time. */
+  sha256: z.string(),
+  /** One-line explanation carried into the index. */
+  summary: z.string().optional(),
+  /** Whether this entry is a handoff or an in-place modification. */
+  role: z.enum(['handoff', 'inplace']),
+  /** Whether the bytes were copied into the run directory. */
+  copied: z.boolean(),
+  /** The file was already gone when the entry was written. */
+  missing: z.boolean().optional(),
+})
+export type HandoffFile = z.infer<typeof HandoffFileSchema>
 
 /** One consumed draft span of a resolved mention. */
 export const MentionSegmentSchema = z.object({
@@ -74,11 +110,21 @@ export const MentionSegmentSchema = z.object({
 })
 export type MentionSegment = z.infer<typeof MentionSegmentSchema>
 
-/** Agent entry exposed to clients; never carries the agent prompt. */
+/**
+ * Agent entry exposed to clients. `prompt` ships the full system prompt so
+ * the catalog page can display the definition verbatim; it stays optional
+ * because records persisted before the field existed must keep parsing.
+ */
 export const CatalogAgentSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
+  /** Full system prompt; absent on records persisted before it existed. */
+  prompt: z.string().optional(),
+  /** Definition file name inside its agents directory; absent on pre-upgrade records. */
+  file: z.string().optional(),
+  /** Which agents directory holds the file; absent on pre-upgrade records. */
+  origin: z.enum(['user', 'builtIn']).optional(),
 })
 export type CatalogAgent = z.infer<typeof CatalogAgentSchema>
 
@@ -89,8 +135,9 @@ export const CatalogWorkflowNodeSchema = z.object({
   kind: z.string(),
   /** Entry node of the loop body; present on loop nodes only. */
   body: z.string().optional(),
+  /** Agent spec id; present on agent nodes only, rendered as the node's corner mark. */
+  agent: z.string().optional(),
 })
-export type CatalogWorkflowNode = z.infer<typeof CatalogWorkflowNodeSchema>
 
 /** One workflow edge of the catalog's structural graph projection. */
 export const CatalogWorkflowEdgeSchema = z.object({
@@ -100,7 +147,6 @@ export const CatalogWorkflowEdgeSchema = z.object({
   /** Document edge kind (`flow`, `fan-out`, `loop-back`, ...). */
   kind: z.string(),
 })
-export type CatalogWorkflowEdge = z.infer<typeof CatalogWorkflowEdgeSchema>
 
 /** Workflow entry exposed to clients. */
 export const CatalogWorkflowSchema = z.object({
@@ -115,6 +161,27 @@ export const CatalogWorkflowSchema = z.object({
   edges: z.array(CatalogWorkflowEdgeSchema).default([]),
 })
 export type CatalogWorkflow = z.infer<typeof CatalogWorkflowSchema>
+
+/** One selectable answer of an ask question, as carried inside a durable record. */
+export const AskOptionSchema = z.object({
+  label: z.string(),
+  description: z.string().optional(),
+})
+
+/** One question an ask round asked the run initiator, as carried inside a durable record. */
+export const AskQuestionSchema = z.object({
+  id: z.string(),
+  question: z.string(),
+  header: z.string().optional(),
+  options: z.array(AskOptionSchema).optional(),
+})
+
+/** One answer an ask round settled with, as carried inside a durable record. */
+export const AskAnswerSchema = z.object({
+  id: z.string(),
+  selected: z.array(z.string()),
+  custom: z.string().optional(),
+})
 
 export const MentionResolvedRecordSchema = z.object({
   version: z.literal(1),
@@ -150,11 +217,19 @@ export const RunStartRecordSchema = z.object({
   workflowHash: z.string(),
   selfNodeId: z.string().optional(),
   /**
-   * Session id of the run-root session that owns this run's journal; recorded
-   * so clients can map a run back to the session deletion (archiving) must
-   * target. Absent on records written before the field existed.
+   * Session id of the run root that owns this run's journal (the initiating
+   * session itself); recorded so clients can map a run back to its conversation.
+   * Absent on records written before the field existed.
    */
   sessionId: z.string().optional(),
+  /**
+   * Session id of the conversation that started the run (the initiator that
+   * receives the mirrored record stream); recorded so orphan recovery —
+   * which can only read the journal — can settle that session's mirror copy
+   * too, instead of leaving it folded on 'running' forever after the engine
+   * died mid-run. Absent on records written before the field existed.
+   */
+  initiatorSessionId: z.string().optional(),
   inputs: z.record(z.string(), XlJsonSchema),
   /** Bytes of the workflow memory injected at run start; absent when nothing was injected. */
   memoryBytes: z.number().int().nonnegative().optional(),
@@ -234,6 +309,20 @@ export const NodeUsageSchema = z.object({
 })
 export type NodeUsage = z.infer<typeof NodeUsageSchema>
 
+/**
+ * One model route an agent node's activation ran on, as its child Session
+ * recorded it on the header of its latest model request.
+ */
+export const NodeModelSchema = z.object({
+  /** The provider that served the request. */
+  provider: z.string().min(1),
+  /** The provider's model id. */
+  model: z.string().min(1),
+  /** The reasoning effort the request ran with, when the provider offers one. */
+  reasoningEffort: z.string().min(1).optional(),
+})
+export type NodeModel = z.infer<typeof NodeModelSchema>
+
 export const NodeEndRecordSchema = z.object({
   version: z.literal(1),
   runId: z.string(),
@@ -244,6 +333,14 @@ export const NodeEndRecordSchema = z.object({
   outputDigest: z.string(),
   /** Token usage the node's activations consumed; absent when the host reported none. */
   usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on, deduplicated in first-use order; absent when the host reported none. */
+  models: z.array(NodeModelSchema).optional(),
+  /** Handoff manifest of the node's settle; absent when handoff is off. */
+  handoff: z.array(HandoffFileSchema).optional(),
+  /** Loop round the settle belongs to; absent on records written before it existed. */
+  round: z.number().int().min(1).optional(),
+  /** Retry attempt within the round; absent on records written before it existed. */
+  attempt: z.number().int().min(1).optional(),
 })
 export type NodeEndPayload = z.infer<typeof NodeEndRecordSchema>
 
@@ -254,6 +351,11 @@ export const NodeErrorRecordSchema = z.object({
   class: NodeErrorClassSchema,
   message: z.string(),
   attempt: z.number().int().nonnegative(),
+  /**
+   * Present on the attempt that settled the node as failed: why no retry
+   * followed. Absent on an attempt that was retried, and on a cancelled run.
+   */
+  refusal: RetryRefusalSchema.optional(),
 })
 export type NodeErrorPayload = z.infer<typeof NodeErrorRecordSchema>
 
@@ -266,6 +368,28 @@ export const RunEndRecordSchema = z.object({
 })
 export type RunEndPayload = z.infer<typeof RunEndRecordSchema>
 
+/**
+ * A settled run re-opened by `/workflow retry`: the engine seeded itself from
+ * the run's journal — completed node outputs and answered ask rounds — and
+ * continues from the interruption point. Replaces the run-start record of a
+ * fresh run; the original segment's records stay in the journal, so a fold or
+ * recovery scan treats this boundary as the newest segment.
+ */
+export const RunRetriedRecordSchema = z.object({
+  version: z.literal(1),
+  runId: z.string(),
+  workflowId: z.string(),
+  workflowHash: z.string(),
+  /** The run-root session driving the retry; for current runs the retrying conversation itself. */
+  sessionId: z.string().optional(),
+  /** The session that accepted the retry command. */
+  initiatorSessionId: z.string().optional(),
+  /** Nodes whose completed outputs were restored from disk. */
+  reusedNodeIds: z.array(z.string()),
+  retriedAt: z.number().int().nonnegative(),
+})
+export type RunRetriedPayload = z.infer<typeof RunRetriedRecordSchema>
+
 export const MemoryUpdatedRecordSchema = z.object({
   version: z.literal(1),
   runId: z.string(),
@@ -276,6 +400,39 @@ export const MemoryUpdatedRecordSchema = z.object({
   reason: z.string().optional(),
 })
 export type MemoryUpdatedPayload = z.infer<typeof MemoryUpdatedRecordSchema>
+
+/**
+ * One ask round waiting for the run initiator's answer. Written when the
+ * engine relays questions and mirrored into the initiating session, so the
+ * run card folds a persistent "awaiting answer" state — the composer card the
+ * user-questions waterfall shows is connection-bound and disappears once the
+ * user switches sessions, while this record keeps the questions visible and
+ * answerable (chat reply or '/workflow answer') for as long as the round waits.
+ */
+export const AskWaitingRecordSchema = z.object({
+  version: z.literal(1),
+  runId: z.string(),
+  nodeId: z.string(),
+  /** Ask-round index within the node; ask nodes always use 0. */
+  round: z.number().int().nonnegative(),
+  questions: z.array(AskQuestionSchema),
+})
+export type AskWaitingPayload = z.infer<typeof AskWaitingRecordSchema>
+
+/**
+ * One ask round settled: answered (carrying the answers) or aborted (run
+ * cancelled, relay broken, or the run timed out). Closes the waiting state
+ * the matching ask-waiting record opened.
+ */
+export const AskSettledRecordSchema = z.object({
+  version: z.literal(1),
+  runId: z.string(),
+  nodeId: z.string(),
+  round: z.number().int().nonnegative(),
+  outcome: z.enum(['answered', 'aborted']),
+  answers: z.array(AskAnswerSchema).optional(),
+})
+export type AskSettledPayload = z.infer<typeof AskSettledRecordSchema>
 
 /** Record name of every durable xl-build event; reference these constants only. */
 export const XL_EVENTS = {
@@ -289,7 +446,10 @@ export const XL_EVENTS = {
   edgeTransfer: 'plugin:xl-build/edge-transfer',
   nodeEnd: 'plugin:xl-build/node-end',
   nodeError: 'plugin:xl-build/node-error',
+  askWaiting: 'plugin:xl-build/ask-waiting',
+  askSettled: 'plugin:xl-build/ask-settled',
   runEnd: 'plugin:xl-build/run-end',
+  runRetried: 'plugin:xl-build/run-retried',
   memoryUpdated: 'plugin:xl-build/memory-updated',
 } as const
 
@@ -308,7 +468,10 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:xl-build/edge-transfer': EdgeTransferPayload
     'plugin:xl-build/node-end': NodeEndPayload
     'plugin:xl-build/node-error': NodeErrorPayload
+    'plugin:xl-build/ask-waiting': AskWaitingPayload
+    'plugin:xl-build/ask-settled': AskSettledPayload
     'plugin:xl-build/run-end': RunEndPayload
+    'plugin:xl-build/run-retried': RunRetriedPayload
     'plugin:xl-build/memory-updated': MemoryUpdatedPayload
   }
 }
@@ -329,7 +492,10 @@ export const XL_VERSIONED = {
   edgeTransfer: true,
   nodeEnd: true,
   nodeError: true,
+  askWaiting: true,
+  askSettled: true,
   runEnd: true,
+  runRetried: true,
   memoryUpdated: true,
 } satisfies {
   [K in keyof typeof XL_EVENTS]: import('@deepseek-ai/dsh-session/types').PluginRecordMap[(typeof XL_EVENTS)[K]] extends { version: 1 }

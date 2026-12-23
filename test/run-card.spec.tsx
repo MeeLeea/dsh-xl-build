@@ -107,6 +107,54 @@ describe('xlBuildRunDefinition', () => {
     expect(data.members.map((member) => member.label + ':' + member.status)).toEqual(['research:completed', 'done:completed'])
   })
 
+  it('marks a failed or cancelled run retryable once nothing waits for an answer', () => {
+    const failed = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'failed', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(failed.data.status).toBe('failed')
+    expect(failed.data.retryable).toBe(true)
+
+    const cancelled = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'cancelled', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(cancelled.data.retryable).toBe(true)
+
+    const completed = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'completed', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(completed.data.retryable).toBeUndefined()
+
+    // A run still waiting for an answer is not retryable from the card.
+    const waiting = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, questions: [{ id: 'name', question: '命名？' }] }),
+      at(3, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'failed', totalDurationMs: 9, artifacts: [] }),
+    ])
+    expect(waiting.data.retryable).toBeUndefined()
+  })
+
+  it('folds run-retried into a fresh running card that keeps the reuse note', () => {
+    const { data } = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', memoryBytes: 120, inputs: {} }),
+      at(2, 'plugin:xl-build/node-start', { version: 1, runId: 'run-1', nodeId: 'research', kind: 'agent', attempt: 1, frame: { id: 'f1' }, startedAt: 1, inputsDigest: 'd' }),
+      at(3, 'plugin:xl-build/node-end', { version: 1, runId: 'run-1', nodeId: 'research', status: 'completed', durationMs: 5, artifacts: [], outputDigest: 'o' }),
+      at(4, 'plugin:xl-build/run-end', { version: 1, runId: 'run-1', workflowId: 'chain', outcome: 'failed', totalDurationMs: 9, artifacts: [] }),
+      at(5, 'plugin:xl-build/run-retried', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', reusedNodeIds: ['research'], retriedAt: 50 }),
+      at(6, 'plugin:xl-build/node-start', { version: 1, runId: 'run-1', nodeId: 'research', kind: 'agent', attempt: 1, frame: { reused: true }, startedAt: 60, inputsDigest: 'd' }),
+      at(7, 'plugin:xl-build/node-end', { version: 1, runId: 'run-1', nodeId: 'research', status: 'completed', durationMs: 0, artifacts: [], outputDigest: 'o' }),
+    ])
+    // The retry re-opens the card: running again, no outcome, only the reused
+    // member pair from the new segment, the injected memory survives.
+    expect(data.status).toBe('running')
+    expect(data.retried).toEqual({ reusedNodeIds: ['research'] })
+    expect(data.retryable).toBeUndefined()
+    expect(data.members.map((member) => member.label + ':' + member.status)).toEqual(['research:completed'])
+    expect(data.memory).toEqual({ injectedBytes: 120 })
+  })
+
   it('marks a member failed on node-error while the run keeps running', () => {
     const { data } = fold([
       at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
@@ -128,6 +176,51 @@ describe('xlBuildRunDefinition', () => {
     ], location)
     expect(data.status).toBe('interrupted')
     expect(data.members[0]?.status).toBe('interrupted')
+  })
+
+  it('folds ask-waiting into the card data and clears it on ask-settled', () => {
+    const waiting = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/node-start', { version: 1, runId: 'run-1', nodeId: 'designer', kind: 'agent', attempt: 1, frame: { id: 'f1' }, startedAt: 1, inputsDigest: 'd' }),
+      at(3, 'plugin:xl-build/ask-waiting', {
+        version: 1, runId: 'run-1', nodeId: 'designer', round: 0,
+        questions: [
+          { id: 'name', question: '芯粒命名用哪个？', header: '命名', options: [{ label: '方案A', description: '第一个方案' }, { label: '方案B' }] },
+          { id: 'pack', question: '完成后要打包吗？' },
+        ],
+      }),
+    ])
+    expect(waiting.data.askWaiting).toEqual({
+      nodeId: 'designer', round: 0,
+      questions: [
+        { id: 'name', question: '芯粒命名用哪个？', header: '命名', options: [{ label: '方案A', description: '第一个方案' }, { label: '方案B' }] },
+        { id: 'pack', question: '完成后要打包吗？' },
+      ],
+    })
+
+    const settled = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, questions: [{ id: 'name', question: '芯粒命名？' }] }),
+      at(3, 'plugin:xl-build/ask-settled', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, outcome: 'answered', answers: [{ id: 'name', selected: ['方案A'] }] }),
+    ])
+    expect(settled.data.askWaiting).toBeUndefined()
+  })
+
+  it('keeps the ask waiting when the settled record misses the node or round', () => {
+    const base = [
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 1, questions: [{ id: 'name', question: '芯粒命名？' }] }),
+    ]
+    expect(fold([...base, at(3, 'plugin:xl-build/ask-settled', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, outcome: 'aborted' })]).data.askWaiting).toBeDefined()
+    expect(fold([...base, at(3, 'plugin:xl-build/ask-settled', { version: 1, runId: 'run-1', nodeId: 'builder', round: 1, outcome: 'aborted' })]).data.askWaiting).toBeDefined()
+  })
+
+  it('ignores an ask-waiting record whose questions are malformed', () => {
+    const { data } = fold([
+      at(1, 'plugin:xl-build/run-start', { version: 1, runId: 'run-1', workflowId: 'chain', workflowHash: 'h', inputs: {} }),
+      at(2, 'plugin:xl-build/ask-waiting', { version: 1, runId: 'run-1', nodeId: 'designer', round: 0, questions: [{ question: '缺少 id' }] }),
+    ])
+    expect(data.askWaiting).toBeUndefined()
   })
 
   it('ignores high-frequency records and records without a runId', () => {
@@ -157,11 +250,68 @@ describe('XlBuildRunCard render', () => {
     const markup = renderToStaticMarkup(<XlBuildRunCard {...(props as never)} />)
     expect(markup).toContain(zh.runCardTitle.replace('{name}', 'chain'))
     expect(markup).toContain('research')
-    expect(markup).toContain(zh['cardStatus.failed'])
+    expect(markup).toContain(zh['runStatus.failed'])
     expect(markup).toContain(zh.cardAttempt.replace('{attempt}', '2'))
     expect(markup).toContain(zh.memoryKept.replace('{reason}', 'invalid memory payload'))
-    expect(markup).toContain(zh['cardStatus.skipped'])
+    expect(markup).toContain(zh['runStatus.skipped'])
   })
+
+  it('renders the interactive ask panel with chips, inputs, and the submit button', () => {
+    const node = {
+      key: 'run-1', kind: 'xl-build-run', id: 'run-1', target: 'chat',
+      anchorSeq: 1, location: { kind: 'session' }, visibility: 'visible',
+      data: {
+        name: 'chain',
+        status: 'running',
+        askWaiting: {
+          nodeId: 'designer',
+          round: 0,
+          questions: [
+            { id: 'name', question: '芯粒命名用哪个？', header: '命名', options: [{ label: '方案A', description: '第一个方案' }, { label: '方案B' }] },
+            { id: 'note', question: '补充说明？' },
+          ],
+        },
+        members: [
+          { seq: 2, label: 'designer', kind: 'agent', attempt: 1, status: 'running' },
+        ],
+      },
+    }
+    const props = { node, t }
+    const markup = renderToStaticMarkup(<XlBuildRunCard {...(props as never)} />)
+    expect(markup).toContain(zh.askWaitingBadge)
+    expect(markup).toContain('芯粒命名用哪个？')
+    expect(markup).toContain('方案A')
+    expect(markup).toContain('方案B')
+    expect(markup).toContain(zh.askInputPlaceholder)
+    expect(markup).toContain(zh.askSubmit)
+    // the hint template's <runId> is HTML-escaped in static markup; assert its stable parts
+    expect(markup).toContain('答复提示：/workflow answer')
+    expect(markup).toContain('q1=方案A q2=答案')
+    expect(markup).toContain(zh.askWaitingTail)
+    // option chips are buttons (option A carries its description tooltip); the free-text question is an input
+    expect(markup).toContain('<button')
+    expect(markup).toContain('title="第一个方案"')
+    expect(markup).toContain('<input')
+  })
+
+  it('renders no ask panel once the ask settled', () => {
+    const node = {
+      key: 'run-1', kind: 'xl-build-run', id: 'run-1', target: 'chat',
+      anchorSeq: 1, location: { kind: 'session' }, visibility: 'visible',
+      data: {
+        name: 'chain',
+        status: 'running',
+        members: [
+          { seq: 2, label: 'designer', kind: 'agent', attempt: 1, status: 'running' },
+        ],
+      },
+    }
+    const props = { node, t }
+    const markup = renderToStaticMarkup(<XlBuildRunCard {...(props as never)} />)
+    expect(markup).not.toContain(zh.askWaitingBadge)
+    expect(markup).not.toContain(zh.askSubmit)
+  })
+
 })
 
 describe('RunBoard render', () => {
@@ -169,17 +319,16 @@ describe('RunBoard render', () => {
     const run: XlBuildRunView = {
       runId: 'run-1',
       workflowId: 'chain',
-      workflowHash: 'h',
       status: 'completed',
       totalDurationMs: 1234,
       memoryBytes: 88,
       memoryUpdated: { outcome: 'updated', bytes: 200 },
       nodes: [
         { nodeId: 'research', kind: 'agent', attempt: 1, status: 'completed', startedAt: 1, inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false, artifacts: [] },
-        { nodeId: 'done', kind: 'output', attempt: 1, status: 'completed', startedAt: 2, inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false, artifacts: [{ id: 'artifacts/done/output.md', nodeId: 'done', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }] },
+        { nodeId: 'done', kind: 'output', attempt: 1, status: 'completed', startedAt: 2, inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false, artifacts: [{ id: 'artifacts/done/output.md', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }] },
       ],
       edges: [],
-      artifacts: [{ id: 'artifacts/done/output.md', nodeId: 'done', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }],
+      artifacts: [{ id: 'artifacts/done/output.md', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }],
     }
     const markup = renderToStaticMarkup(<RunBoard run={run} t={t} />)
     expect(markup).toContain('chain')

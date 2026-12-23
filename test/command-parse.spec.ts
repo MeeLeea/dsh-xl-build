@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createWorkflowCommand, parseCommand, runWorkflowCommand, workflowInputHint } from '../src/host/commands/workflow.ts'
-import type { WorkflowRunRuntime } from '../src/host/workflow/run.ts'
+import type { WorkflowRetryResult, WorkflowRunRuntime, WorkflowStopResult } from '../src/host/workflow/contracts.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import { loadWorkflowDirectory, parseWorkflowText } from '../src/host/workflow/loaders.ts'
 import { validateWorkflow } from '../src/host/workflow/validate.ts'
@@ -80,10 +80,54 @@ const MIXED_YAML = [
   '    id: done',
   '    value: "{{input.goal}} {{input.label}}"',
   'edges:',
+    '  - id: e1',
+    '    from: start',
+    '    to: done',
+    '    kind: flow',
+].join('\n')
+
+// A valid document whose out-edge agent declares no artifact: V19 warns
+// (severity warning) once artifact handoff is enabled.
+const WARN_YAML = [
+  'schemaVersion: 1',
+  'id: warn',
+  'name: Warn',
+  'entry: start',
+  'nodes:',
+  '  - kind: input',
+  '    id: start',
+  '  - kind: agent',
+  '    id: work',
+  '    agent: reviewer',
+  '    task: work',
+  '  - kind: output',
+  '    id: done',
+  '    value: "{{nodes.work}}"',
+  'edges:',
   '  - id: e1',
   '    from: start',
+  '    to: work',
+  '    kind: flow',
+  '  - id: e2',
+  '    from: work',
   '    to: done',
   '    kind: flow',
+].join('\n')
+
+// A document that violates an error rule (duplicate node ids, V1).
+const BROKEN_RULE_YAML = [
+  'schemaVersion: 1',
+  'id: broken',
+  'name: Broken',
+  'entry: aa',
+  'nodes:',
+  '  - kind: note',
+  '    id: aa',
+  '    text: x',
+  '  - kind: note',
+  '    id: aa',
+  '    text: y',
+  'edges: []',
 ].join('\n')
 
 describe('parseCommand', () => {
@@ -133,6 +177,20 @@ describe('parseCommand', () => {
 
   it('parses export with only the mermaid format', () => {
     expect(parseCommand('export release --mermaid')).toEqual({ kind: 'export', id: 'release', format: 'mermaid' })
+  })
+
+  it('parses stop as one run id and rejects malformed input', () => {
+    expect(parseCommand('stop run-1')).toEqual({ kind: 'stop', runId: 'run-1' })
+    expect(parseCommand('stop')).toMatchObject({ kind: 'usage', text: expect.stringContaining('stop requires a run id') })
+    expect(parseCommand('stop a b')).toMatchObject({ kind: 'usage', text: expect.stringContaining('stop expects one run id only') })
+    expect(parseCommand('stop --id a')).toMatchObject({ kind: 'usage', text: expect.stringContaining('unknown option "--id" for stop') })
+  })
+
+  it('parses retry as one run id and rejects malformed input', () => {
+    expect(parseCommand('retry run-1')).toEqual({ kind: 'retry', runId: 'run-1' })
+    expect(parseCommand('retry')).toMatchObject({ kind: 'usage', text: expect.stringContaining('retry requires a run id') })
+    expect(parseCommand('retry a b')).toMatchObject({ kind: 'usage', text: expect.stringContaining('retry expects one run id only') })
+    expect(parseCommand('retry --id a')).toMatchObject({ kind: 'usage', text: expect.stringContaining('unknown option "--id" for retry') })
   })
 
   it.each([
@@ -280,6 +338,9 @@ describe('runWorkflowCommand', () => {
         calls.push({ inputs, selfNodeId, initiator })
         return { runId: 'run-123' }
       },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
     }
     const initiator = { id: 'initiator-1', followup: () => {} } as Agent
     const result = await runWorkflowCommand('run release --input version=2 --self start', { workflowsDir: dir, runtime }, initiator)
@@ -295,6 +356,9 @@ describe('runWorkflowCommand', () => {
     writeFileSync(join(dir, 'release.yml'), GOOD_YAML)
     const runtime: WorkflowRunRuntime = {
       startRun: async () => { throw new Error('engine wiring failed') },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
     }
     const initiator = { id: 'initiator-1', followup: () => {} } as Agent
     const result = await runWorkflowCommand('run release --input version=2', { workflowsDir: dir, runtime }, initiator)
@@ -307,7 +371,7 @@ describe('runWorkflowCommand', () => {
     expect(run).toMatchObject({ kind: 'error', text: expect.stringContaining('/workflow run is not available yet') })
 
     writeFileSync(join(dir, 'release.yml'), GOOD_YAML)
-    const runtime: WorkflowRunRuntime = { startRun: async () => ({ runId: 'unused' }) }
+    const runtime: WorkflowRunRuntime = { startRun: async () => ({ runId: 'unused' }), stopRun: async () => ({ kind: 'missing' }), stopSessionRuns: () => [], recoverOrphanedRuns: async () => [] }
     const initiator = { id: 'initiator-1', followup: () => {} } as Agent
     const missing = await runWorkflowCommand('run ghost', { workflowsDir: dir, runtime }, initiator)
     expect(missing).toMatchObject({ kind: 'error', text: expect.stringContaining('workflow "ghost" is not saved') })
@@ -322,6 +386,9 @@ describe('runWorkflowCommand', () => {
         calls.push({ inputs })
         return { runId: 'run-1' }
       },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
     }
     const initiator = { id: 'initiator-1', followup: () => {} } as Agent
     const result = await runWorkflowCommand('run release "2.0"', { workflowsDir: dir, runtime }, initiator)
@@ -336,6 +403,9 @@ describe('runWorkflowCommand', () => {
     const inputs: Record<string, string>[] = []
     const runtime: WorkflowRunRuntime = {
       startRun: async ({ inputs: captured }) => { inputs.push(captured); return { runId: 'unused' } },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
     }
     const initiator = { id: 'initiator-1', followup: () => {} } as Agent
 
@@ -359,6 +429,9 @@ describe('runWorkflowCommand', () => {
     const inputs: Record<string, string>[] = []
     const runtime: WorkflowRunRuntime = {
       startRun: async ({ inputs: captured }) => { inputs.push(captured); return { runId: 'run-2' } },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
     }
     const initiator = { id: 'initiator-1', followup: () => {} } as Agent
 
@@ -379,6 +452,100 @@ describe('runWorkflowCommand', () => {
     expect(exported.text).toContain('start')
     expect(exported.text).toContain('done')
   })
+
+  it('maps stop results from the runtime', async () => {
+    const dir = workflowsDir()
+    const results: WorkflowStopResult[] = [
+      { kind: 'aborted', runId: 'run-1' },
+      { kind: 'recovered', runId: 'run-2' },
+      { kind: 'ambiguous', candidates: ['run-3a', 'run-3b'] },
+      { kind: 'missing' },
+    ]
+    let index = 0
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'unused' }),
+      stopRun: async () => results[index++] ?? { kind: 'missing' },
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    await expect(runWorkflowCommand('stop run-1', { workflowsDir: dir, runtime }))
+      .resolves.toEqual({ kind: 'success', text: 'stopped run run-1; it settles as cancelled' })
+    await expect(runWorkflowCommand('stop run-2', { workflowsDir: dir, runtime }))
+      .resolves.toEqual({ kind: 'success', text: 'settled orphaned run run-2 as cancelled' })
+    await expect(runWorkflowCommand('stop run-3', { workflowsDir: dir, runtime }))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('run id prefix is ambiguous: run-3a, run-3b') })
+    await expect(runWorkflowCommand('stop run-4', { workflowsDir: dir, runtime }))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('is not live and no orphaned journal matches it') })
+  })
+
+  it('refuses stop without a runtime and maps a runtime rejection', async () => {
+    const dir = workflowsDir()
+    const noRuntime = await runWorkflowCommand('stop run-1', { workflowsDir: dir })
+    expect(noRuntime).toMatchObject({ kind: 'error', text: expect.stringContaining('/workflow stop is not available yet') })
+
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'unused' }),
+      stopRun: async () => { throw new Error('recovery scan failed') },
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const rejected = await runWorkflowCommand('stop run-1', { workflowsDir: dir, runtime })
+    expect(rejected).toMatchObject({ kind: 'error', text: expect.stringContaining('stopping run "run-1" failed: recovery scan failed') })
+  })
+
+  it('maps retry results from the runtime', async () => {
+    const dir = workflowsDir()
+    const results: WorkflowRetryResult[] = [
+      { kind: 'retried', runId: 'run-1', reusedNodeIds: ['n1', 'n2'] },
+      { kind: 'retried', runId: 'run-2', reusedNodeIds: [] },
+      { kind: 'rejected', reason: 'run "run-3" completed successfully; start a fresh run instead' },
+      { kind: 'ambiguous', candidates: ['run-4a', 'run-4b'] },
+      { kind: 'missing' },
+    ]
+    let index = 0
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'unused' }),
+      retryRun: async ({ runId }, initiator) => {
+        expect(runId).toBe(`run-${index + 1}`)
+        expect(initiator.id).toBe('initiator-1')
+        return results[index++] ?? { kind: 'missing' }
+      },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    await expect(runWorkflowCommand('retry run-1', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toEqual({ kind: 'success', text: 'retried run run-1; reusing 2 completed node(s), the rest re-execute' })
+    await expect(runWorkflowCommand('retry run-2', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toEqual({ kind: 'success', text: 'retried run run-2; no completed nodes could be restored, every node re-executes' })
+    await expect(runWorkflowCommand('retry run-3', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('cannot retry: run "run-3" completed successfully; start a fresh run instead') })
+    await expect(runWorkflowCommand('retry run-4', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('run id prefix is ambiguous: run-4a, run-4b') })
+    await expect(runWorkflowCommand('retry run-5', { workflowsDir: dir, runtime }, initiator))
+      .resolves.toMatchObject({ kind: 'error', text: expect.stringContaining('no journaled run matches "run-5"') })
+  })
+
+  it('refuses retry without a runtime, an initiator, or when it throws', async () => {
+    const dir = workflowsDir()
+    const noRuntime = await runWorkflowCommand('retry run-1', { workflowsDir: dir })
+    expect(noRuntime).toMatchObject({ kind: 'error', text: expect.stringContaining('/workflow retry is not available yet') })
+
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'unused' }),
+      retryRun: async () => { throw new Error('journal read failed') },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    const thrown = await runWorkflowCommand('retry run-1', { workflowsDir: dir, runtime }, initiator)
+    expect(thrown).toMatchObject({ kind: 'error', text: expect.stringContaining('retrying run "run-1" failed: journal read failed') })
+
+    const noInitiator = await runWorkflowCommand('retry run-1', { workflowsDir: dir, runtime })
+    expect(noInitiator).toMatchObject({ kind: 'error', text: expect.stringContaining('retry needs a session to receive the completion notice') })
+  })
 })
 describe('workflowInputHint', () => {
   it('appends the deduplicated saved ids to the grammar', () => {
@@ -395,7 +562,7 @@ describe('workflowInputHint', () => {
     writeFileSync(join(dir, 'two.yml'), TWO_PARAM_YAML)
 
     const hint = workflowInputHint({ workflowsDir: dir })
-    expect(hint).toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | ids: release, two')
+    expect(hint).toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | retry <runId> | answer <runId> "<answers>" | ids: release, two')
   })
 
   it('keeps the bare grammar when nothing valid is saved', () => {
@@ -403,7 +570,7 @@ describe('workflowInputHint', () => {
     writeFileSync(join(dir, 'broken.yaml'), 'schemaVersion: 1\nid: broken\n')
 
     expect(workflowInputHint({ workflowsDir: dir }))
-      .toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid')
+      .toBe('run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | retry <runId> | answer <runId> "<answers>"')
   })
 
   it('deduplicates shipped ids and keeps a shadowed id once', () => {
@@ -437,5 +604,55 @@ describe('workflowInputHint', () => {
     const command = createWorkflowCommand({ workflowsDir: dir })
     expect(command.input?.hint).toBe(workflowInputHint({ workflowsDir: dir }))
     expect(command.input?.hint).toContain('| ids: release')
+  })
+})
+
+describe('validation severity routing', () => {
+  it('reports a handoff warning without rejecting validate', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'warn.yml'), WARN_YAML)
+    const result = await runWorkflowCommand('validate warn.yml', { workflowsDir: dir, cwd: dir, artifactHandoff: 'reference' })
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('Valid: warn')
+    expect(result.text).toContain('V19')
+  })
+
+  it('rejects a document with an error issue', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'broken-rule.yml'), BROKEN_RULE_YAML)
+    const result = await runWorkflowCommand('validate broken-rule.yml', { workflowsDir: dir, cwd: dir, artifactHandoff: 'reference' })
+    expect(result.kind).toBe('error')
+  })
+
+  it('prints handoff warnings but still starts the run', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'warn.yml'), WARN_YAML)
+    const started: string[] = []
+    const runtime: WorkflowRunRuntime = {
+      startRun: async ({ document }) => { started.push(document.id); return { runId: 'run-9' } },
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    const result = await runWorkflowCommand('run warn', { workflowsDir: dir, artifactHandoff: 'reference', runtime }, initiator)
+    expect(result.kind).toBe('success')
+    expect(result.text).toContain('started run run-9 for warn')
+    expect(result.text).toContain('V19')
+    expect(started).toEqual(['warn'])
+  })
+
+  it('starts the run without warnings when handoff is off', async () => {
+    const dir = workflowsDir()
+    writeFileSync(join(dir, 'warn.yml'), WARN_YAML)
+    const runtime: WorkflowRunRuntime = {
+      startRun: async () => ({ runId: 'run-8' }),
+      stopRun: async () => ({ kind: 'missing' }),
+      stopSessionRuns: () => [],
+      recoverOrphanedRuns: async () => [],
+    }
+    const initiator = { id: 'initiator-1', followup: () => {} } as Agent
+    const result = await runWorkflowCommand('run warn', { workflowsDir: dir, runtime }, initiator)
+    expect(result).toEqual({ kind: 'success', text: 'started run run-8 for warn' })
   })
 })

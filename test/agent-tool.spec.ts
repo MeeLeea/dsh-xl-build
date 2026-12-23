@@ -8,7 +8,7 @@ import {
   READ_ONLY_PREFIX,
 } from '../src/host/agents/run.ts'
 import type { SubagentActivationSpec, SubagentStartPort } from '../src/host/agents/run.ts'
-import { AgentSpecSchema } from '../src/host/agents/spec.ts'
+import { AgentSpecSchema, AGENT_CONVENTION_PLACEHOLDER } from '../src/host/agents/spec.ts'
 import { collectAgentList, listAgentIds, unknownAgentMessage } from '../src/host/agents/tool.ts'
 
 const SPEC = AgentSpecSchema.parse({
@@ -58,12 +58,20 @@ describe('prompt and option mapping', () => {
     expect(blocks[1]).toEqual({ type: 'text', text: 'Review this diff.' })
   })
 
-  it('delivers the bare role prompt and the task when readOnly is off', () => {
-    const spec = AgentSpecSchema.parse({ ...SPEC, readOnly: false })
-    expect(buildPromptBlocks(spec, 'Review this diff.')).toEqual([
-      { type: 'text', text: 'You review diffs.' },
-      { type: 'text', text: 'Review this diff.' },
-    ])
+ it('delivers the bare role prompt and the task when readOnly is off', () => {
+   const spec = AgentSpecSchema.parse({ ...SPEC, readOnly: false })
+   expect(buildPromptBlocks(spec, 'Review this diff.')).toEqual([
+     { type: 'text', text: 'You review diffs.' },
+     { type: 'text', text: 'Review this diff.' },
+   ])
+ })
+
+  it('drops the convention placeholder on the tool path, where a child may message its caller', () => {
+    const spec = AgentSpecSchema.parse({ ...SPEC, prompt: `You review diffs.\n\n${AGENT_CONVENTION_PLACEHOLDER}` })
+    expect(buildPromptBlocks(spec, 'Review this diff.')[0]).toEqual({
+      type: 'text',
+      text: `${READ_ONLY_PREFIX}\n\nYou review diffs.`,
+    })
   })
 
   it('maps only model, reasoning effort, and max tokens onto agent options', () => {
@@ -145,9 +153,10 @@ describe('agent runner', () => {
       label: 'Reviewer',
       delivery: 'parent',
     })
-    expect(specs[0]?.request.parent).toBe('parent-session')
-    expect(specs[0]?.request.prompt[0]).toMatchObject({ type: 'text' })
-    expect(Object.keys(specs[0]?.request ?? {}).sort()).toEqual(['parent', 'prompt'])
+    expect(specs[0]?.parent).toBe('parent-session')
+    expect(specs[0]?.prompt[0]).toMatchObject({ type: 'text' })
+    // The flat spec carries exactly the request fields plus the four carriers.
+    expect(Object.keys(specs[0] ?? {}).sort()).toEqual(['delivery', 'label', 'parent', 'prompt', 'provider', 'signal'])
   })
 
   it('disposes the activation when its own timeout elapses', async () => {

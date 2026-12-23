@@ -15,10 +15,24 @@ import type {
   ReferenceCodec,
 } from '@deepseek-ai/dsh-client-ui-input-trigger/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { XlBuildView } from './wire.ts'
 import { z } from 'zod'
 
 /** Projection key the host unit registers; a spec asserts the two stay equal. */
 export const CATALOG_PROJECTION_KEY = 'xlBuild'
+
+/**
+ * Client-side type-table merge for the same key. The host unit declares its
+ * projection in `src/host/projection.ts`; without this merge the client
+ * program cannot index list-carried cell values by the key. The wire value is
+ * still zod-validated (`parseXlBuildView`) before any use, so a foreign or
+ * older view degrades instead of breaking the client.
+ */
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionMap {
+    xlBuild: XlBuildView
+  }
+}
 
 /** Reference source name; also the `source` recorded on every inserted chip. */
 export const XL_AGENT_REFERENCE_SOURCE = 'xl-agent'

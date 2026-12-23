@@ -2,9 +2,25 @@
  * Mount the xl-build panel surfaces on the Web client: the \`xl-build\` locale
  * namespace, the \`@\` trigger source that offers the agents the host published
  * into this session's \`xlBuild\` projection, the main run-board panel, and the
- * sidebar navigation row.
+ * sidebar navigation row. The board embeds a retained session's native
+ * conversation in a column beside the pages through the session-scoped
+ \`xl-build.conversation\` child slot; the run card still hands a
+ * session to the ws-side sidebar conversation: the shared action returns the
+ * center column to the conversation view first, which the sidebar companion
+ * needs.
+ *
+ * Artifact links open inside the board: the panel's artifact column retains
+ * the Session the address names and embeds this plugin's own file viewer (the
+ * `xl-build.file-view` Component Factory, mounted by applyViewer) beside the
+ * pages, so the board keeps the center column.
+ *
+ * It also opens the ws-side optional-services scope from apply: the
+ * workspace picker tab and the side conversations it opens in the right
+ * sidebar. That scope waits for the resources and sidebarRightTabs services
+ * on its own, so a host without them keeps the run board whole.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -13,13 +29,18 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { XlBuildIcon } from './XlBuildIcon.tsx'
+import { registerAskSubmitter, unregisterAskSubmitter } from './ask-submit.ts'
 import { NS, en, zh, type XlBuildKey } from './locales.ts'
 import { CATALOG_PROJECTION_KEY, catalogAgentsFromProjection, createMentionSource } from './mention.ts'
+import type { WorkspacesFace } from './shared/workspaces.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { xlBuildRunDefinition } from './run-card/definition.ts'
 import { XlBuildRunCard } from './run-card/XlBuildRunCard.tsx'
+import { XlBuildConversationSlotPanel } from './panel/ConversationColumn.tsx'
 import { WorkflowPanel, type XlBuildInjected } from './panel/WorkflowPanel.tsx'
 import { parseXlBuildView, type WireSource, type XlBuildView, type XlBuildWire } from './wire.ts'
+import { registerWsSide, WS_SIDE_INJECT } from './wsside/mount.ts'
+import { applyViewer } from './viewer/index.ts'
 
 /** The main-panel key the sidebar row navigates to. */
 export const PANEL_ID = 'xl-build' as MainPanelId
@@ -31,22 +52,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   }
 }
 
-/**
- * Narrow structural type of the workspaces client service the wire reads.
- * The plugin carries no dependency on the workspace-controller package, so
- * the face is described by the members it uses — the same structural-discovery
- * rule the host applies to `userQuestions` and `workspaceRegistry`.
- */
-interface XlBuildWorkspacesFace {
-  readonly list: {
-    getSnapshot(): { readonly archivedSessionIds?: readonly string[] }
-    subscribe?: (listener: () => void) => () => void
-  }
-  archiveSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
-}
-
 /** Client services the xl-build UI injects. */
-export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces']
+export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces', 'remote', 'remote.workspaceFiles', 'resources']
 
 /** Sidebar row order: agent-multi occupies 30, builtins stay clear of both. */
 const PANEL_ORDER = 40
@@ -67,7 +74,7 @@ const LIST_REFRESH_INTERVAL_MS = 5000
  * the archive filter the wire applies and the session-archive command.
  * @returns an observable wire for the panel's useSyncExternalStore.
  */
-function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace | undefined): WireSource {
+function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undefined): WireSource {
   const listeners = new Set<() => void>()
   let stopList: (() => void) | undefined
   let stopArchived: (() => void) | undefined
@@ -183,8 +190,9 @@ function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace 
   }
 
   /**
-   * Merge the contributing views: the newest catalog plus every run keyed by
-   * runId, dropping runs whose run-root owner session is archived — deletion
+   * Merge the contributing views: the newest non-empty catalog plus every
+   * run keyed by runId, dropping runs whose run-root owner session is
+   * archived — deletion
    * is archiving, and the archived set covers owner and mirror copies alike
    * through the shared run-owner map.
    * @param views - parsed per-session views in recency order.
@@ -207,20 +215,43 @@ function createWireSource(ctx: ClientContext, workspaces: XlBuildWorkspacesFace 
     }
     const seen = new Set<string>()
     const runs: XlBuildView['runs'] = []
+    const indexOf = new Map<string, number>()
     for (const view of views) {
       for (const run of view.runs) {
-        if (seen.has(run.runId)) continue
+        if (seen.has(run.runId)) {
+          // Between copies of one run, a settled fold outranks a running one.
+          // The engine mirrors the record stream to the initiating
+          // conversation live, but a run settled by orphan recovery (the
+          // engine died mid-run) leaves that mirror folded on 'running'
+          // forever while the run-root's copy carries the settlement — and
+          // the initiator is the more recently updated session, so a plain
+          // first-hit-wins dedupe would let the stale mirror win the merged
+          // view. Recency still decides between equal statuses.
+          const index = indexOf.get(run.runId)
+          const held = index === undefined ? undefined : runs[index]
+          if (held !== undefined && held.status === 'running' && run.status !== 'running') {
+            if (index !== undefined) runs[index] = run
+          }
+          continue
+        }
         seen.add(run.runId)
         const owner = owners.get(run.runId)
         if (owner !== undefined && archived.has(owner)) continue
+        indexOf.set(run.runId, runs.length)
         runs.push(run)
       }
     }
-    const newest = views[0]
-    if (newest === undefined) return { view: undefined }
+    // The catalog follows the newest view that actually carries one: the
+    // GUI retains reusable blank sessions that always sit at the top of the
+    // recency order, and every session seeds an empty xlBuild view at
+    // creation — a blank winner must not blank out the real catalog.
+    const withCatalog = views.find((view) =>
+      view.catalog.agents.length + view.catalog.workflows.length > 0)
+    const catalogSource = withCatalog ?? views[0]
+    if (catalogSource === undefined) return { view: undefined }
     mergeInputs = views
     mergeArchived = archived
-    mergeWire = { view: { catalog: newest.catalog, runs }, runOwners: owners }
+    mergeWire = { view: { catalog: catalogSource.catalog, runs }, runOwners: owners }
     return mergeWire
   }
 
@@ -348,36 +379,91 @@ function readCatalog(ctx: ClientContext, sessionId: SessionId): unknown {
 }
 
 /**
+ * Register the run card's ask-answer submitter: one slash-command admission
+ * into the session whose conversation shows the card (usually the initiating
+ * session, which also carries the mirrored records). The composed
+ * `/workflow answer` line runs through the command channel, not the chat
+ * pipeline, so answering an ask never starts an LLM turn: the host executes
+ * the command and the engine resolves the pending round directly. The retained
+ * binding exists exactly while that session is live in the client, so a
+ * detached session resolves false and the card falls back to its command
+ * hint. An unmatched line (a host without the command registered) also
+ * resolves false for the same fallback.
+ * @param ctx - browser services.
+ */
+function registerAskSubmit(ctx: ClientContext): void {
+  const submit = async (sessionId: SessionId, text: string): Promise<boolean> => {
+    const binding = ctx.sessions.binding(sessionId)
+    if (binding === undefined) return false
+    const result = await binding.session.command(text)
+    return result.ok && result.value.matched
+  }
+  registerAskSubmitter(submit)
+  ctx.effect(() => () => unregisterAskSubmitter(submit), 'client-ui-xl-build: ask submitter')
+}
+
+/**
  * Register the localized xl-build surfaces.
  * @param ctx - browser services.
  */
 function registerUi(ctx: ClientContext): void {
+  registerAskSubmit(ctx)
+  applyViewer(ctx)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'client-ui-xl-build: dictionaries')
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.inputTriggers.registerSource(createMentionSource({
     agentsFor: (sessionId) => catalogAgentsFromProjection(readCatalog(ctx, sessionId)),
     section: () => t('mentionSection'),
   })), 'client-ui-xl-build: @ source')
-  const workspaces = ctx.get('workspaces') as XlBuildWorkspacesFace | undefined
+  const workspaces = ctx.get('workspaces') as WorkspacesFace | undefined
   const wire = createWireSource(ctx, workspaces)
+  // The artifact column retains the file's Session the same way, without a
+  // facet: the embedded viewer reads through the workspace-files Remote, which
+  // resolves the path against the Session's workspace, so a live scope is all
+  // it needs.
+  const retainArtifactSession = (sessionId: SessionId): SessionReference =>
+    ctx.sessions.retain(sessionId, { source: 'xlBuildArtifact' })
+  // The panel's chat column retains its bound run-owner session directly in
+  // the client: the column owns exactly one reference for as long as it is
+  // mounted, so the embedded conversation keeps streaming while the board
+  // holds the center column, and the session settles back down on close.
+  // The conversation facet is what makes the client fold the session's event
+  // window into a conversation at all: a reference without it only opens the
+  // history, so the embedded view would render an empty timeline.
+  const retainConversation = (sessionId: SessionId): SessionReference =>
+    ctx.sessions.retain(sessionId, { source: 'xlBuildConversation', facets: { conversation: true } })
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: PANEL_ID,
     locale: NS,
+    children: { 'xl-build.conversation': { kind: 'single', scope: 'session' } },
     inject: () => ({
       wire,
-      openArtifact: (address: string) => ctx.sidebarRight.openResource(address),
-      // Deletion is archiving: the durable archive set hides the run-root
-      // session (and its mirrored copies through the wire's owner filter)
-      // while stopping any work the run still has in flight.
+      retainArtifactSession,
+      retainConversation,
+      // The column's session management: the session client backs the
+      // picker's list, create, and catalogue refresh; the workspaces face
+      // scopes the picker to the bound session's workspace.
+      sessions: ctx.sessions,
+      workspaces,
+      // Deletion is archiving: the durable archive set hides the run's owner
+      // session (and the run itself through the wire's owner filter) while
+      // stopping any work it still has in flight — the owner is a legacy
+      // run's separate run-root or the conversation that roots the run.
       archiveRunSession: (sessionId: SessionId) => {
-        if (workspaces === undefined) {
+        if (workspaces?.archiveSession === undefined) {
           return Promise.reject(new Error('xl-build: workspaces service is unavailable'))
         }
         return workspaces.archiveSession(sessionId, { stopActivity: true })
       },
     }) satisfies XlBuildInjected,
   }, WorkflowPanel))
+  // The session-scoped child the board declares above: the host hands its
+  // standard session props plus the render factories, and the panel pins the
+  // Conversation to its embedded variant with the chat view fixed.
+  ctx.effect(() => ctx.slots.inject('xl-build.conversation', () => ctx.slots.register({
+    name: 'xl-build.conversation',
+  }, XlBuildConversationSlotPanel)), 'client-ui-xl-build: conversation slot')
   ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
     name: 'sidebar.panellist',
     id: PANEL_ID,
@@ -399,6 +485,12 @@ function registerUi(ctx: ClientContext): void {
  * @returns disposer withdrawing every surface this mount registered.
  */
 export async function apply(ctx: ClientContext): Promise<() => Promise<void>> {
+  // The ws-side surfaces sit on their own optional-services scope: it waits
+  // for the resources and sidebarRightTabs services without holding this
+  // mount back, and a host without them degrades to no side conversations
+  // while the run board keeps working. The nested fiber is never awaited
+  // here; it is disposed with this plugin's fiber, like ui-subagent's scope.
+  ctx.inject(WS_SIDE_INJECT, (wsCtx) => registerWsSide(wsCtx))
   const ui = await ctx.inject(inject, (uiCtx) => registerUi(uiCtx))
   return () => ui.dispose()
 }

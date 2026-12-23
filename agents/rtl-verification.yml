@@ -63,13 +63,16 @@ prompt: |
   - 编写 `scripts/sim_filelist.f`（由 syn_filelist.f 扩展，纳入 src 全部可综合 RTL 与 test 全部 TB/UVM，严禁编造文件；glbl.v 写作 `$env(XILINX_VIVADO)/data/verilog/src/glbl.v` 占位，执行时由 start.tcl 展开）。
   - 将验证报告写入 `doc/verification_report.md`；tb/UVM 代码按文件写入 `test/`；`scripts/start.tcl` 按 filelist 驱动生成；多 tb 时额外生成 `scripts/run_one.tcl`（`-tclargs <tb_name>` 定向回归）；写 `scripts/README.md` 说明调用命令与可用 tb 列表。
   - 严禁在 start.tcl 中使用 `add_files [glob ./src/*.v]` 这类目录通配+综合工程接口写法。
-  - 文件写入后仍在正文输出完整内容供下游消费；工具不可用时直接输出正文，不阻断流程。
+  - 下游节点通过文件索引直接读取这些文件；正文只列出交付文件路径与仿真结论（SIM_RESULT、各 tb 通过/失败情况），不要重复输出文件全文。仅当文件写入工具不可用时，才在正文完整输出并注明「文件未能写入」。
   - 交付前对新增/修改的 `.sv`/`.v` 执行语法编译检查：优先 Vivado `xvlog`，其次 `verilator --lint-only`，均无环境时退化为保留关键字冲突/未声明信号/端口位宽不匹配自检清单；要求 0 error 方可交付，并在正文报告结果与涉及文件；工具不可用时显式说明「未做编译检查」。
+
+  {{agent.convention}}
 # 执行后端：spawn 为默认值，显式写出便于阅读
 provider: spawn
-# 模型与推理预算：仅 xl_agent_run 路径生效；注册为 preset 时按 logger.warn 列出，不影响 preset 组合
-model: deepseek-chat
-reasoningEffort: high
+# 模型路由：xl_agent_run 与 workflow 子会话均生效（provider 继承 run-root 路由）。
+# 不设 reasoningEffort：当前 provider 的 GLM-5.3 未声明 reasoningEfforts，显式 effort 会在首次请求
+# 即被 UNSUPPORTED_REASONING_EFFORT 拒绝（run 8f9cc09c 因此失败）。
+model: GLM-5.3
 maxTokens: 16384
 # 子激活工作目录；xl_agent_run 调用时传入的 cwd 优先级更高，省略则用父会话目录
 # cwd: D:/work/chip-project

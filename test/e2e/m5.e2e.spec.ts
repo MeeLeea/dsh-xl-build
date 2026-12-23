@@ -1,5 +1,5 @@
 /**
- * M5 acceptance (doc/impl-plan.md §3.6 M5-3): the same workflow runs twice for
+ * The same workflow runs twice for
  * real. The first run's curation distills a memory file; the second run
  * injects it through both channels, and the injected text is fully
  * reconstructable from the second run's node-input record. Self-skips without
@@ -12,10 +12,12 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
-import { appendPluginRecord, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createActivationGate } from '../../src/host/agents/gate.ts'
@@ -24,13 +26,9 @@ import { loadAgentDirectory, resolveBuiltInAgentsDir } from '../../src/host/agen
 import { AgentSpecSchema } from '../../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../../src/host/workflow/domain.ts'
 import { createMemoryCurator, readMemory, runDigestText } from '../../src/host/workflow/memory.ts'
-import {
-  createRunArtifactStore,
-  startWorkflowRun,
-  type WorkflowRecordSink,
-  type WorkflowRunLimits,
-  type WorkflowRunServices,
-} from '../../src/host/workflow/run.ts'
+import { createRunArtifactStore } from '../../src/host/workflow/artifact-store.ts'
+import type { RunArtifactStore, WorkflowRecordSink, WorkflowRunLimits, WorkflowRunServices } from '../../src/host/workflow/contracts.ts'
+import { startWorkflowRun } from '../../src/host/workflow/run.ts'
 import { XL_EVENTS, type XlEventType } from '../../src/host/events.ts'
 
 const contexts: Context[] = []
@@ -47,6 +45,7 @@ async function mount(workdir: string): Promise<Context> {
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
   await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(DeepSeekAuth)
   await ctx.plugin(LlmDeepSeek, { models: [{ id: 'deepseek-v4-flash' }] })
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
@@ -65,7 +64,6 @@ const LIMITS: WorkflowRunLimits = {
   runTimeoutMs: 600_000,
   scriptTimeoutMs: 120_000,
   allowedScriptRuntimes: ['shell'],
-  retryableToolErrors: [],
 }
 
 const NOTE_TAKER = AgentSpecSchema.parse({
@@ -128,24 +126,42 @@ async function runHarness(
     { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
     { cwd: workdir },
   )
+  const artifacts = createRunArtifactStore({
+    runsDir: join(workdir, 'runs'),
+    runId,
+    persistRuns: true,
+    sessionId: parent.id,
+    cwd: workdir,
+  })
   const record: WorkflowRecordSink = async (name, payload) => {
+    await artifacts.appendJournal(name, payload)
     records.push({ name, payload })
     appendPluginRecord(parent.session, name, payload)
     await ctx.sessions.flush(parent.session)
   }
+  const recordFor = (target: RunArtifactStore): WorkflowRecordSink => async (name, payload) => {
+    await target.appendJournal(name, payload)
+    records.push({ name, payload })
+    appendPluginRecord(parent.session, name, payload)
+    await ctx.sessions.flush(parent.session)
+  }
+  const artifactsFor = (segments: readonly string[]): RunArtifactStore => createRunArtifactStore({
+    runsDir: join(workdir, 'runs'),
+    runId: segments.at(-1) ?? runId,
+    directory: join(workdir, 'runs', runId, ...segments),
+    persistRuns: true,
+    sessionId: parent.id,
+    cwd: workdir,
+  })
   const services: WorkflowRunServices<Agent> = {
     runner: createAgentRunner<Agent>(ctx.subagents, createActivationGate(4)),
     parent,
     initiatorParent: parent,
     resolveAgent: () => NOTE_TAKER,
     record,
-    artifacts: createRunArtifactStore({
-      runsDir: join(workdir, 'runs'),
-      runId,
-      persistRuns: true,
-      sessionId: parent.id,
-      cwd: workdir,
-    }),
+    artifacts,
+    artifactsFor,
+    recordFor,
     loadSubworkflow: (id) => { throw new Error('workflow "' + id + '" is not saved') },
     readMemory: (workflowId) => readMemory(workflowId, { memoryDir, memoryEnabled: true, memoryMaxBytes: 16_000 }),
   }

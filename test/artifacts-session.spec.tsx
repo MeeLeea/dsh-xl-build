@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-/** Artifacts page session mode: owner-backed delete (archive), two-step confirm, failure alerts, and the shared selection. */
+/** Run-row delete (archive): owner attribution, two-step confirm, failure alerts, and the runs page wiring. */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { zh, type XlBuildKey } from '../src/client/locales.ts'
-import { ArtifactsPage } from '../src/client/panel/ArtifactsPage.tsx'
 import { RunDeleteControl } from '../src/client/panel/RunDeleteControl.tsx'
 import { WorkflowPanel } from '../src/client/panel/WorkflowPanel.tsx'
 import type { WireSource, XlBuildView, XlBuildWire } from '../src/client/wire.ts'
@@ -19,7 +18,6 @@ function runFixture(runId: string, artifactTitle: string): XlBuildView['runs'][n
   return {
     runId,
     workflowId: 'release',
-    workflowHash: 'hash-' + runId,
     status: 'completed',
     nodes: [{
       nodeId: 'done',
@@ -32,7 +30,7 @@ function runFixture(runId: string, artifactTitle: string): XlBuildView['runs'][n
       inputTruncated: false,
       outputPreview: '',
       outputTruncated: false,
-      artifacts: [{ id: artifactTitle, nodeId: 'done', kind: 'file', path: 'out/' + artifactTitle, bytes: 12, title: artifactTitle }],
+      artifacts: [{ id: artifactTitle, kind: 'file', path: 'out/' + artifactTitle, bytes: 12, title: artifactTitle }],
     }],
     edges: [],
     artifacts: [],
@@ -99,23 +97,43 @@ describe('RunDeleteControl', () => {
   })
 })
 
-describe('ArtifactsPage session mode', () => {
+describe('Runs page delete attribution', () => {
   it('hides the delete control for runs the wire cannot attribute', () => {
     const view: XlBuildView = {
       catalog: { agents: [], workflows: [] },
       runs: [runFixture('run-1-aaaaaaaa', 'a.md')],
     }
-    render(<ArtifactsPage
-      view={view}
-      run={view.runs[0] as XlBuildView['runs'][number]}
-      onSelectRun={vi.fn()}
-      runOwners={new Map([['other-run', 'session-other']])}
-      onDeleteRun={vi.fn()}
+    render(<WorkflowPanel
+      wire={wireOf(view, new Map([['other-run', 'session-other']]))}
+      archiveRunSession={vi.fn()}
       t={t}
-      onOpen={vi.fn()}
     />)
-    expect(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-1-aa' }) })).toBeTruthy()
+    expect(screen.getByRole('button', { name: t('runRowAria', { id: 'run-1-aa' }) })).toBeTruthy()
     expect(screen.queryByRole('button', { name: zh.deleteRun })).toBeNull()
+  })
+
+  it('deletes a run rooted in its own conversation by archiving that conversation', async () => {
+    // Conversation-rooted runs name the initiating session as both their
+    // run root and their initiator; a legacy run keeps a separate run-root.
+    const rooted = { ...runFixture('run-1-aaaaaaaa', 'a.md'), sessionId: 'session-conversation', initiatorSessionId: 'session-conversation' }
+    const legacy = { ...runFixture('run-2-aaaaaaaa', 'b.md'), sessionId: 'session-run-root', initiatorSessionId: 'session-conversation' }
+    const view: XlBuildView = {
+      catalog: { agents: [], workflows: [] },
+      runs: [rooted, legacy],
+    }
+    const archiveRunSession = vi.fn<(sessionId: string) => Promise<void>>().mockResolvedValue(undefined)
+    render(<WorkflowPanel
+      wire={wireOf(view, new Map([['run-1-aaaaaaaa', 'session-conversation'], ['run-2-aaaaaaaa', 'session-run-root']]))}
+      archiveRunSession={archiveRunSession}
+      t={t}
+    />)
+    // The conversation IS the run's session, so its row deletes by
+    // archiving it, exactly like a legacy run's separate run-root.
+    expect(screen.getByRole('button', { name: t('deleteRunAria', { id: 'run-2-aa' }) })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: t('deleteRunAria', { id: 'run-1-aa' }) }))
+    fireEvent.click(screen.getByRole('button', { name: zh.deleteRunConfirm }))
+    await waitFor(() => { expect(archiveRunSession).toHaveBeenCalledWith('session-conversation') })
+    expect(archiveRunSession).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -127,9 +145,10 @@ describe('WorkflowPanel delete wiring', () => {
     const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs: [first, second] }
     const wire = mutableWire({ view, runOwners: owners })
     const archiveRunSession = vi.fn<(sessionId: string) => Promise<void>>().mockResolvedValue(undefined)
-    render(<WorkflowPanel wire={wire.source} openArtifact={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
+    render(<WorkflowPanel wire={wire.source} retainArtifactSession={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
 
-    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    // The sliding window counts every run it holds, before and after the drop.
+    expect(screen.getByText(t('runCountCaption', { count: 2 }))).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: t('deleteRunAria', { id: 'run-2-aa' }) }))
     fireEvent.click(screen.getByRole('button', { name: zh.deleteRunConfirm }))
     await waitFor(() => {
@@ -140,10 +159,11 @@ describe('WorkflowPanel delete wiring', () => {
     // The archived set lands in the wire: the run disappears everywhere.
     wire.set({ view: { catalog: view.catalog, runs: [first] }, runOwners: owners })
     await waitFor(() => {
-      expect(screen.queryByRole('button', { name: t('sessionRowAria', { id: 'run-2-aa' }) })).toBeNull()
+      expect(screen.queryByRole('button', { name: t('runRowAria', { id: 'run-2-aa' }) })).toBeNull()
     })
+    expect(screen.getByText(t('runCountCaption', { count: 1 }))).toBeTruthy()
     // The remaining run is still selectable and its board still opens artifacts.
-    expect(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-1-aa' }) })).toBeTruthy()
+    expect(screen.getByRole('button', { name: t('runRowAria', { id: 'run-1-aa' }) })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'one.md' })).toBeTruthy()
   })
 
@@ -151,10 +171,58 @@ describe('WorkflowPanel delete wiring', () => {
     const run = runFixture('run-1-aaaaaaaa', 'one.md')
     const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs: [run] }
     const archiveRunSession = vi.fn<(sessionId: string) => Promise<void>>()
-    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
-    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    render(<WorkflowPanel wire={wireOf(view)} retainArtifactSession={vi.fn()} archiveRunSession={archiveRunSession} t={t} />)
     // No owner mapping: the delete control does not render, so the command is unreachable.
     expect(screen.queryByRole('button', { name: zh.deleteRun })).toBeNull()
     expect(archiveRunSession).not.toHaveBeenCalled()
+  })
+})
+
+describe('Runs page sliding window', () => {
+  it('keeps every row in the sliding window — the cap is visual, never a truncation', () => {
+    const runs = Array.from({ length: 12 }, (_, i) => runFixture(String(i).padStart(8, '0') + 'aaaaaaaa', `w${i}.md`))
+    const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs }
+    render(<WorkflowPanel wire={wireOf(view)} archiveRunSession={vi.fn()} t={t} />)
+    // All rows render — the window scrolls internally instead of dropping rows.
+    for (const candidate of runs) {
+      expect(screen.getByRole('button', { name: t('runRowAria', { id: candidate.runId.slice(0, 8) }) })).toBeTruthy()
+    }
+    expect(screen.getByText(t('runCountCaption', { count: 12 }))).toBeTruthy()
+    // The selected run's board still renders below the window.
+    expect(screen.getByRole('button', { name: 'w0.md' })).toBeTruthy()
+  })
+})
+
+describe('Runs page delete', () => {
+  it('wires the row delete through the shell and archives the run-root session', async () => {
+    const run = runFixture('run-1-aaaaaaaa', 'one.md')
+    const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs: [run] }
+    const archiveRunSession = vi.fn<(sessionId: string) => Promise<void>>().mockResolvedValue(undefined)
+    render(
+      <WorkflowPanel
+        wire={wireOf(view, new Map([['run-1-aaaaaaaa', 'session-run-1']]))}
+        retainArtifactSession={vi.fn()}
+        archiveRunSession={archiveRunSession}
+        t={t}
+      />,
+    )
+    // The runs page opens with runs present; its rows carry the two-step delete.
+    fireEvent.click(screen.getByRole('button', { name: t('deleteRunAria', { id: 'run-1-aa' }) }))
+    fireEvent.click(screen.getByRole('button', { name: zh.deleteRunConfirm }))
+    await waitFor(() => { expect(archiveRunSession).toHaveBeenCalledWith('session-run-1') })
+  })
+
+  it('offers the delete for a run rooted in its own conversation', () => {
+    const rooted = { ...runFixture('run-1-aaaaaaaa', 'a.md'), sessionId: 'session-conversation', initiatorSessionId: 'session-conversation' }
+    const view: XlBuildView = { catalog: { agents: [], workflows: [] }, runs: [rooted] }
+    render(
+      <WorkflowPanel
+        wire={wireOf(view, new Map([['run-1-aaaaaaaa', 'session-conversation']]))}
+        retainArtifactSession={vi.fn()}
+        archiveRunSession={vi.fn()}
+        t={t}
+      />,
+    )
+    expect(screen.getByRole('button', { name: t('deleteRunAria', { id: 'run-1-aa' }) })).toBeTruthy()
   })
 })

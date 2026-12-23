@@ -180,7 +180,7 @@ scratch-plugin/dsh-xl-build/
       panel/WorkflowPanel.tsx
       panel/RunBoard.tsx
       panel/NodeDetail.tsx
-      panel/ArtifactList.tsx  # 产出列表与文件打开
+      panel/ArtifactsPage.tsx # 产出列表与文件打开
       panel/ExportMermaid.tsx
       graph/layout.ts         # 分层布局（移植 dsh-node-flow 思路）
       graph/render.ts         # SVG 渲染 + 状态着色
@@ -231,7 +231,7 @@ export const Config = Schema.object({
   runsDir: Schema.string().default('.dsh/xl-build/runs'),
   maxConcurrentNodes: Schema.natural().default(4),
   maxConcurrentAgentTools: Schema.natural().default(4),
-  runTimeoutMs: Schema.natural().default(1_800_000),
+  runTimeoutMs: Schema.natural().default(3_600_000),
   maxSteps: Schema.natural().default(200),
   scriptTimeoutMs: Schema.natural().default(120_000),
   allowedScriptRuntimes: Schema.array(Schema.union(['shell', 'ptc'])).default(['shell', 'ptc']),
@@ -246,7 +246,7 @@ export const Config = Schema.object({
 })
 ```
 
-`retryableToolErrors` 是白名单而不是开关：空数组表示「工具错误默认不重试」，要重试哪个工具的错误码就显式列出来。`wirePreviewBytes` 是投影下发给前端的单节点预览上限，与边载荷的 `maxBytes`（给模型的）是两回事，不要混用。`maxConcurrentAgentTools` 是经 `xl_agent_run` 同时未结算的激活数上限（异步交付下工具调用不阻塞，闸在启动），与 `maxConcurrentNodes`（图内同时执行的节点数）分属两条路径，不能互相顶替。`memoryEnabled` 是长期记忆总闸（§6.8）：开启即每次 Run 结束多一次策展模型调用的显式成本；`memoryDir`/`memoryMaxBytes`/`memoryCurator` 分别是落盘目录、字节上限与策展 AgentSpec id。
+`retryableToolErrors` 是白名单而不是开关：空数组表示「工具错误默认不重试」，要重试哪个工具的错误码就显式列出来；它在 tool 执行器边界决定失败分类（白名单外记为 `deterministic`），引擎重试策略只看分类与次数。`wirePreviewBytes` 是投影下发给前端的单节点预览上限，与边载荷的 `maxBytes`（给模型的）是两回事，不要混用。`maxConcurrentAgentTools` 是经 `xl_agent_run` 同时未结算的激活数上限（异步交付下工具调用不阻塞，闸在启动），与 `maxConcurrentNodes`（图内同时执行的节点数）分属两条路径，不能互相顶替。`memoryEnabled` 是长期记忆总闸（§6.8）：开启即每次 Run 结束多一次策展模型调用的显式成本；`memoryDir`/`memoryMaxBytes`/`memoryCurator` 分别是落盘目录、字节上限与策展 AgentSpec id。
 
 ### 5.4 三种调用方式
 
@@ -373,9 +373,10 @@ ctx.commands.register({
 | `xl-build/node-input` | `runId`、`nodeId`、`edges: { edgeId, from, format, bytes }[]`、`text` |
 | `xl-build/node-delta` | `runId`、`nodeId`、`text`（子智能体流式输出） |
 | `xl-build/edge-transfer` | `runId`、`edgeId`、`from`、`to`、`kind`、`format`、`bytes` |
-| `xl-build/node-end` | `runId`、`nodeId`、`status`、`durationMs`、`artifacts[]`、`outputDigest` |
-| `xl-build/node-error` | `runId`、`nodeId`、`class`、`message`、`attempt` |
+| `xl-build/node-end` | `runId`、`nodeId`、`status`、`durationMs`、`artifacts[]`（`ArtifactRef`，带 `role?: 'handoff' \| 'inplace'`）、`outputDigest`、`handoff?[]`（交接开启时携带，每项 `path` / `storedPath?` / `title?` / `summary?` / `bytes` / `sha256` / `role` / `copied` / `missing?`）、`round?`（loop 轮次，循环外为 1）、`attempt?`（结算该节点的尝试序号） |
+| `xl-build/node-error` | `runId`、`nodeId`、`class`、`message`、`attempt`、`refusal?`（未重试原因，仅以 failed 收尾的尝试携带） |
 | `xl-build/run-end` | `runId`、`outcome`、`totalDurationMs`、`artifacts[]` |
+| `xl-build/run-retried` | `runId`、`workflowId`、`workflowHash`、`reusedNodeIds[]`、`retriedAt`、`sessionId?`、`initiatorSessionId?`（`/workflow retry` 重开已结算 Run 的段边界，原段记录保留） |
 | `xl-build/memory-updated` | `runId`、`workflowId`、`outcome: 'updated' \| 'kept'`、`bytes?`、`reason?`（策展失败/超限/超时保留旧记忆） |
 
 `edge-transfer` 是给前端画边用的独立事件：它带 `bytes` 与 `format`，前端就能在边上显示「md · 1.2KB」，并且在载荷超限被裁剪时明确显示裁剪标记而不是静默丢内容。
@@ -411,8 +412,8 @@ export const WorkflowDocumentSchema = z.object({
 | kind | 作用 | 关键字段 |
 |---|---|---|
 | `input` | 运行入口参数声明 | `params: { name, required, default }[]` |
-| `agent` | 子智能体节点 | `agent`（AgentSpec id）、`task`（模板）、`context?`、`self?`、`outputSchema?`、`maxAttempts?` |
-| `script` | 脚本/工具进程节点 | `runtime: 'shell' \| 'ptc'`、`command` / `script`、`args`、`stdin: 'edges' \| 'none'`、`timeoutMs?` |
+| `agent` | 子智能体节点 | `agent`（AgentSpec id）、`task`（模板）、`context?`、`self?`、`outputSchema?`、`artifacts?`（交接声明）、`inputs?`（注入交接索引的上游节点 id）、`summary?`、`maxAttempts?` |
+| `script` | 脚本/工具进程节点 | `runtime: 'shell' \| 'ptc'`、`command` / `script`、`args`、`stdin: 'edges' \| 'none'`、`env: { [名]: 模板 }`、`artifacts?`、`timeoutMs?` |
 | `tool` | 直接调用某个 host 工具（确定性步骤） | `tool`、`args`（模板） |
 | `router` | 条件跳转 | `branches: { when, to }[]`、`else: string`（节点 id） |
 | `join` | 并行汇合 | `strategy: 'all' \| 'any' \| 'quorum'`、`quorum?`、`failFast` |
@@ -478,27 +479,32 @@ export const WorkflowEdgeSchema = z.object({
 
 ### 6.4 校验规则
 
-`validate.ts` 在运行前全部跑完，任一条失败即拒绝启动并给出节点/边 id（不静默跳过）：
+`validate.ts` 在运行前全部跑完，逐条给出节点/边 id（不静默跳过）。`ValidationIssue` 带 `severity`：`error` 拒绝启动，`warning` 只报告；`/workflow validate` 报告 warning 但成功退出，`/workflow run` 只在存在 error 时拒绝。
 
-| # | 规则 |
-|---|---|
-| V1 | `id` 全局唯一且匹配命名正则；`nodes` 与 `edges` 不允许重复 id |
-| V2 | `entry` 存在，且没有非 `loop-back` 入边 |
-| V3 | 每条边的 `from` / `to` 都存在；自环一律非法（自环要用 loop 节点表达） |
-| V4 | 非 `output` / `note` 节点至少有 1 条出边；`output` 与 `note` 没有出边；`note` 没有入边 |
-| V5 | 所有节点从 `entry` 可达（不可达的孤立节点报错，而不是静默不执行） |
-| V6 | `router` 的出边必须全是 `branch`，且恰有一条无 `condition`（else） |
-| V7 | `join` 的入边必须全是 `fan-in`，出边必须全是 `flow` |
-| V8 | 删除全部 `loop-back` 边后，剩余图无环（Kahn 拓扑排序检测） |
-| V9 | 每条 `loop-back` 的终点必须是 `loop` 节点，起点必须在该 `loop` 节点的 `body` 可达集合内 |
-| V10 | `loop` 节点的 `body` 必须存在，且 `body` 不可为 `loop` 自身 |
-| V11 | `subworkflow` 引用的工作流存在，且引用图无环 |
-| V12 | `format: 'json'` 的上游节点必须声明 `outputSchema`，否则编译期报错 |
-| V13 | 模板里引用的 `input` / `nodes` / `edges` 键必须存在 |
-| V14 | 规模上限：`nodes ≤ 200`、`edges ≤ 800`、单次 fan-out 出度 ≤ 32 |
-| V15 | body 子图闭合：除 `loop-back` 外，任何边不得跨越 loop 边界（起点在 body 内、终点在 body 外，或反之） |
-| V16 | `context` 取值校验：`{ from: 'run-input' }` 要求文档存在 `input` 节点；`{ lastMessages: n }` 要求 `n` 为 ≥1 的整数；`self: true` 的节点不得取 `'none'`；`self` 只允许出现在 `agent` 节点上 |
-| V17 | `error` 边至多一条，且其 `to` 不得是 `loop` / `join` 节点（失败分支不参与汇合与轮次语义） |
+| # | 严重度 | 规则 |
+|---|---|---|
+| V1 | error | `id` 全局唯一且匹配命名正则；`nodes` 与 `edges` 不允许重复 id |
+| V2 | error | `entry` 存在，且没有非 `loop-back` 入边 |
+| V3 | error | 每条边的 `from` / `to` 都存在；自环一律非法（自环要用 loop 节点表达） |
+| V4 | error | 非 `output` / `note` 节点至少有 1 条出边；`output` 与 `note` 没有出边；`note` 没有入边 |
+| V5 | error | 所有节点从 `entry` 可达（不可达的孤立节点报错，而不是静默不执行） |
+| V6 | error | `router` 的出边必须全是 `branch`，且恰有一条无 `condition`（else） |
+| V7 | error | `join` 的入边必须全是 `fan-in`，出边必须全是 `flow` |
+| V8 | error | 删除全部 `loop-back` 边后，剩余图无环（Kahn 拓扑排序检测） |
+| V9 | error | 每条 `loop-back` 的终点必须是 `loop` 节点，起点必须在该 `loop` 节点的 `body` 可达集合内 |
+| V10 | error | `loop` 节点的 `body` 必须存在，且 `body` 不可为 `loop` 自身 |
+| V11 | error | `subworkflow` 引用的工作流存在，且引用图无环 |
+| V12 | error | `format: 'json'` 的上游节点必须声明 `outputSchema`，否则编译期报错 |
+| V13 | error | 模板里引用的 `input` / `nodes` / `edges` / `artifacts` 键必须存在（`memory` 恒放行，`run` 根只接受 `scratchDir`） |
+| V14 | error | 规模上限：`nodes ≤ 200`、`edges ≤ 800`、单次 fan-out 出度 ≤ 32 |
+| V15 | error | body 子图闭合：除 `loop-back` 外，任何边不得跨越 loop 边界（起点在 body 内、终点在 body 外，或反之） |
+| V16 | error | `context` 取值校验：`{ from: 'run-input' }` 要求文档存在 `input` 节点；`{ lastMessages: n }` 要求 `n` 为 ≥1 的整数；`self: true` 的节点不得取 `'none'`；`self` 只允许出现在 `agent` 节点上 |
+| V17 | error | `error` 边至多一条，且其 `to` 不得是 `loop` / `join` 节点（失败分支不参与汇合与轮次语义） |
+| V18 | error | 文档级 `tools` 只能收窄部署级 `allowedTools`（未传入 `allowedTools` 时跳过该子句）；声明 `tools` 时，每个 `tool` 节点的 `tool` 必须在其列表内 |
+| V19 | warning | `artifactHandoff` 非 `off` 时，有出边但未声明 `artifacts` 的 `agent` 节点告警，除非 `allowUndeclaredArtifacts: true`；`off` 时不触发 |
+| V20 | error | `{{artifacts.<id>}}` 只能引用本文档中该引用节点的祖先 `agent` / `script` 节点 |
+| V21 | error | 节点自身的 `artifacts` 声明不得引用自己的交接索引 |
+| V22 | error | `artifacts` 声明的 `glob` 不得逃出 origin（`..` 段、前导 `/` 或盘符路径） |
 
 V8 与 V15 必须一起读：V8 保证「把回边摘掉后是个 DAG」，V15 保证「每个 loop 的 body 是一个自洽子图」。缺 V15 时，body 里的 `router` 可以跳到一个 body 外的节点，编译期无法判断该节点属于哪一轮执行。
 
@@ -529,7 +535,7 @@ V8 与 V15 必须一起读：V8 保证「把回边摘掉后是个 DAG」，V15 �
 2. 执行状态按**帧**组织，不是 Run 级全局：`frame = { id, loopId?, iteration }`。顶层 Run 是根帧；每个 loop 的每一轮迭代开一个新帧，帧内 `states`（`type NodeStatus = 'running' | 'completed' | 'failed' | 'skipped' | 'cancelled'`）与 `edgePayloads` 独立持有，帧结束时只把 `carry` 指定的边载荷交给下一帧。这一条是循环语义能否成立的分界：没有帧，join 会读到上一轮遗留的入边结果。
 3. 帧内选出「所有入边已完成且满足触发条件」的 `pending` 节点；`fan-out` 产生的分支按 `maxConcurrentNodes` 并行；`join` 节点在策略满足（`all` / `any` / `quorum(n)`）后触发。join 判定只看本帧的入边。
 4. 节点执行：解析入边载荷 → 渲染模板 → 按 kind 调用对应实现 → 立刻写 `node-end` → 按出边 `format`/`select`/`maxBytes` 生成载荷 → 写 `edge-transfer`。
-5. 失败：按错误分类决定是否重试（模型/传输可重试，工具错误按 `Config.retryableToolErrors` 白名单重试，代码 bug 不重试），写 `node-error`；重试耗尽则进入 `failed`，`error` 边若存在则沿它继续，否则终止 Run。
+5. 失败：按错误分类决定是否重试（模型/传输可重试，代码 bug 不重试；工具失败已在执行器边界按 `Config.retryableToolErrors` 分成 `transient` / `deterministic`），写 `node-error`；最终未重试的尝试带 `refusal`（该类别不重试 / 次数用尽），重试耗尽则进入 `failed`，`error` 边若存在则沿它继续，否则终止 Run。
 6. `loop` 节点：对 body 子图逐轮开帧执行；每轮结束以该帧为求值上下文跑 `until`；达到 `maxIters` 仍未收敛时按 `onMaxIters`（默认 `fail`）处理。循环的输入输出端口定义在 `compile` 阶段完成，见下方端口规则。
 7. 取消：Run 级 `AbortSignal` 传到每个子激活与脚本子进程；取消后不再启动新节点，已在跑的等待其 `dispose()` / 进程退出再结束。
 8. 预算：`maxSteps` 计「已执行节点数」（跨帧累计），`runTimeoutMs` 计墙钟；任一超限即终止并标记 `outcome: 'budget-exceeded'`。
@@ -544,7 +550,7 @@ V8 与 V15 必须一起读：V8 保证「把回边摘掉后是个 DAG」，V15 �
 
 断点续跑的边界必须写死，否则会重复副作用：已完成节点一律复用 journal 里的输出，不重放；正在执行的节点（journal 里有 `node-start` 无 `node-end`）标记为 `unknown` 并停止续跑，由人决定重跑还是放弃；未开始节点正常执行。P1 只做到这一步，不承诺「编辑中间层后继续」。
 
-每个 Run 独立目录：`<runsDir>/<runId>/` 下放 `workflow.json`（启动时快照）、`journal.jsonl`、`artifacts/<nodeId>/`。`persistRuns=false` 时只保留内存态 journal，用于调试。
+每个 Run 独立目录：`<runsDir>/<runId>/` 下放 `workflow.json`（启动时快照）、`journal.jsonl`（唯一真源）、`artifacts/<nodeId>/`（`output` 节点产物）、`outputs/<nodeId>.json`（节点输出，供续跑复用）。`artifactHandoff`（默认 `off`）非 `off` 时另写派生视图：`manifest.json`（Run 根索引）、`nodes/<nodeId>/manifest.json`、`nodes/<nodeId>/attempts/<round>-<attempt>/manifest.json`（按 `artifactAttemptHistory` 保留最新 N 份）、`copy` 模式下 `nodes/<nodeId>/files/…`、`scratch/`（草稿区，结算默认删除，`keepScratch` 保留）、`subworkflows/<nodeId>/<childRunId>/`（子 Run 的独立 journal 与 manifest）。`persistRuns=false` 时只保留内存态 journal 与内存态 manifest 视图，用于调试。
 
 脚本节点只允许 `allowedScriptRuntimes` 里列的 runtime，且强制显式 `timeoutMs`（缺省取 `Config.scriptTimeoutMs`），输出超过 `maxBytes` 时截断并在事件里带 `truncated: true`。
 
@@ -646,14 +652,14 @@ interface RunView {
 
 `runs` 只保留活跃 Run 与最近 `Config.recentRuns` 个已结束 Run（默认 5），更早的从 `wire.view` 中剔除，但仍然完整留在磁盘 journal 里。`catalog` 由 host 在目录热更新时写入投影，是客户端 `@` 候选的唯一来源（§5.4.2），客户端不得自行扫描 `agents/` 目录。
 
-`ArtifactRef` 统一为 `{ nodeId, path, kind: 'text' | 'file', bytes?, title }`，前端只认这一个类型，不再区分「正文产出」与「文件产出」两套渲染。
+`ArtifactRef` 统一为 `{ nodeId, path, kind: 'text' | 'file', bytes?, title, role?: 'handoff' | 'inplace' }`（`role` 仅在 `artifactHandoff` 非 `off` 时写入），前端只认这一个类型，不再区分「正文产出」与「文件产出」两套渲染。
 
 ### 7.2 面板
 
 左侧边栏新增一个面板：`sidebar.panellist` 注册图标行（list）、`main` 注册面板本体（keyed），两处共用同一 `PANEL_ID`（照 `dsh-agent-multi/src/client/mount.ts` 的成对注册，行 `order` 与内置区段错开，label 用 thunk）。不用右侧栏 tab 的原因：`sidebar.right.pane.tab` 是 session 作用域（无 Session 时整个右栏无内容），而本面板是跨会话的目录/Run 看板（`/workflow run` 默认在独立 session 执行）；`main` 槽 root 作用域、无 Session 绑定，与该视角匹配。面板内含三块：拓扑视图、节点详情、产出列表。
 
 - 拓扑视图：`graph/layout.ts` 做分层布局（按拓扑层从左到右，loop body 用虚线框包住），`graph/render.ts` 输出 SVG；状态用三种颜色（进行中/成功/失败），边上显示 `format · size`。不做拖拽编辑。
-- 节点详情：点击节点，右侧显示它的输入（来自 `node-input` 的文本）、输出预览、重试次数、错误分类、产出列表。
+- 节点详情：点击节点，右侧显示它的输入（来自 `node-input` 的文本）、输出预览、重试次数、错误分类、未重试原因（该类别不重试 / 次数用尽）、产出列表。
 - 产出列表：按节点分组，文件项是可点击链接。
 
 会话时间线上的运行卡片另做：不直接复用 `dsh-client-ui-workflow-run`，那个包只折叠 `workflow/*` 事件；我们按它的「phase 分组 + 成员开始/结束配对 + 中断态」规则折叠自己的 `xl-build/*`，保证两种运行卡片在产品语言上一致。卡片与详情含一行记忆状态：本次注入的 `memoryBytes`，Run 结束后显示 `memory-updated` 的 `updated`/`kept` 与字节数（§6.8）。
@@ -682,7 +688,7 @@ mermaid 只用于导出与文档：host 侧 `toMermaid()` 生成文本，前端�
 |---|---|---|
 | M0 | 包骨架、Config、事件与投影、AgentSpec 加载与热更新 | 改一个 yml 后 `xl_agent_list` 立刻反映；非法 yml 有可读报错且不影响其他定义 |
 | M1 | 三条调用入口 | 工具调用、`@` 提及、`/workflow list` 均可用；`@` 提及在时间线上能看到 `mention-resolved` 事件 |
-| M2 | 编排引擎 + 节点实现 | 顺序 / 条件 / fan-out+join / loop（含 maxIters 终止）四类拓扑各有对应测试；V1–V17 校验各有负例测试 |
+| M2 | 编排引擎 + 节点实现 | 顺序 / 条件 / fan-out+join / loop（含 maxIters 终止）四类拓扑各有对应测试；V1–V18 校验各有负例测试 |
 | M3 | 前端拓扑与运行看板 | 一个 3 节点 fan-out 工作流跑起来时，节点与边状态实时变化；失败节点显示分类与重试次数 |
 | M4 | 产出与文件链接、mermaid 导出、Python SDK | 节点产出可点击打开；`toMermaid` 对固定 doc 输出稳定（快照测试）；`python -m xl_build` 产物能直接跑 |
 | M5 | 长期记忆（跨 Run 学习） | 同一工作流跑两次，第二次 Run 的 `{{memory}}` / `context: { from: 'memory' }` 注入含第一次的蒸馏结论；记忆文件 ≤ `memoryMaxBytes`；策展失败不影响 Run 结果 |
