@@ -6,7 +6,6 @@ import { parseXlBuildView } from '../src/client/wire.ts'
 const validRun = {
   runId: 'run-1',
   workflowId: 'chain',
-  workflowHash: 'h',
   status: 'completed',
   nodes: [],
   edges: [],
@@ -25,6 +24,8 @@ describe('parseXlBuildView', () => {
       runs: [validRun, { runId: 42 }, { ...validRun, runId: 'run-2' }],
     })
     expect(view?.runs.map((run) => run.runId)).toEqual(['run-1', 'run-2'])
+    expect(view?.runs[0]).not.toHaveProperty('workflowHash')
+    expect(view?.runs[0]).not.toHaveProperty('selfNodeId')
   })
 
   it('keeps the agent prompt and tolerates its absence for legacy records', () => {

@@ -11,8 +11,6 @@ import { z } from 'zod'
 export type XlBuildArtifactView = z.infer<typeof ArtifactViewSchema>
 /** One node execution, as the panel receives it. */
 export type XlBuildNodeView = z.infer<typeof NodeViewSchema>
-/** One settled or live edge transfer, as the panel receives it. */
-export type XlBuildEdgeView = z.infer<typeof EdgeViewSchema>
 /** One run, as the panel receives it. */
 export type XlBuildRunView = z.infer<typeof RunViewSchema>
 /** Full projection value the host publishes under the \`xlBuild\` key. */
@@ -20,7 +18,6 @@ export type XlBuildView = z.infer<typeof XlBuildViewSchema>
 
 const ArtifactViewSchema = z.object({
   id: z.string(),
-  nodeId: z.string(),
   kind: z.string(),
   /** Host-generated `dsh-resource://file/…` address; the panel opens it as-is. */
   path: z.string(),
@@ -31,7 +28,6 @@ const ArtifactViewSchema = z.object({
 const NodeErrorViewSchema = z.object({
   class: z.enum(['transient', 'timeout', 'deterministic', 'auth']),
   message: z.string(),
-  attempt: z.number().int().nonnegative(),
   /** Present when the engine stopped after this failure: why no retry followed. */
   refusal: z.enum(['not-retryable-class', 'attempts-exhausted']).optional(),
 })
@@ -62,16 +58,10 @@ const NodeUsageViewSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
 })
 
-/** One ask option, as the panel receives it. */
-export type XlBuildAskOptionView = z.infer<typeof AskOptionViewSchema>
-
 const AskOptionViewSchema = z.object({
   label: z.string(),
   description: z.string().optional(),
 })
-
-/** One pending ask question, as the panel receives it. */
-export type XlBuildAskQuestionView = z.infer<typeof AskQuestionViewSchema>
 
 const AskQuestionViewSchema = z.object({
   id: z.string(),
@@ -79,9 +69,6 @@ const AskQuestionViewSchema = z.object({
   header: z.string().optional(),
   options: z.array(AskOptionViewSchema).optional(),
 })
-
-/** Pending ask state one node is waiting on, as the panel receives it. */
-export type XlBuildAskWaitingView = z.infer<typeof AskWaitingViewSchema>
 
 const AskWaitingViewSchema = z.object({
   round: z.number().int().nonnegative(),
@@ -121,8 +108,6 @@ const EdgeViewSchema = z.object({
 const RunViewSchema = z.object({
   runId: z.string(),
   workflowId: z.string(),
-  workflowHash: z.string(),
-  selfNodeId: z.string().optional(),
   /** Run-root session id recorded at run start — the initiating session itself for current runs; absent on pre-upgrade records. */
   sessionId: z.string().optional(),
   /** Initiating session id recorded at run start; absent on pre-upgrade records. */
@@ -145,7 +130,6 @@ const RunViewSchema = z.object({
 const CatalogWorkflowViewSchema = z.object({
   id: z.string(),
   name: z.string(),
-  description: z.string().optional(),
   mermaid: z.string(),
   /** Structural node list of the catalogued document; empty for catalogs persisted before it existed. */
   nodes: z.array(z.object({

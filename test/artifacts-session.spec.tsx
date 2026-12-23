@@ -18,7 +18,6 @@ function runFixture(runId: string, artifactTitle: string): XlBuildView['runs'][n
   return {
     runId,
     workflowId: 'release',
-    workflowHash: 'hash-' + runId,
     status: 'completed',
     nodes: [{
       nodeId: 'done',
@@ -31,7 +30,7 @@ function runFixture(runId: string, artifactTitle: string): XlBuildView['runs'][n
       inputTruncated: false,
       outputPreview: '',
       outputTruncated: false,
-      artifacts: [{ id: artifactTitle, nodeId: 'done', kind: 'file', path: 'out/' + artifactTitle, bytes: 12, title: artifactTitle }],
+      artifacts: [{ id: artifactTitle, kind: 'file', path: 'out/' + artifactTitle, bytes: 12, title: artifactTitle }],
     }],
     edges: [],
     artifacts: [],

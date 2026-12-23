@@ -224,15 +224,15 @@ it('staggers labels of edges sharing a midpoint', () => {
   expect(new Set(labels.map((element) => element.getAttribute('y'))).size).toBe(2)
 })
 
-it('adds an inset selection ring alongside the selected class', () => {
+it('marks the selected node with the frame class only, without an inner ring', () => {
   const { container } = render(
     <WorkflowGraph layout={CHAIN} ariaLabel="board" selectedNodeId="research" nodeStatuses={{ research: 'failed' }} />,
   )
   const group = mustQuery(container, '[data-node-id="research"]')
   const ring = [...group.querySelectorAll('rect')]
     .find((rect) => (rect.getAttribute('class') ?? '').includes('nodeSelectionRing'))
-  expect(ring).toBeDefined()
   expect(group.getAttribute('class') ?? '').toContain('nodeSelected')
+  expect(ring).toBeUndefined()
 })
 
 it('names the topology through the localized label and drops the inline name', () => {

@@ -23,10 +23,9 @@ const failed: XlBuildNodeView = {
   inputTruncated: false,
   outputPreview: 'boom',
   outputTruncated: true,
-  error: { class: 'deterministic', message: 'provider boom', attempt: 2 },
+  error: { class: 'deterministic', message: 'provider boom' },
   artifacts: [{
     id: 'artifacts/research/report.md',
-    nodeId: 'research',
     kind: 'file',
     path: 'dsh-resource://file/session/sess-1/artifacts/research/report.md',
     bytes: 120,
@@ -68,7 +67,7 @@ describe('NodeDetail', () => {
   it('a refused retry names its reason', () => {
     const refused: XlBuildNodeView = {
       ...failed,
-      error: { class: 'deterministic', message: 'provider boom', attempt: 2, refusal: 'not-retryable-class' },
+      error: { class: 'deterministic', message: 'provider boom', refusal: 'not-retryable-class' },
     }
     const markup = renderToStaticMarkup(<NodeDetail node={refused} t={t} />)
     expect(markup).toContain(zh.detailKeyNoRetry)

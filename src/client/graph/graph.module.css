@@ -104,19 +104,14 @@
   stroke-dasharray: 2 4;
 }
 
-/* Selection adds the inset ring below as its main channel; the width bump is
-   secondary, so selection is never confused with a status stroke. */
+/* Selection repaints the node's own frame in the accent tone, a bit thicker
+   and solid, so one outer frame marks the selected node and no inner ring
+   competes with the status paint. Sits after the status classes so the
+   selected stroke overrides theirs. */
 .nodeSelected {
-  stroke-width: 2.5;
-}
-
-.nodeSelectionRing {
-  fill: none;
   stroke: var(--dsw-alias-brand-primary);
-  stroke-width: 1.5;
-  /* Overrides the status dash inherited from the group. */
+  stroke-width: 2.5;
   stroke-dasharray: none;
-  pointer-events: none;
 }
 
 .nodeGroup:focus-visible {

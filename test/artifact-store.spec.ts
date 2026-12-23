@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { HandoffFile } from '../src/host/events.ts'
 import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
+import { readNodeOutputFile } from '../src/host/workflow/node-output.ts'
 
 /** A persistence-free store over a fresh temp cwd: scanning is read-only. */
 function storeOver(cwd: string): ReturnType<typeof createRunArtifactStore> {
@@ -37,10 +38,10 @@ describe('createRunArtifactStore node output persistence', () => {
     // An absent output persists as the explicit null the digest contract uses.
     store.saveNodeOutput('n3', undefined)
 
-    expect(store.readNodeOutput('n1')).toEqual({ answer: 42, nested: ['a', 'b'] })
-    expect(store.readNodeOutput('n2')).toBe('plain text')
-    expect(store.readNodeOutput('n3')).toBeNull()
-    expect(store.readNodeOutput('never-written')).toBeUndefined()
+    expect(readNodeOutputFile(runsDir, 'run-out', 'n1')).toEqual({ answer: 42, nested: ['a', 'b'] })
+    expect(readNodeOutputFile(runsDir, 'run-out', 'n2')).toBe('plain text')
+    expect(readNodeOutputFile(runsDir, 'run-out', 'n3')).toBeNull()
+    expect(readNodeOutputFile(runsDir, 'run-out', 'never-written')).toBeUndefined()
 
     // The wrapper envelope is stable for the retry loader's digest check.
     const raw = JSON.parse(readFileSync(join(runsDir, 'run-out', 'outputs', 'n1.json'), 'utf8'))
@@ -55,16 +56,16 @@ describe('createRunArtifactStore node output persistence', () => {
     writeFileSync(join(runsDir, 'run-torn', 'outputs', 'n2.json'), '"just a string"')
     writeFileSync(join(runsDir, 'run-torn', 'outputs', 'n3.json'), '{"noversion": true}')
 
-    expect(store.readNodeOutput('n1')).toBeUndefined()
-    expect(store.readNodeOutput('n2')).toBeUndefined()
-    expect(store.readNodeOutput('n3')).toBeUndefined()
+    expect(readNodeOutputFile(runsDir, 'run-torn', 'n1')).toBeUndefined()
+    expect(readNodeOutputFile(runsDir, 'run-torn', 'n2')).toBeUndefined()
+    expect(readNodeOutputFile(runsDir, 'run-torn', 'n3')).toBeUndefined()
   })
 
   it('is a silent no-op without run persistence', () => {
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-store-'))
     const store = storeOver(runsDir)
     store.saveNodeOutput('n1', 'value')
-    expect(store.readNodeOutput('n1')).toBeUndefined()
+    expect(readNodeOutputFile(runsDir, 'run-scan', 'n1')).toBeUndefined()
     expect(existsSync(join(runsDir, 'run-scan', 'outputs'))).toBe(false)
   })
 })

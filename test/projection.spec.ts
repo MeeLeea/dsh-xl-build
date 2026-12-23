@@ -30,6 +30,7 @@ const RUN_START = (runId: string, seq: number): TestRecord => ({
     runId,
     workflowId: 'release',
     workflowHash: 'abc123',
+    selfNodeId: 'n1',
     inputs: { version: '1.2.3' },
   },
 })
@@ -183,12 +184,22 @@ describe('xlBuild projection fold', () => {
         seq: 7,
         data: { version: 1, runId: 'r1', edgeId: 'e1', from: 'n1', to: 'n2', kind: 'normal', format: 'md', bytes: 12 },
       },
-      RUN_END('r1', 8),
+      {
+        ...RUN_END('r1', 8),
+        data: {
+          ...RUN_END('r1', 8).data,
+          artifacts: [{ id: 'run-a1', nodeId: '', kind: 'text', path: 'dsh-resource://file/session/sess-1/run-a1.md', title: 'run-a1.md' }],
+        },
+      },
     ])
 
     const view = buildXlBuildView(state, OPTIONS)
     expect(view.runs).toHaveLength(1)
     const [run] = view.runs
+    const storedRun = state.runs[0]
+    expect(storedRun).toMatchObject({ workflowHash: 'abc123', selfNodeId: 'n1' })
+    expect(storedRun?.nodes.n1?.artifacts[0]).toMatchObject({ nodeId: 'n1' })
+    expect(storedRun?.artifacts).toEqual([{ id: 'run-a1', nodeId: '', kind: 'text', path: 'dsh-resource://file/session/sess-1/run-a1.md', title: 'run-a1.md' }])
     expect(run?.status).toBe('completed')
     expect(run?.totalDurationMs).toBe(900)
     expect(run?.nodes).toHaveLength(1)
@@ -201,8 +212,11 @@ describe('xlBuild projection fold', () => {
       outputPreview: 'hello',
       outputTruncated: false,
       durationMs: 25,
-      artifacts: [{ id: 'a1', nodeId: 'n1', kind: 'text', path: 'dsh-resource://file/session/sess-1/a1.md', title: 'a1.md' }],
+      artifacts: [{ id: 'a1', kind: 'text', path: 'dsh-resource://file/session/sess-1/a1.md', title: 'a1.md' }],
     })
+    expect(run).not.toHaveProperty('workflowHash')
+    expect(run).not.toHaveProperty('selfNodeId')
+    expect(run?.artifacts).toEqual([{ id: 'run-a1', kind: 'text', path: 'dsh-resource://file/session/sess-1/run-a1.md', title: 'run-a1.md' }])
     expect(run?.edges).toEqual([
       { edgeId: 'e1', from: 'n1', to: 'n2', kind: 'normal', format: 'md', bytes: 12 },
     ])
@@ -251,8 +265,9 @@ describe('xlBuild projection fold', () => {
     ])
     expect(buildXlBuildView(state, OPTIONS).runs[0]?.nodes[0]).toMatchObject({
       status: 'failed',
-      error: { class: 'timeout', message: 'took too long', attempt: 1, refusal: 'attempts-exhausted' },
+      error: { class: 'timeout', message: 'took too long', refusal: 'attempts-exhausted' },
     })
+    expect(state.runs[0]?.nodes.n1?.error).toMatchObject({ attempt: 1 })
   })
 
   it('re-opens a settled run at run-retried with the reuse note and fresh node state', () => {
@@ -315,7 +330,6 @@ describe('xlBuild projection fold', () => {
     expect(view.runs[0]).toMatchObject({
       runId: 'r1',
       workflowId: 'release',
-      workflowHash: 'abc123',
       status: 'running',
       initiatorSessionId: 'init-2',
       nodes: [{ nodeId: 'n1', status: 'running' }],
@@ -359,7 +373,7 @@ describe('xlBuild projection fold', () => {
       data: {
         version: 1,
         agents: [{ id: 'reviewer', name: 'Reviewer', description: 'Reviews.', prompt: '## Role\nYou review.' }],
-        workflows: [{ id: 'release', name: 'Release', mermaid: 'flowchart TD\n  %% note: x\n' }],
+        workflows: [{ id: 'release', name: 'Release', description: 'Host only', mermaid: 'flowchart TD\n  %% note: x\n' }],
       },
     }])
     expect(buildXlBuildView(state, OPTIONS).catalog).toEqual({
@@ -372,6 +386,7 @@ describe('xlBuild projection fold', () => {
         edges: [],
       }],
     })
+    expect(state.catalog.workflows[0]?.description).toBe('Host only')
   })
 })
 

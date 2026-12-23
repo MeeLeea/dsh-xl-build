@@ -22,7 +22,6 @@ function runFixture(runId: string): XlBuildView {
     runs: [{
       runId,
       workflowId: 'release',
-      workflowHash: 'hash-' + runId,
       status: 'completed',
       nodes: [],
       edges: [],

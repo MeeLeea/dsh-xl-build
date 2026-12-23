@@ -10,7 +10,7 @@
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { NODE_STATUS_KEYS, RETRY_REFUSAL_KEYS } from '../status.ts'
+import { STATUS_KEYS, RETRY_REFUSAL_KEYS } from '../status.ts'
 import type { XlBuildArtifactView, XlBuildNodeView } from '../wire.ts'
 import { CardSplit } from './CardSplit.tsx'
 import { PreviewBlock } from './PreviewBlock.tsx'
@@ -73,7 +73,7 @@ export function NodeDetail(props: NodeDetailProps): ReactNode {
             <span className={css.detailKey}>{t('detailKeyKind')}</span>
             <span className={css.detailValue}>{node.kind}</span>
             <span className={css.detailKey}>{t('detailKeyStatus')}</span>
-            <span className={css.detailValue}>{t(NODE_STATUS_KEYS[node.status])}</span>
+            <span className={css.detailValue}>{t(STATUS_KEYS[node.status])}</span>
             <span className={css.detailKey}>{t('detailKeyAttempt')}</span>
             <span className={css.detailValue}>{node.attempt}</span>
             {node.durationMs !== undefined && (

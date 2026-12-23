@@ -23,7 +23,6 @@ function runFixture(runId: string, artifactTitle: string): XlBuildView['runs'][n
   return {
     runId,
     workflowId: 'release',
-    workflowHash: 'hash-' + runId,
     status: 'completed',
     nodes: [{
       nodeId: 'done',
@@ -37,7 +36,7 @@ function runFixture(runId: string, artifactTitle: string): XlBuildView['runs'][n
       outputPreview: '',
       outputTruncated: false,
           // On the wire an artifact's path is its full file address, naming the run's Session.
-      artifacts: [{ id: artifactTitle, nodeId: 'done', kind: 'file', path: 'dsh-resource://file/session/session-1/out/' + artifactTitle, bytes: 12, title: artifactTitle }],
+      artifacts: [{ id: artifactTitle, kind: 'file', path: 'dsh-resource://file/session/session-1/out/' + artifactTitle, bytes: 12, title: artifactTitle }],
     }],
     edges: [],
     artifacts: [],

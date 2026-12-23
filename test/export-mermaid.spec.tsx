@@ -21,7 +21,6 @@ function runViewFixture(): XlBuildView['runs'][number] {
   return {
     runId: 'run-1',
     workflowId: 'release',
-    workflowHash: 'hash-1',
     status: 'completed',
     nodes: [],
     edges: [],

@@ -17,7 +17,7 @@
  */
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
+import { STATUS_KEYS } from '../status.ts'
 import type { XlBuildNodeModelView, XlBuildNodeView, XlBuildRunView } from '../wire.ts'
 import css from './panel.module.css'
 
@@ -80,7 +80,7 @@ export function RunTimeline(props: RunTimelineProps): ReactNode {
   const summary = (
     <div className={css.runSummaryLine}>
       <span className={css.runSummaryId}>{run.workflowId}</span>
-      <span className={css.runSummaryStatus}>{t(RUN_STATUS_KEYS[run.status])}</span>
+      <span className={css.runSummaryStatus}>{t(STATUS_KEYS[run.status])}</span>
       <span className={css.runSummaryId}>{run.runId.slice(0, 8)}</span>
       {run.totalDurationMs !== undefined && <span>{t('runDuration', { ms: run.totalDurationMs })}</span>}
     </div>
@@ -104,7 +104,7 @@ export function RunTimeline(props: RunTimelineProps): ReactNode {
           const statusClass = BAR_CLASS[node.status]
           // The meta line joins the parts the node has; a node still running has no duration yet.
           const meta = [
-            t(NODE_STATUS_KEYS[node.status]),
+            t(STATUS_KEYS[node.status]),
             node.durationMs !== undefined ? t('durationValue', { ms: node.durationMs }) : undefined,
             node.models?.map((model) => model.model).join(' '),
           ]

@@ -27,7 +27,7 @@ import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { layoutWorkflow, type LayoutEdgeInput, type LayoutNodeInput } from '../graph/layout.ts'
 import { WorkflowGraph, type GraphEdgeState, type GraphNodeStatus } from '../graph/render.tsx'
-import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
+import { STATUS_KEYS } from '../status.ts'
 import type { XlBuildRunView, XlBuildView } from '../wire.ts'
 import { CardSplit } from './CardSplit.tsx'
 import { COPIED_RESET_MS, copyText } from './ExportMermaid.tsx'
@@ -278,7 +278,7 @@ export function RunsPage(props: RunsPageProps): ReactNode {
                 >
                   <option value="all">{t('detailKeyStatus')}</option>
                   {statusOptions.map((status) => (
-                    <option key={status} value={status}>{t(RUN_STATUS_KEYS[status])}</option>
+                    <option key={status} value={status}>{t(STATUS_KEYS[status])}</option>
                   ))}
                 </select>
               </span>
@@ -307,7 +307,7 @@ export function RunsPage(props: RunsPageProps): ReactNode {
                 <div className={css.runRowCells}>
                   <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
                   <RunStatus status={candidate.status} waiting={askWaitingOf(candidate)}>
-                    {t(RUN_STATUS_KEYS[candidate.status])}
+                    {t(STATUS_KEYS[candidate.status])}
                     {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
                   </RunStatus>
                   <span className={`${css.runCell} ${css.runCellId} ${css.runIdCell}`}>
@@ -398,7 +398,7 @@ export function RunsPage(props: RunsPageProps): ReactNode {
           nodeAriaLabel={(node, status) => t('graphNodeAria', {
             id: node.id,
             kind: node.kind,
-            status: status === undefined ? t('runStatus.idle') : t(NODE_STATUS_KEYS[status]),
+            status: status === undefined ? t('runStatus.idle') : t(STATUS_KEYS[status]),
           })}
           nodeStatuses={nodeStatusesOf(run)}
           edgeStates={edgeStatesOf(run)}

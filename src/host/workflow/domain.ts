@@ -29,7 +29,6 @@ export type AgentContext = z.infer<typeof AgentContextSchema>
 
 /** Edge payload representation. */
 export const EdgeKindSchema = z.enum(['flow', 'branch', 'fan-out', 'fan-in', 'loop-back', 'error'])
-export type EdgeKind = z.infer<typeof EdgeKindSchema>
 
 export const EdgeFormatSchema = z.enum(['str', 'text', 'md', 'json'])
 export type EdgeFormat = z.infer<typeof EdgeFormatSchema>
@@ -213,7 +212,6 @@ export const AskOptionSpecSchema = z.strictObject({
   label: z.string().min(1),
   description: z.string().optional(),
 })
-export type AskOptionSpec = z.infer<typeof AskOptionSpecSchema>
 
 /** One question an ask node puts to the run's initiating user. */
 export const AskQuestionSpecSchema = z.strictObject({
@@ -225,7 +223,6 @@ export const AskQuestionSpecSchema = z.strictObject({
   /** Answer choices; absent lets the user answer free-form. */
   options: z.array(AskOptionSpecSchema).min(1).optional(),
 })
-export type AskQuestionSpec = z.infer<typeof AskQuestionSpecSchema>
 
 export const AskNodeSchema = z.strictObject({
   ...BaseNodeShape,
@@ -261,7 +258,6 @@ export const WorkflowNodeSchema = z.discriminatedUnion('kind', [
   NoteNodeSchema,
 ])
 export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>
-export type WorkflowNodeKind = WorkflowNode['kind']
 
 export const WorkflowDefaultsSchema = z.strictObject({
   nodeTimeoutMs: z.number().int().positive().default(600_000),

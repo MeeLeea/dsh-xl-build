@@ -112,14 +112,7 @@ function structuredMemory(structured: unknown): string | undefined {
   return typeof memory === 'string' ? memory : undefined
 }
 
-/**
- * Markers around the engine-preserved invariant block. Keep the marker strings in
- * sync with the memory-curator prompt, which instructs the curator to copy the
- * block forward verbatim; the engine enforces it regardless of what it does.
- */
-export const INVARIANT_BEGIN = '<!-- invariant:begin -->'
-export const INVARIANT_END = '<!-- invariant:end -->'
-
+/** The engine-preserved invariant block; the curator prompt uses the same markers. */
 const INVARIANT_SPAN = /<!--\s*invariant:begin\s*-->[\s\S]*?<!--\s*invariant:end\s*-->/
 
 /**

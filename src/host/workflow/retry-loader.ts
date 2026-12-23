@@ -28,6 +28,7 @@ import {
 import type { AgentAskAnswer } from './ask-protocol.ts'
 import type { RetryLoadResult, RetryPlan, WorkflowResumeSeed } from './contracts.ts'
 import { digestOf } from './journal.ts'
+import { readNodeOutputFile } from './node-output.ts'
 
 /** One appended journal line: its record name and raw payload. */
 interface JournalLine {
@@ -63,22 +64,6 @@ function readJournalLines(journalPath: string): readonly JournalLine[] | undefin
     }
   }
   return lines
-}
-
-/**
- * Read one node's persisted output payload; undefined when the file is
- * missing or does not parse (the run predates output persistence, the write
- * failed, or the file is torn).
- */
-function readNodeOutputFile(runsDir: string, runId: string, nodeId: string): unknown {
-  try {
-    const raw = readFileSync(join(runsDir, runId, 'outputs', `${nodeId}.json`), 'utf8')
-    const parsed: unknown = JSON.parse(raw)
-    if (parsed === null || typeof parsed !== 'object' || !('output' in parsed)) return undefined
-    return (parsed as { readonly output: unknown }).output
-  } catch {
-    return undefined
-  }
 }
 
 /**

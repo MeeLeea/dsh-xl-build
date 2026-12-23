@@ -41,7 +41,6 @@ function runFixture(runId: string, workflowId: string): XlBuildView['runs'][numb
   return {
     runId,
     workflowId,
-    workflowHash: 'hash-' + runId,
     status: 'completed',
     nodes: [
       {
@@ -71,7 +70,7 @@ function runFixture(runId: string, workflowId: string): XlBuildView['runs'][numb
         inputTruncated: false,
         outputPreview: '',
         outputTruncated: false,
-        artifacts: [{ id: 'a1', nodeId: 'done', kind: 'file', path: 'output.md', bytes: 12, title: 'output.md' }],
+        artifacts: [{ id: 'a1', kind: 'file', path: 'output.md', bytes: 12, title: 'output.md' }],
       },
     ],
     edges: [{ edgeId: 'e1', from: 'start', to: 'done', kind: 'flow', format: 'text', bytes: 13 }],
@@ -86,7 +85,6 @@ function otherRunFixture(): XlBuildView['runs'][number] {
   return {
     runId: 'run-2-aaaaaaaa',
     workflowId: 'other',
-    workflowHash: 'hash-2',
     status: 'failed',
     nodes: [],
     edges: [],
@@ -262,7 +260,6 @@ describe('WorkflowPanel tab strip', () => {
     const emptyRun: XlBuildView['runs'][number] = {
       runId: 'run-3-aaaaaaaa',
       workflowId: 'other',
-      workflowHash: 'hash-3',
       status: 'cancelled',
       nodes: [],
       edges: [],

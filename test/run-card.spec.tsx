@@ -250,10 +250,10 @@ describe('XlBuildRunCard render', () => {
     const markup = renderToStaticMarkup(<XlBuildRunCard {...(props as never)} />)
     expect(markup).toContain(zh.runCardTitle.replace('{name}', 'chain'))
     expect(markup).toContain('research')
-    expect(markup).toContain(zh['cardStatus.failed'])
+    expect(markup).toContain(zh['runStatus.failed'])
     expect(markup).toContain(zh.cardAttempt.replace('{attempt}', '2'))
     expect(markup).toContain(zh.memoryKept.replace('{reason}', 'invalid memory payload'))
-    expect(markup).toContain(zh['cardStatus.skipped'])
+    expect(markup).toContain(zh['runStatus.skipped'])
   })
 
   it('renders the interactive ask panel with chips, inputs, and the submit button', () => {
@@ -319,17 +319,16 @@ describe('RunBoard render', () => {
     const run: XlBuildRunView = {
       runId: 'run-1',
       workflowId: 'chain',
-      workflowHash: 'h',
       status: 'completed',
       totalDurationMs: 1234,
       memoryBytes: 88,
       memoryUpdated: { outcome: 'updated', bytes: 200 },
       nodes: [
         { nodeId: 'research', kind: 'agent', attempt: 1, status: 'completed', startedAt: 1, inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false, artifacts: [] },
-        { nodeId: 'done', kind: 'output', attempt: 1, status: 'completed', startedAt: 2, inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false, artifacts: [{ id: 'artifacts/done/output.md', nodeId: 'done', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }] },
+        { nodeId: 'done', kind: 'output', attempt: 1, status: 'completed', startedAt: 2, inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false, artifacts: [{ id: 'artifacts/done/output.md', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }] },
       ],
       edges: [],
-      artifacts: [{ id: 'artifacts/done/output.md', nodeId: 'done', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }],
+      artifacts: [{ id: 'artifacts/done/output.md', kind: 'file', path: 'dsh-resource://file/session/sess-1/artifacts/done/output.md', bytes: 42, title: 'output.md' }],
     }
     const markup = renderToStaticMarkup(<RunBoard run={run} t={t} />)
     expect(markup).toContain('chain')

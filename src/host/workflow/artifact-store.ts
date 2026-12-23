@@ -9,7 +9,7 @@
  * Declared artifact scanning is read-only against the run cwd in both modes.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { appendFile, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
@@ -501,17 +501,6 @@ export function createRunArtifactStore(options: RunArtifactStoreOptions): RunArt
       } catch {
         // Best-effort persistence: the journal keeps the digest, and a later
         // retry without this file degrades to re-executing the node.
-      }
-    },
-    readNodeOutput(nodeId) {
-      if (!persistRuns) return undefined
-      try {
-        const raw = readFileSync(join(directory, 'outputs', `${nodeId}.json`), 'utf8')
-        const parsed: unknown = JSON.parse(raw)
-        if (parsed === null || typeof parsed !== 'object' || !('output' in parsed)) return undefined
-        return (parsed as { output: unknown }).output
-      } catch {
-        return undefined
       }
     },
     async cleanupScratch() {

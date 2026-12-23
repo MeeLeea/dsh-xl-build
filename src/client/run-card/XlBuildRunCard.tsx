@@ -11,7 +11,7 @@ import type {
 import {
   composeAskAnswerCommand, composeRetryCommand, submitAskText, type XlBuildAskDraftAnswer,
 } from '../ask-submit.ts'
-import { NODE_STATUS_KEYS, RUN_STATUS_KEYS } from '../status.ts'
+import { STATUS_KEYS } from '../status.ts'
 import css from './run-card.module.css'
 
 /**
@@ -284,7 +284,7 @@ export function XlBuildRunCard({ node, sessionId, t }: XlBuildRunCardProps) {
             <span className={css.separator} />
             {t('cardMemberCount', { count: data.members.length })}
             <StateDot state={dotState(data.status)} />
-            {t(RUN_STATUS_KEYS[data.status])}
+            {t(STATUS_KEYS[data.status])}
             {askWaiting !== undefined ? <span className={css.askTail}>{t('askWaitingTail')}</span> : null}
             {retryable ? <span className={css.retryTail}>{t('retryableTail')}</span> : null}
           </span>
@@ -317,7 +317,7 @@ export function XlBuildRunCard({ node, sessionId, t }: XlBuildRunCardProps) {
               </span>
               <span className={css.memberLabel} title={member.label}>{member.label}</span>
               <span className={css.memberMeta}>{memberMeta(member, t)}</span>
-              <span className={css.memberStatus}>{t(NODE_STATUS_KEYS[member.status])}</span>
+              <span className={css.memberStatus}>{t(STATUS_KEYS[member.status])}</span>
             </div>
           ))}
           {memory !== undefined ? <div className={css.memoryLine}>{memory}</div> : null}

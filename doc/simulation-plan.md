@@ -23,7 +23,7 @@
 
 7. **消息窗口 + 跳转源码**：`xl_sim` 输出结构化诊断，报告区新增消息列表，点击定位到文件行。
 8. **仿真顶层/Testbench 选择**：工程记录含仿真设置（top、参与文件集、时长）。
-9. **波形查看器（M5 二期）**：VCD 只读渲染进面板；本期先保证 VCD 作为产物识别与交付。
+9. **波形查看器（M5 二期）**：优先调用本机 GTKWave 打开 VCD；本期先保证 VCD 作为产物识别与交付。GTKWave 是宿主机外部窗口，不在 Web 面板内嵌渲染。
 10. **Relaunch**：`/sim rerun <jobId>` 按上次工程/工具/设置重跑；任务保留策略 `simRecentJobs`。
 11. **工程文件最小管理**：新建文件、设为仿真顶层、从仿真排除/恢复。
 12. **单文件语法检查**：`/sim check` 触发 `xl_sim check`，诊断经记录回投影。
@@ -37,23 +37,23 @@
 17. **诊断路径规范化**（should-fix）：定义规范键（工程根相对、`/` 分隔、Windows 大小写折叠）；单条 message 截断加 `messageTruncated` 标记（与 hover 全文承诺一致）。
 18. **check 补齐**（should-fix）：`-I` 包含路径策略、`.sv` 加 `-g2012`、"自包含"局限扩展到 C++、多文件误报（unknown module type）单独归类、新增 `simCheckStart` pending 标记。
 19. **`/sim` 命令引号**（should-fix）：复用 `tokenize()`（`workflow.ts:60-87`），路径含空格必须引号包裹，含 `'` 的路径用双引号。
-20. **VCD 字节窗口**（should-fix）：行分页每页从头计数是 O(N²)；VCD 用 `readBytes` 字节窗口拉取（窗口边缘缓冲半行，`$var`/`$dumpvars` 块可跨窗口、解析器增量带进位）。
+20. **VCD 查看方式**（第四轮调整）：M5 改用 GTKWave 查看产物，不再以自研 Canvas 查看器为前提；若后续增加面板内嵌波形，仍须使用 `readBytes` 字节窗口增量拉取，避免行分页每页从头计数的 O(N²)。
 21. **note 落实**：`-tnull` 拼写固定并在 M1 对装机验证；simDir 沙箱措辞修正（写边界是会话工作区根而非 cwd；`index.ts:353-358` 是 warn 先例；read-only 会话 fail loud）；会话生命周期（bind 时幂等重扫工程目录、rerun 归属校验、工作目录移动的失效行为）；树徽标与操作渲染路径定案（name 内嵌标记 + 工具栏操作）；`WorkflowPanelProps` 补 `PropsRenderFactories`；job 状态闭联合集与默认值写明。
 
 ## 1. 目标与范围
 
-为插件增加"仿真"能力：后端提供脚本驱动的编译 / 仿真 / 报告 API（SystemC、Verilog、C++ 三套实现），前端提供 Vivado 风格的工程视图（文件树 + 文件内容窗口）与仿真视图（3 个仿真按钮 + 消息窗口 + 结果报告），并覆盖最小工程管理（新建文件、设顶层、排除文件）、单文件语法检查、按上次配置重跑；M5 二期提供 VCD 波形查看器。
+为插件增加"仿真"能力：后端提供脚本驱动的编译 / 仿真 / 报告 API（SystemC、Verilog、C++ 三套实现），前端提供 Vivado 风格的工程视图（文件树 + 文件内容窗口）与仿真视图（3 个仿真按钮 + 消息窗口 + 结果报告），并覆盖最小工程管理（新建文件、设顶层、排除文件）、单文件语法检查、按上次配置重跑；M5 二期通过 GTKWave 提供 VCD 波形查看。
 
-**非目标（本期不做）**：交互式仿真调试（force 信号、断点、`run <time>` 单步——依赖交互式仿真器会话，与批处理 `xl_sim` 契约冲突）、模型自动发起仿真的 agent 工具、zip 上传导入、插件自有 Remote 方法（能力集构建期固定）、综合/实现/比特流（需 yosys/nextpnr 等 FPGA 工具链）、IP Catalog / Block Design、Hardware Manager、Elaborated 原理图、完整 IDE 编辑器（补全/实时检查）。波形游标测量与模拟量显示在 M5 之后视需要再排。文件树不做行内操作与行内徽标组件（渲染路径见 §5.2）。
+**非目标（本期不做）**：交互式仿真调试（force 信号、断点、`run <time>` 单步——依赖交互式仿真器会话，与批处理 `xl_sim` 契约冲突）、模型自动发起仿真的 agent 工具、zip 上传导入、插件自有 Remote 方法（能力集构建期固定）、综合/实现/比特流（需 yosys/nextpnr 等 FPGA 工具链）、IP Catalog / Block Design、Hardware Manager、Elaborated 原理图、完整 IDE 编辑器（补全/实时检查）。M5 不在 Web 面板内自研波形渲染；游标测量、缩放与模拟量显示直接使用 GTKWave 自身能力。文件树不做行内操作与行内徽标组件（渲染路径见 §5.2）。
 
 ## 2. 现状结论（可直接复用的缝，含评审修正）
 
 | 缝 | 现有实现 | 复用方式 |
 |---|---|---|
 | 脚本执行 | `src/host/workflow/script-exec.ts:45` `createShellScriptExecutor`（走 `ctx.shell`，带 sandboxPolicy、timeout、`stdoutMaxBytes` 1MiB 显式设置） | 仿真宿主执行器照此模式直调 `ctx.shell`，继承沙箱策略；**参数引号见 §4.3** |
-| 客户端→宿主**动作**通道 | 命令通道 `binding.session.command(text)`（`src/client/mount.ts:482-491`）+ `/workflow` 命令模板（`src/host/commands/workflow.ts:534`，`startRun` 异步启动先例 `:417-427`；**`tokenize()` 引号解析 `:60-87`**） | 仅用于动作触发：`/sim import/run/rerun/cancel/top/include/exclude/newfile/check`；返回值只有 `{matched}`，不承载数据；路径参数按 tokenize 约定加引号 |
+| 客户端→宿主**动作**通道 | 命令通道 `binding.session.command(text)`（`src/client/mount.ts:482-491`）+ `/workflow` 命令模板（`src/host/commands/workflow.ts:534`，`startRun` 异步启动先例 `:417-427`；**`tokenize()` 引号解析 `:60-87`**） | 仅用于动作触发：`/sim import/run/rerun/cancel/top/include/exclude/newfile/check/wave`；返回值只有 `{matched}`，不承载数据；路径参数按 tokenize 约定加引号 |
 | 宿主→客户端**数据**通道 | Session 投影 `xlBuild`（`projection.ts:518`）+ `XL_EVENTS` 持久记录（`events.ts:421/442/467`） | 任务状态/工程清单/诊断/错误原因经记录折叠进投影 `sim` 节；**上限只在 wire 视图应用（`projection.ts:5-8` 契约）** |
-| **文件内容读取**（评审新增） | `remote.workspaceFiles.read`：行分页文本（5000 行 / 2MiB 每页），**每页从头计数（O(N²)），仅用于 ≤500 行日志预览**；`readBytes`：字节窗口（O(N)、二进制安全），供 VCD 拉取；工作区外文件也可读（`packages/api/workspace-files`） | 面板内文件窗口与日志正文用行分页 `read`；VCD 用 `readBytes` 字节窗口；完整查看器走 `dsh-resource://` 地址 + `ctx.sidebarRight.openResource`（已实现的 `openArtifact` 路径）。客户端注入 `remote` 服务名即可（结构注入，无 value-import） |
+| **文件内容读取**（评审新增） | `remote.workspaceFiles.read`：行分页文本（5000 行 / 2MiB 每页），**每页从头计数（O(N²)），仅用于 ≤500 行日志预览**；`readBytes`：字节窗口（O(N)、二进制安全），可供后续内嵌 VCD 查看器拉取；工作区外文件也可读（`packages/api/workspace-files`） | 面板内文件窗口与日志正文用行分页 `read`；M5 的 VCD 交给宿主机 GTKWave，不经浏览器加载；完整文本查看器走 `dsh-resource://` 地址 + `ctx.sidebarRight.openResource`（已实现的 `openArtifact` 路径）。客户端注入 `remote` 服务名即可（结构注入，无 value-import） |
 | 目录列举（评审新增） | `ctx.get('uiWorkspace').listDirectory` 或 `remote.workspaceFiles.list` | 目录选择对话框的 `listDirectory` 回调 |
 
 **文件显示引擎约束**（已核实）：插件 client 构建纯净门（`tools/build.mjs` `CLIENT_EXTERNALS`）禁止 value-import `@deepseek-ai/dsh-client-ui-sidebar-documentpreview`，但**允许** `@deepseek-ai/dsh-client-ui-primitives` 与 `@deepseek-ai/dsh-client-ui-slots`。面板内文件窗口用 `CodeBlock` + `languageForPath` / `useCodeHighlighter`（与 dsh 代码预览同一 Shiki 高亮内核）；完整查看器体验用 `openResource`。`renderFactorySlot` 不是可 import 的值，而是框架投给每个注册组件的 prop（`PropsRenderFactories`，`packages/client/ui-slots/src/client/index.ts:522-534`，`:647` 确认渲染器向所有注册组件供应），需在 `WorkflowPanelProps` 类型中显式加入并向下传递。
@@ -72,7 +72,8 @@
 │  仿真 tab：3 个仿真按钮 + [重跑]；任务列表(simRecentJobs) →      │
 │           报告区 = 消息窗口(诊断,点击跳转,截断标记) + summary +  │
 │           日志预览(行分页≤500行) + 产物(路径字段 read / 地址      │
-│           openResource, VCD 识别)；工程设置卡片(top/文件数/时长) │
+│           openResource, VCD 识别 + [在 GTKWave 中打开])；         │
+│           工程设置卡片(top/文件数/时长)                          │
 │  inject 增 'remote'（结构注入）；命令寻址到面板绑定会话           │
 └──────────────┬─────────────────────────────────────────────────┘
                │ /sim 动作命令（上行，tokenize 引号约定）
@@ -81,7 +82,8 @@
 ┌─ 宿主 (host) ─▼─────────────────────────────────────────────────┐
 │ src/host/sim/：project.ts(工程记录=manifest+仿真设置+文件管理,   │
 │  全局唯一 id) · runner.ts(ctx.shell 执行,settings.json 落盘+     │
-│  psQuote,超时/取消/沙箱/python 探测/rerun 归属校验) · command.ts │
+│  psQuote,超时/取消/沙箱/python 探测/rerun 归属校验) · wave.ts    │
+│  (GTKWave 探测与启动) · command.ts                               │
 │ 数据落盘 .dsh/xl-build/sim/（须在工作区根内）：                  │
 │   projects/<projectId>.json · <jobId>/{job.json,settings.json,  │
 │   result.json,logs/,wavefile/,wave.vcd}                         │
@@ -139,6 +141,7 @@
 | `simVerilogCommand` | `'iverilog'` | Verilog 编译器命令 |
 | `simCppCompiler` | `'g++'` | C++ 编译器命令 |
 | `simSystemcCommand` | `'cmake'` | SystemC 构建入口 |
+| `simGtkWaveCommand` | `'gtkwave'` | M5 波形查看器命令；从 PATH 探测，也可用绝对路径覆盖；启动失败时给出安装或配置指引 |
 | `simTimeoutMs` | `600_000` | 单次仿真总超时；**受 shell 执行器 `maxTimeoutMs`（默认 600_000）钳制**，配置更大值无效，文档需注明 |
 | `simDir` | `'.dsh/xl-build/sim'` | 任务数据目录（会话工作区根相对解析）。**校验时机（第三轮修正）**：工作区根是按会话解析的（`sandboxPolicy.resolve({session})`），故校验发生在**绑定会话后的 run 启动时** fail loud（绝对路径落在工作区外时），而非配置加载期；`index.ts:353-358` 的 runsDir 检查是 **warn 先例**（禁用 scratch 并告警），本插件选择更严格的 run 启动 fail loud |
 | `simLogPreviewLines` | `500` | 报告区日志正文渲染行数上限（行分页 `read`，单页足够；超出部分用完整查看器打开） |
@@ -155,7 +158,8 @@
 |---|---|
 | `project.ts` | 工程记录管理：`importProject(sessionId, rootPath)` 校验路径存在、扫描文件清单（按扩展名分类 `.v/.sv/.vh`、`.cpp/.h`、SystemC 标记、`CMakeLists.txt`），落盘 `simDir/projects/<projectId>.json`（manifest + 仿真设置 `{top?, files?, durationNs?}`，**不写用户工程目录**）+ 追加 `simProjectUpdated` 记录；**id 生成（第三轮）**：projectId = 时间戳+随机（全局唯一），杜绝跨会话合并键冲突；文件管理动作：`createFile`（在用户工程内新建空文件并更新 manifest；用户命令/按钮触发，非模型可达；可选加固：拒绝位于会话工作区外的工程根）、`setTop`、`setIncluded`（排除/恢复，改记录不改文件；排除即从默认 files 集合过滤）；所有变更回写工程记录并追加 `simProjectUpdated`；manifest 条目 ≤ 2000；拒绝不存在路径（fail loud，报错含路径与修复建议，用 `HarnessError`） |
 | `runner.ts` | `runSimulation(sessionId, projectId, tool)`：创建 jobId（时间戳+随机，全局唯一）→ 落盘任务目录 **`<jobId>/job.json`（task 元数据：projectId/tool/工程快照设置）与 `<jobId>/settings.json`（xl_sim 输入）** → 解析沙箱策略（自发起会话，`index.ts:300-303` 模式）与 Python 探测 → **组装命令串（第三轮）**：`<python> -m xl_sim run --settings '<abs path>' --out '<abs path>'`，路径经 `psQuote(text) = "'" + text.replace(/'/g, "''") + "'"` 包裹（单测覆盖空格/中文/撇号）→ `ctx.shell` 执行（cwd=任务目录、`env.PYTHONPATH`、`timeoutMs`、AbortSignal、`stdoutMaxBytes` 1MiB 显式设置）→ 解析结果 JSON（含 diagnostics 与产物 `path`）→ 换算产物绝对路径 → 追加 `simJobStart/simPhase/simJobEnd` 记录。**沙箱与校验（第三轮修正）**：`simDir` 位于会话工作区根内的校验在 run 启动时 fail loud；会话沙箱为 read-only 时仿真输出无法落盘——同样 fail loud 并给"切换会话为 workspace-write"指引（可透出 `ShellSandboxInfo.denied` 事实）。`rerun(jobId)`（第三轮修正）：**归属校验**——job 目录必须位于绑定会话的 simDir 之下，否则 fail loud；通过后按 `job.json` 快照（原工程/工具/设置）以新 jobId 重新入队，工程记录已删除则 fail loud；任务目录已被 `simJobsPruned` 淘汰时同样 fail loud。`check(sessionId, projectId, file)`：先追加 `simCheckStart`（pending 标记，第三轮），完成/失败都追加 `simCheckDone` 终态（检查半途崩溃时 UI 可见 pending 未决）。**失败（含工具链缺失）必须写 `simJobEnd` 记录**（`status:'error'` + 可操作错误文案），面板才能显示失败原因——命令错误只渲染在会话时间线。fire-and-forget：`run` 与 `check` 的命令处理器均立即返回（先例 `workflow.ts:417-427`），不 await 完成 |
-| `command.ts` | `createSimCommand`（模板照 `commands/workflow.ts:534`）：动作子命令 `import <path>` / `run <projectId> <tool>` / `rerun <jobId>` / `cancel <jobId>` / `top <projectId> <file>` / `include\|exclude <projectId> <file>` / `newfile <projectId> <relPath>` / `check <projectId> <file>` / `--help`；`index.ts:881` 处注册。**参数解析（第三轮）**：复用插件既有 `tokenize()`（`commands/workflow.ts:60-87`，支持单/双引号）并在 `--help` 文案写明约定——路径含空格必须引号包裹；该 tokenizer 不支持引号内转义，含 `'` 的路径用双引号包裹。**不设** `read`/`list`/`status` 数据子命令（数据走投影与 `remote.workspaceFiles`）。所有动作寻址到面板绑定会话（见 §5.0） |
+| `wave.ts` | `openWave(sessionId, jobId, path?)`：从指定任务的产物中定位 VCD，校验任务归属与文件存在性，经 `ctx.shell` 启动 `simGtkWaveCommand` 并传入 VCD 绝对路径。启动动作不等待 GTKWave 关闭、不改变仿真 job 状态；找不到 GTKWave 或 VCD 时 fail loud，提示安装/配置或先运行带波形的仿真 |
+| `command.ts` | `createSimCommand`（模板照 `commands/workflow.ts:534`）：动作子命令 `import <path>` / `run <projectId> <tool>` / `rerun <jobId>` / `cancel <jobId>` / `top <projectId> <file>` / `include\|exclude <projectId> <file>` / `newfile <projectId> <relPath>` / `check <projectId> <file>` / `wave <jobId> [path]` / `--help`；`index.ts:881` 处注册。**参数解析（第三轮）**：复用插件既有 `tokenize()`（`commands/workflow.ts:60-87`，支持单/双引号）并在 `--help` 文案写明约定——路径含空格必须引号包裹；该 tokenizer 不支持引号内转义，含 `'` 的路径用双引号包裹。**不设** `read`/`list`/`status` 数据子命令（数据走投影与 `remote.workspaceFiles`）。所有动作寻址到面板绑定会话（见 §5.0） |
 
 （初版的 `reader.ts` 取消：文件内容读取由客户端直连 `remote.workspaceFiles.read` 完成，宿主自有服务，无需插件自建读端点——读取目标为宿主扫描产出的规范路径或产物 `path` 字段。）
 
@@ -204,17 +208,18 @@
   1. **消息窗口（第二轮）**：诊断列表（severity 图标 error/warning/info、`file:line`、message），数据源 = 当前任务的 `simJobEnd.diagnostics` + `sim.checks`（语法检查，含 pending 态）；点击一条 → 切到文件 tab、按规范键取绝对路径打开、定位到行（§5.1 共享状态）；hover 展示 message 全文——**已截断消息带 `messageTruncated` 标记**（第三轮修正，全文即 500 字符内内容）；多文件 "unknown module type" 类诊断按 §4.1 归类显示指引文案。
   2. **Summary 表**：来自 `simJobEnd.summary`（tests/failed/duration/power）。
   3. **日志正文**：取产物条目的 `path` 字段（第三轮：地址字段不可用于读取）→ `remote.workspaceFiles.read` 行分页（`simLogPreviewLines` 行上限，ui-primitives `TerminalBlock`）。
-  4. **产物行**：波形日志/VCD/报告——"打开"走 `openResource`（地址字段）；`kind:'vcd'` 条目 M5 前显示"波形查看器（M5 提供），先以文本打开"，M5 后接 `readBytes` 拉取渲染。
+  4. **产物行**：波形日志/VCD/报告——文本与报告"打开"走 `openResource`（地址字段）；`kind:'vcd'` 条目 M5 前以文本打开，M5 后提供 `[在 GTKWave 中打开]`（`/sim wave <jobId> [path]`），同时保留文本打开入口。
 - **失败显示**：`simJobEnd.error` 直接渲染在报告区（工具链缺失给安装指引文案；read-only 沙箱拒绝给"切换会话为 workspace-write"指引）；命令卡片在会话时间线同步提示，两处一致。
 - 运行中按钮变"取消"（`/sim cancel`，AbortSignal 中止，结果按 `aborted` 分类）。
 - 文案全部进 `locales.ts` 中英字典（`XlBuildKey` 同步）；`wire.ts` 补 sim 节 schema（client 侧 zod 复述，宿主/客户端 face 隔离惯例）。
 
-### 5.4 波形查看器（M5 二期，第三轮修正读取协议）
+### 5.4 波形查看器（M5 二期，第四轮改为 GTKWave）
 
-- 输入：`kind:'vcd'` 产物条目（iverilog `-vcd` 产出；SystemC VPI 出 VCD 为同阶段增强项；C++ 仿真无波形，维持日志）。
-- 读取（第三轮修正）：**`remote.workspaceFiles.readBytes` 字节窗口**（默认 2MiB/窗）顺序拉取产物 `path`——行分页 `read` 每页从头计数，50MB VCD 约 250 页累计读数 GB（O(N²)），字节窗口为 O(N)。窗口边缘缓冲半行；VCD 的 `$var`/`$dumpvars` 块可跨窗口边界，解析器按增量带进位实现。拉取进度可见。
-- 渲染：`panel/WaveViewer.tsx` 只读画布——左侧信号名列表（从 `$var` 声明选择显示集），右侧电平转换线（canvas，标量台阶线 + 向量十六进制值），时间轴刻度；大文件按转换点数下采样（阈值固化为 Config 字段时另报）。
-- 不做（M5 之后的候选）：游标测量、模拟量格式显示、信号分组、X 微观展开。
+- 输入：`kind:'vcd'` 产物条目（iverilog `-vcd` 产出；SystemC VCD 产出为同阶段增强项；C++ 仿真无波形，维持日志）。
+- 打开方式：产物行提供 `[在 GTKWave 中打开]`，通过 `/sim wave` 让宿主启动 `simGtkWaveCommand`，默认执行 `gtkwave '<VCD 绝对路径>'`。GTKWave 自己负责大文件加载、信号树、缩放、游标、进制与模拟量显示，插件不重复实现。
+- 运行位置：GTKWave 窗口打开在 **DSH 宿主所在机器**，不是浏览器内嵌窗口；远程浏览器访问、宿主机无桌面环境或未安装 GTKWave 时，按钮仍保留文本产物入口，并显示可操作错误。
+- 进程与状态：启动查看器不属于 compile/simulate/report 阶段，不等待 GTKWave 退出，不把查看器关闭误判为仿真取消或失败；仿真 job 保持原状态。
+- 后续可选：只有在明确需要 Web 面板内嵌波形时，才另行设计 `WaveViewer.tsx` + `readBytes` 字节窗口增量解析；不属于 M5 交付前提。
 
 ## 6. 数据流（验收主链路）
 
@@ -234,7 +239,7 @@
 - **Windows Python**：探测判据必须 exit 0 且输出匹配 `Python \d`（Store 别名欺骗裸 exit-code）；无候选可用时 fail loud 给安装指引。
 - **会话日志体量**：命令文本与 sim 记录都持久进会话日志；文件内容**绝不**经命令/记录承载；每条 `simJobEnd` 诊断 ≤ 100 条（每条 ≤ 500 字符 ≈ 单条记录 ≤ 60KB），**日志按 run 累积不清除**——`simDiagnosticsMax` 是唯一杠杆，必要时下调；wire 侧另有视图级截断（§4.4）。
 - **产物地址**：`dsh-resource://` 地址仅当目标位于会话工作区内可达；`simDir` 在工作区内已保证；**面板读取一律走产物 `path` 字段（文件系统路径），地址仅供 `openResource`**（第三轮）。
-- **VCD 体量**（M5）：`readBytes` 字节窗口 O(N) 拉取 + 窗口边缘半行缓冲 + 转换点下采样是渲染前提；拉取进度需可见。
+- **GTKWave**（M5）：启动外部进程仍走 `ctx.shell`，VCD 路径使用绝对路径并正确引号包裹；GTKWave 运行在宿主桌面，不能承诺远程浏览器或无桌面宿主可用。大文件加载由 GTKWave 承担，插件不把 VCD 内容读入 projection 或命令记录。
 - **会话生命周期**：归档丢弃投影贡献、bind 时幂等重扫恢复（§4.3）；工作目录移动迁移 `simDir` 边界，旧记录失效并提示重导入。
 
 ## 8. 实施顺序
@@ -245,9 +250,9 @@
 | M2 状态通道 | XL_EVENTS 七条 sim 记录、投影五处必改（stateVersion bump、播种、fold case 含 checks pending/淘汰且 fold 无上限、**视图侧全部上限**、可选 schema）、产物双字段（ref+path）、客户端 `wireFor` 合并扩展 + `wire.ts` 解析；`test/sim-projection.spec.ts`、旧缓存视图回归 | 投影 wire 含任务状态机、诊断（带截断标记）、工程设置；旧 checkpoint + 增量重放 == 全量重放 |
 | M3 文件 tab | `WorkflowPanelProps` 增 `PropsRenderFactories`；`FilesPage`（`remote` 注入、路径输入导入、`renderFactorySlot` 文件树含 name 内嵌顶层标记、新建文件、工具栏设顶层/排除/恢复/检查、`workspaceFiles.read` 行分页 + CodeBlock 定位行【分页换算 + `.line` 锚点】、`openResource`）；`test/files-page.spec.tsx` | 导入→树→查看→设顶层→检查→消息跳转链路可用；截断与完整查看器按钮工作 |
 | M4 仿真 tab | `SimPage` 三按钮 + 重跑（归属校验）+ 任务列表（保留策略）+ 报告区四块（消息窗口含 pending/截断标记/unknown-module 指引/summary/日志预览行分页/产物双字段）+ cancel + 失败指引（含 read-only 沙箱）+ 工程设置卡片；locales、`wire.ts`；`test/sim-page.spec.tsx` | §6 全链路验收 + 中英文案齐全 |
-| M5（二期）波形查看器 | `WaveViewer.tsx`（**`readBytes` 字节窗口拉取** + 窗口边缘半行缓冲 + `$var` 信号选择 + canvas 电平渲染 + 下采样）；SystemC VPI 出 VCD 增强；`test/wave-viewer.spec.tsx` | Verilog 仿真后在面板内查看 `wave.vcd`；大文件 O(N) 拉取可交互 |
+| M5（二期）波形查看器 | `simGtkWaveCommand` 配置、`sim/wave.ts`（任务/产物归属与存在性校验、GTKWave 探测、经 `ctx.shell` 启动）、`/sim wave <jobId> [path]`、VCD 产物行 `[在 GTKWave 中打开]`；SystemC VCD 产出增强；`test/sim-wave.spec.ts` | Verilog 仿真后可从产物行在本机 GTKWave 打开 `wave.vcd`；含空格/中文路径可启动；未安装、无桌面、无 VCD 时均有明确提示，且不影响原仿真任务状态 |
 
-## 9. 已定默认项（三轮评审后更新，可改）
+## 9. 已定默认项（四轮评审后更新，可改）
 
 1. **两个 tab 加进现有 WorkflowPanel**（而非新建面板）——最低摩擦且符合"标签页"描述；若想要独立面板可在 M3 前改道 `ctx.slots.inject('main', …)` 注册第二面板。
 2. **Verilog 默认 Icarus**，Config 可切 Verilator。
@@ -255,7 +260,7 @@
 4. **脚本一个包三个模块**（`xl_sim run`），统一 spawn/超时/JSON 契约，按钮仍映射三条工具路径。
 5. **数据通道分工**（评审确定）：动作 = `/sim` 命令（tokenize 引号）；状态/清单/设置/诊断/错误 = 投影记录；文件内容/目录列举/字节拉取 = `remote.workspaceFiles`（行分页 read / readBytes 字节窗口）；完整查看 = `openResource`。不新增插件自有 Remote 方法。
 6. **文件管理最小集 = 新建 / 设顶层 / 排除恢复**（写工程记录，新建文件写用户工程）；删除/重命名二期再议。
-7. **波形分期**：本期只做 VCD 产物识别与交付（Verilog 默认产 VCD），面板渲染进 M5（readBytes 拉取）；游标测量与模拟量显示更后。
+7. **波形分期**：本期只做 VCD 产物识别与交付；M5 通过 GTKWave 外部窗口查看（`simGtkWaveCommand` + `/sim wave`），游标测量、缩放与模拟量显示使用 GTKWave 自身能力。面板内嵌 Canvas 波形不再是默认路线，仅保留为未来可选项。
 8. **top 探测约定**：显式设置优先，缺省按 `tb_*`/`*_tb`/含 `sc_main` 命名约定自动探测，探测规则写进 `xl_sim` 文档。
 9. **命令串安全**（第三轮定案）：文件列表与 JSON 不上命令行——settings 经 `<jobDir>/settings.json` 文件传递；内联参数一律 `psQuote`；`/sim` 命令路径参数按 tokenize 约定引号。
 10. **顶层标记 = 调用方 name 内嵌**（如 `▲ ` 前缀）；**行操作不做**——设顶层/排除/恢复在内容窗口工具栏作用于选中文件。

@@ -81,7 +81,6 @@ const CACHED_RUN = {
   runs: [{
     runId: 'run-done',
     workflowId: 'wf',
-    workflowHash: '00000000',
     status: 'completed',
     nodes: [],
     edges: [],
@@ -104,7 +103,6 @@ const TAGGED_RUN = {
   runs: [{
     runId: 'run-done',
     workflowId: 'wf',
-    workflowHash: '00000000',
     sessionId: 'session-run-root',
     status: 'completed',
     nodes: [],
@@ -131,7 +129,6 @@ const SETTLED_RUN_ROOT_VIEW = {
   runs: [{
     runId: 'run-stale',
     workflowId: 'wf',
-    workflowHash: '00000000',
     sessionId: 'session-run-root',
     status: 'cancelled',
     nodes: [],
@@ -145,7 +142,6 @@ const RUNNING_INITIATOR_VIEW = {
   runs: [{
     runId: 'run-stale',
     workflowId: 'wf',
-    workflowHash: '00000000',
     sessionId: 'session-run-root',
     status: 'running',
     nodes: [],

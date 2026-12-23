@@ -298,7 +298,6 @@ function NodeGroup(props: {
       <g className={className} data-node-id={node.id}>
         <title>{node.id}</title>
         {shapeFor(node)}
-        {selectionRing(node, selected)}
         {nodeLabel(node, clipId)}
         {agentLabel(node, clipId)}
       </g>
@@ -321,32 +320,9 @@ function NodeGroup(props: {
     >
       <title>{node.id}</title>
       {shapeFor(node)}
-      {selectionRing(node, selected)}
       {nodeLabel(node, clipId)}
       {agentLabel(node, clipId)}
     </g>
-  )
-}
-
-/**
- * Inset ring drawn inside a selected node: the selection channel independent
- * of hue and stroke width, so selection is never read as node status.
- * @param node - placed node.
- * @param selected - whether the node is selected.
- * @returns the ring rect for a selected node, otherwise nothing.
- */
-function selectionRing(node: PlacedNode, selected: boolean): ReactElement | null {
-  if (!selected) return null
-  const inset = 3
-  return (
-    <rect
-      className={styles.nodeSelectionRing}
-      x={node.x + inset}
-      y={node.y + inset}
-      width={node.width - inset * 2}
-      height={node.height - inset * 2}
-      rx={6}
-    />
   )
 }
 

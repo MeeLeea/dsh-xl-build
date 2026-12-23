@@ -138,7 +138,6 @@ export const CatalogWorkflowNodeSchema = z.object({
   /** Agent spec id; present on agent nodes only, rendered as the node's corner mark. */
   agent: z.string().optional(),
 })
-export type CatalogWorkflowNode = z.infer<typeof CatalogWorkflowNodeSchema>
 
 /** One workflow edge of the catalog's structural graph projection. */
 export const CatalogWorkflowEdgeSchema = z.object({
@@ -148,7 +147,6 @@ export const CatalogWorkflowEdgeSchema = z.object({
   /** Document edge kind (`flow`, `fan-out`, `loop-back`, ...). */
   kind: z.string(),
 })
-export type CatalogWorkflowEdge = z.infer<typeof CatalogWorkflowEdgeSchema>
 
 /** Workflow entry exposed to clients. */
 export const CatalogWorkflowSchema = z.object({
@@ -169,7 +167,6 @@ export const AskOptionSchema = z.object({
   label: z.string(),
   description: z.string().optional(),
 })
-export type AskOption = z.infer<typeof AskOptionSchema>
 
 /** One question an ask round asked the run initiator, as carried inside a durable record. */
 export const AskQuestionSchema = z.object({
@@ -178,7 +175,6 @@ export const AskQuestionSchema = z.object({
   header: z.string().optional(),
   options: z.array(AskOptionSchema).optional(),
 })
-export type AskQuestion = z.infer<typeof AskQuestionSchema>
 
 /** One answer an ask round settled with, as carried inside a durable record. */
 export const AskAnswerSchema = z.object({
@@ -186,7 +182,6 @@ export const AskAnswerSchema = z.object({
   selected: z.array(z.string()),
   custom: z.string().optional(),
 })
-export type AskAnswer = z.infer<typeof AskAnswerSchema>
 
 export const MentionResolvedRecordSchema = z.object({
   version: z.literal(1),

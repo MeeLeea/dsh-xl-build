@@ -131,11 +131,6 @@ export interface RunArtifactStore {
    */
   saveNodeOutput(nodeId: string, output: unknown): void
   /**
-   * Read one node's persisted output payload; undefined when runs are not
-   * persisted, the file is missing, or its content does not parse.
-   */
-  readNodeOutput(nodeId: string): unknown
-  /**
    * Delete this run's `scratch/` directory after settlement unless scratch
    * retention is on. Only `scratch/` is touched, the removal is best-effort,
    * and the call is a no-op while handoff is `off` (the legacy run had no
