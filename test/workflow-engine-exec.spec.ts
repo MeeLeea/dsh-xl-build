@@ -85,8 +85,9 @@ function harness(
   loadSubworkflow?: (id: string) => WorkflowDocument,
   readNodeProgress?: (childId: string) => NodeProgress | undefined,
   askUser?: WorkflowRunServices<Agent>['askUser'],
-  structuredAgents?: readonly string[],
-  readNodeUsage?: (childId: string) => NodeUsage | undefined,
+ structuredAgents?: readonly string[],
+ readNodeUsage?: (childId: string) => NodeUsage | undefined,
+  readNodeModel?: (childId: string) => { provider: string, model: string, reasoningEffort?: string } | undefined,
 ): {
   readonly services: WorkflowRunServices<Agent>
   readonly records: JournalRecord[]
@@ -124,8 +125,9 @@ function harness(
     loadSubworkflow: loadSubworkflow ?? (() => { throw new Error('no subworkflow catalog') }),
     readMemory: () => '',
     ...(readNodeProgress !== undefined ? { readNodeProgress } : {}),
-    ...(readNodeUsage !== undefined ? { readNodeUsage } : {}),
-    ...(askUser !== undefined ? { askUser } : {}),
+   ...(readNodeUsage !== undefined ? { readNodeUsage } : {}),
+    ...(readNodeModel !== undefined ? { readNodeModel } : {}),
+   ...(askUser !== undefined ? { askUser } : {}),
   }
   return { services, records }
 }
@@ -172,10 +174,48 @@ describe('workflow engine execution', () => {
     const end = records.find(
       (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
     )?.payload as NodeEndPayload
-    expect(end?.usage).toEqual(usage)
+   expect(end?.usage).toEqual(usage)
+ })
+
+  it('records the model route each activation ran on, on the node-end record', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'model-flow',
+      name: 'Model',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        { kind: 'agent', id: 'work', agent: 'work', task: 'work' },
+        { kind: 'output', id: 'done', value: '{{nodes.work}}' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'work', kind: 'flow' },
+        { id: 'e2', from: 'work', to: 'done', kind: 'flow' },
+      ],
+      outputs: { result: '{{nodes.done}}' },
+    })
+    const route = { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }
+    const { services, records } = harness(
+      recordingRunner([]),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (childId) => (childId === 'child-1' ? route : undefined),
+    )
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: {}, runId: 'model', limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    const end = records.find(
+      (record) => record.name === XL_EVENTS.nodeEnd && (record.payload as { nodeId: string }).nodeId === 'work',
+    )?.payload as NodeEndPayload
+    expect(end?.models).toEqual([route])
   })
 
-  it('activates every agent node with the convention in its role prompt, not its task', async () => {
+ it('activates every agent node with the convention in its role prompt, not its task', async () => {
     const document = parseWorkflowDocument({
       schemaVersion: 1,
       id: 'convention-flow',

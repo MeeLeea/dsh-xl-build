@@ -19,6 +19,7 @@ import type {
   NodeErrorClass,
   NodeErrorPayload,
   NodeInputPayload,
+  NodeModel,
   NodeStartPayload,
   NodeStatus,
   NodeUsage,
@@ -152,6 +153,8 @@ export function nodeEndRecord(input: {
   output: unknown
   /** Token usage the node's activations consumed; absent when the host reported none. */
   usage?: NodeUsage
+  /** Model routes the node's activations ran on, deduplicated in first-use order; absent when the host reported none. */
+  models?: readonly NodeModel[]
   /** Handoff manifest of the node's settle; absent when handoff is off. */
   handoff?: readonly HandoffFile[]
   /** Loop round the settle belongs to; absent on records written before it existed. */
@@ -168,6 +171,7 @@ export function nodeEndRecord(input: {
     artifacts: input.artifacts,
     outputDigest: digestOf(JSON.stringify(input.output ?? null)),
     ...input.usage !== undefined ? { usage: input.usage } : {},
+    ...input.models !== undefined && input.models.length > 0 ? { models: [...input.models] } : {},
     ...input.handoff !== undefined ? { handoff: [...input.handoff] } : {},
     ...input.round !== undefined ? { round: input.round } : {},
     ...input.attempt !== undefined ? { attempt: input.attempt } : {},

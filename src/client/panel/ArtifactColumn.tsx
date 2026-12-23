@@ -3,14 +3,14 @@
  * the standalone document viewer beside the board pages, so an artifact link
  * never leaves the board for the conversation.
  *
- * The viewer is the `artifact-view` Component Factory the dsh-artifact-viewer
- * plugin registers: the right Sidebar's document preview made standalone
- * (CodeMirror 6, with a read-only / edit switch). It is session-scoped — its
- * reads resolve the path against the Session the artifact address names — so
- * the column retains that Session and renders the factory occurrence inside
- * the host's SessionProvider, exactly as the conversation column does. The
- * board only names the factory and carries no dependency on the viewer
- * package: a host without the plugin shows a notice in place of the file.
+ * The viewer is the `xl-build.file-view` Component Factory this plugin
+ * registers itself (see `../viewer`): an IDE-style document pane on CodeMirror 6
+ * with a read-only / edit switch. It is session-scoped — its reads resolve the
+ * path against the Session the artifact address names — so the column retains
+ * that Session and renders the factory occurrence inside the host's
+ * SessionProvider, exactly as the conversation column does. The column keeps
+ * its own slim header (file name and close) and leaves the viewer's close tool
+ * hidden; the fallback notice only shows if the factory is missing.
  */
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -29,8 +29,8 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
 }
 
 /**
- * Input the `artifact-view` factory takes, declared here so the board does
- * not depend on the viewer package.
+ * Input the `xl-build.file-view` factory takes, declared here so the board
+ * shell does not depend on the viewer's value modules.
  */
 interface ArtifactViewInput {
   /** The `dsh-resource://file/session/<sessionId>/<path>` address to show. */
@@ -39,8 +39,8 @@ interface ArtifactViewInput {
   readonly onClose?: () => void
 }
 
-/** Name of the viewer Component Factory the dsh-artifact-viewer plugin registers. */
-const ARTIFACT_VIEW_FACTORY = 'artifact-view'
+/** Name of the viewer Component Factory registered by `../viewer`. */
+const ARTIFACT_VIEW_FACTORY = 'xl-build.file-view'
 
 /**
  * The host's factory renderer narrowed to the one call this column makes:
@@ -76,10 +76,9 @@ export interface ArtifactColumnProps extends PropsLocale<'xl-build'> {
 function ArtifactPreview(props: {
   readonly render: RenderArtifactView
   readonly address: string
-  readonly onClose: () => void
   readonly fallback: ReactNode
 }): ReactNode {
-  return props.render(ARTIFACT_VIEW_FACTORY, { address: props.address, onClose: props.onClose }, { fallback: props.fallback })
+  return props.render(ARTIFACT_VIEW_FACTORY, { address: props.address }, { fallback: props.fallback })
 }
 
 /**
@@ -128,7 +127,6 @@ export function ArtifactColumn(props: ArtifactColumnProps): ReactNode {
                 <ArtifactPreview
                   render={render}
                   address={address}
-                  onClose={props.onClose}
                   fallback={<div className={css.chatColumnFallback}>{props.t('artifactViewerUnavailable')}</div>}
                 />
               </SessionProvider>

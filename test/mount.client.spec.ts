@@ -10,6 +10,10 @@ import { WorkflowPanel, type XlBuildInjected } from '../src/client/panel/Workflo
 import { XlBuildRunCard } from '../src/client/run-card/XlBuildRunCard.tsx'
 import { xlBuildRunDefinition } from '../src/client/run-card/definition.ts'
 
+// The file viewer registers its own factories and has its own spec; the mount
+// specs stub it and only assert that mounting the client reaches it.
+vi.mock('../src/client/viewer/index.ts', () => ({ applyViewer: vi.fn() }))
+
 /**
  * Resolve a possibly-thunked list label at read time — the same semantics the
  * ui-slots runtime applies to `options.label` (`resolveSlotLabel`); inlined
@@ -385,6 +389,32 @@ class FakeSidebarRight extends Service {
   }
 }
 
+/**
+ * The embedded file viewer (mocked above) reads the workspace-file Remote and the
+ * resource service at registration; the mount declares both, so every host here
+ * provides present-but-unused stubs. The gateway publishes every Remote namespace
+ * as a service named `remote.<namespace>`, which is what the mount's inject entry
+ * names, so the stub does the same.
+ */
+class FakeRemote extends Service {
+  readonly readBytes = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+
+  constructor(ctx: Context) {
+    super(ctx, 'remote')
+    this.ctx.effect(() => ctx.provide('remote.workspaceFiles', { readBytes: this.readBytes }), 'fake remote.workspaceFiles')
+  }
+
+  get workspaceFiles(): { readBytes: typeof this.readBytes } {
+    return { readBytes: this.readBytes }
+  }
+}
+
+class FakeResources extends Service {
+  constructor(ctx: Context) {
+    super(ctx, 'resources')
+  }
+}
+
 /** Minimal conversation registry: records registered event definitions. */
 class FakeUiConversation extends Service {
   readonly registered: unknown[] = []
@@ -416,9 +446,13 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
   const triggers = new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
+    const { applyViewer } = await import('../src/client/viewer/index.ts')
+    expect(vi.mocked(applyViewer)).toHaveBeenCalledOnce()
     expect(locale.bind('xl-build')('panel')).toBe(zh.panel)
     expect(locale.bind('xl-build')('mentionSection')).toBe(zh.mentionSection)
 
@@ -453,6 +487,8 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -529,6 +565,8 @@ it('retains a completed run whose cached projection values arrive with the list,
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -566,6 +604,8 @@ it('attributes legacy runs to their unique carrier session and drops them once a
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
@@ -607,6 +647,8 @@ it('prefers the settled copy of a run over a more recent running mirror', async 
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -640,6 +682,8 @@ it('answers asks through the session command channel, never the chat prompt', as
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
   try {
@@ -675,6 +719,8 @@ it('maps tagged runs by their recorded session id and drops them once that sessi
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
   new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
   const workspaces = new FakeWorkspaces(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber

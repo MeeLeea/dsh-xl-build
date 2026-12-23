@@ -14,6 +14,7 @@ function registryOf(entries: AgentRegistryEntry[]) {
 
 const VALID: AgentRegistryEntry = {
   status: 'valid',
+  origin: 'user',
   file: 'reviewer.yml',
   spec: {
     id: 'reviewer',
@@ -45,11 +46,18 @@ const RELEASE_YAML = [
 ].join('\n')
 
 describe('buildCatalog', () => {
-  it('lists valid agents with their full prompts', () => {
+  it('lists valid agents with their full prompts and definition files', () => {
     const broken: AgentRegistryEntry = { status: 'invalid', file: 'bad.yml', error: 'bad.yml: broken' }
-    const catalog = buildCatalog(registryOf([VALID, broken]), workflowsDir())
+    const builtIn: AgentRegistryEntry = {
+      status: 'valid',
+      origin: 'builtIn',
+      file: 'planner.yml',
+      spec: { ...VALID.spec, id: 'planner', name: 'Planner' },
+    }
+    const catalog = buildCatalog(registryOf([VALID, builtIn, broken]), workflowsDir())
     expect(catalog.agents).toEqual([
-      { id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.', prompt: 'SECRET PROMPT' },
+      { id: 'reviewer', name: 'Reviewer', description: 'Reviews a diff.', prompt: 'SECRET PROMPT', file: 'reviewer.yml', origin: 'user' },
+      { id: 'planner', name: 'Planner', description: 'Reviews a diff.', prompt: 'SECRET PROMPT', file: 'planner.yml', origin: 'builtIn' },
     ])
     expect(JSON.stringify(catalog)).toContain('SECRET PROMPT')
   })
@@ -147,6 +155,7 @@ describe('buildCatalog', () => {
 
     const renamed: AgentRegistryEntry = {
       status: 'valid',
+      origin: 'user',
       file: 'reviewer.yml',
       spec: { ...VALID.spec, name: 'Senior Reviewer' },
     }
@@ -155,6 +164,7 @@ describe('buildCatalog', () => {
 
     const reprompted: AgentRegistryEntry = {
       status: 'valid',
+      origin: 'user',
       file: 'reviewer.yml',
       spec: { ...VALID.spec, prompt: 'SECRET PROMPT v2' },
     }
@@ -177,6 +187,7 @@ describe('catalog publisher', () => {
 
     entries.push({
       status: 'valid',
+      origin: 'user',
       file: 'writer.yml',
       spec: { ...VALID.spec, id: 'writer', name: 'Writer' },
     })

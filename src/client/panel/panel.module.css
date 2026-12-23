@@ -202,15 +202,11 @@
 
 /* The topology lives in a drag-resizable window: the graph keeps its native
    size and scrolls inside instead of shrinking to unreadable, and the bottom
-   strip resizes the window. The platform surface plus a dot grid give the
-   canvas its own ground, so nodes read as cards placed on it. */
+   strip resizes the block. The block frame (ResizableBlock) supplies the
+   structure; this class only paints the surface — the platform colour plus
+   a dot grid give the canvas its own ground, so nodes read as cards placed
+   on it. */
 .graphWindow {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  overflow: hidden;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--xl-radius-surface);
   background-color: var(--dsw-alias-bg-module-platform);
   background-image: radial-gradient(var(--dsw-alias-border-l3) 1px, transparent 1.4px);
   background-repeat: repeat;
@@ -227,6 +223,34 @@
 /* Inline SVGs sit on the text baseline; block removes the phantom gap. */
 .graphScroll svg {
   display: block;
+}
+
+/* Resizable page block (ResizableBlock): the frame of every block on every
+   page over a scroll box whose height the bottom strip controls. Border-box,
+   so the height a drag reads off the layout is the height it sets. The frame
+   paints no background of its own: the sticky heads inside name the page
+   colour, and the topology window keeps its platform surface. */
+.block {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  box-sizing: border-box;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--xl-radius-surface);
+}
+
+.blockBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Inset for blocks whose rows carry no padding of their own (the agent
+   browser, workflow cards, node detail, and artifact board). */
+.blockPad {
+  padding: 8px 10px;
 }
 
 /* Bottom resize strip shared by every resizable window region. */
@@ -559,8 +583,7 @@
    never crosses the first row and adds no layout height. */
 .runHead,
 .timelineHead,
-.sessionHead,
-.tlTokensHead {
+.sessionHead {
   font-size: var(--xl-font-meta);
   font-weight: 500;
   color: var(--dsw-alias-label-secondary);
@@ -604,16 +627,15 @@
 }
 
 /* Sliding window: caps the run table's height so the boards below stay
-   reachable without scrolling past every row. The sticky header pins to
-   the window's own scrollport and rows slide under it; shorter lists just
+   reachable without scrolling past every row — now the resizable block's
+   content-sized cap, or the height the user drags. The sticky header pins
+   to the block's own scrollport and rows slide under it; shorter lists just
    size to content, so few-run views are unchanged. */
 .runWindow {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
-  max-height: min(400px, 42vh);
-  overflow-y: auto;
 }
 
 /* One-line count under the window, so a bounded list reads as bounded. */
@@ -752,7 +774,7 @@
   box-shadow: inset 0 0 0 1.5px var(--dsw-alias-state-idle-primary);
 }
 
-/* Catalog: the agent browser (rail of nav cards + prompt code panel) and the workflow card list. */
+/* Catalog: the agent tile grid and the workflow card list. */
 .catalogList {
   display: flex;
   flex-direction: column;
@@ -762,179 +784,115 @@
   list-style: none;
 }
 
-/* Subagent browser: fixed rail of navigation cards plus a bordered prompt window. */
+/* Subagent block body: a grid of square tiles that wraps by the block's
+   width. The block sizes to the grid (no opening height) and scrolls once
+   the tiles outgrow the content cap; a prompt opens in a dialog instead of
+   a panel inside the block. */
 .agentBrowser {
-  --xl-agent-window: 384px;
-  display: flex;
-  gap: 10px;
-  align-items: stretch;
+  display: block;
   min-width: 0;
 }
 
-.agentRail {
-  flex: 0 0 216px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: var(--xl-agent-window);
+.agentGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px;
   margin: 0;
   padding: 0;
-  overflow-y: auto;
   list-style: none;
 }
 
-/* Navigation card: hairline edge; hover lifts only the edge tone and adds
-   the veil (no translate, so the rail never jitters); the active card takes
-   the accent tint and a leading accent bar. */
-.agentCard {
+.agentTileItem {
+  min-width: 0;
+}
+
+/* Tile: a square card centring its glyph chip, name, and description. The
+   name and description clamp to two lines so the square never overflows.
+   Hover lifts only the edge tone and adds the veil (no translate, so the
+   grid never jitters); the tile whose dialog is open takes the accent tint
+   and edge. */
+.agentTile {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  align-items: center;
+  gap: 4px;
   width: 100%;
-  padding: 10px 12px 9px;
-  text-align: left;
+  aspect-ratio: 1;
+  padding: 12px 10px 10px;
+  text-align: center;
   font: inherit;
   color: var(--dsw-alias-label-primary);
   background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--xl-radius-control);
+  border-radius: var(--xl-radius-surface);
   cursor: pointer;
-  transition: background-color var(--xl-ease), border-color var(--xl-ease), box-shadow var(--xl-ease);
+  transition: background-color var(--xl-ease), border-color var(--xl-ease);
 }
 
-.agentCard:hover {
+.agentTile:hover {
   background: var(--xl-hover);
   border-color: var(--dsw-alias-border-l3);
 }
 
-.agentCard:focus-visible {
+.agentTile:focus-visible {
   outline-offset: -2px;
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--xl-accent));
 }
 
-.agentCardActive,
-.agentCardActive:hover {
+.agentTileOpen,
+.agentTileOpen:hover {
   background: var(--xl-selected);
   border-color: var(--xl-selected-border);
-  box-shadow: inset 2px 0 0 var(--xl-accent);
 }
 
-/* The card glyph rides in a small rounded chip so each card leads with a
-   recognisable mark; the chip keeps a step more fill than the card so it
+/* The tile glyph rides in a rounded chip so each tile leads with a
+   recognisable mark; the chip keeps a step more fill than the tile so it
    survives the hover veil. */
-.agentCardIcon {
+.agentTileIcon {
   box-sizing: content-box;
+  display: inline-flex;
   flex: none;
-  align-self: flex-start;
-  padding: 3px;
+  padding: 6px;
   margin-bottom: 2px;
   color: var(--dsw-alias-label-secondary);
   background: var(--xl-pressed);
-  border-radius: 6px;
+  border-radius: 9px;
   transition: color var(--xl-ease), background-color var(--xl-ease);
 }
 
-.agentCardActive .agentCardIcon {
+.agentTileGlyph {
+  display: block;
+}
+
+.agentTileOpen .agentTileIcon {
   color: var(--xl-accent);
   background: color-mix(in srgb, var(--xl-accent) 14%, transparent);
 }
 
-.agentCardName {
+.agentTileName {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   font-weight: 510;
-  overflow-wrap: break-word;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
-.agentCardDesc {
+.agentTileDesc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: var(--xl-font-meta);
+  line-height: 1.25;
   color: var(--dsw-alias-label-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* Prompt panel: a bordered code window with a title bar and a monospace body. */
-.agentDetail {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  height: var(--xl-agent-window);
-  overflow: hidden;
-  background: var(--dsw-alias-bg-layer-2);
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--xl-radius-surface);
-}
-
-.agentDetailHead {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2);
-  background: var(--xl-pressed);
-}
-
-.agentDetailTitle {
-  overflow: hidden;
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  font-weight: 510;
-  color: var(--dsw-alias-label-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agentDetailMeta {
-  flex: none;
-  font-size: var(--xl-font-meta);
-  color: var(--dsw-alias-label-secondary);
-}
-
-.agentPromptBody {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 14px;
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: 1.6;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.agentPromptBody div {
-  min-height: 1.6em;
-  white-space: pre-wrap;
-  overflow-wrap: break-word;
-}
-
-.agentPromptHeadingLine {
-  font-weight: 510;
-  color: var(--xl-accent);
-}
-
-.agentPromptDirective {
-  color: var(--dsw-alias-label-primary);
-}
-
-.agentPromptText {
-  color: var(--dsw-alias-label-secondary);
-}
-
-.agentPromptEmpty {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  color: var(--dsw-alias-label-secondary);
-  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 /* Workflow card: a list card with the same edge, hover, and selection
-   language as the agent cards. */
+   language as the agent tiles. */
 .catalogCard {
   padding: 8px 12px;
   background: var(--dsw-alias-bg-layer-2);
@@ -990,6 +948,28 @@
 .catalogCardMeta {
   flex-shrink: 0;
   font-size: var(--xl-font-meta);
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Block title of the timeline block on the artifacts page. */
+.timelineTitle {
+  padding: 0 10px;
+  font-size: var(--xl-font-meta);
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* One run's timeline content inside that block: the summary line above the
+   node axis. */
+.timelineRun {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.timelineRunEmpty {
+  padding: 0 10px;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
   color: var(--dsw-alias-label-secondary);
 }
 
@@ -1075,103 +1055,6 @@
   white-space: nowrap;
 }
 
-/* Token usage block under the timeline axis: one row per node that
-   consumed tokens — the four provider buckets plus their sum — and a
-   run-total foot. The header mirrors the row grid so column edges line
-   up, like the runs table above. */
-.tlTokens {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 12px;
-  border-top: 1px solid var(--dsw-alias-border-l2);
-}
-
-.tlTokensTitle {
-  padding: 0 10px;
-  font-size: var(--xl-font-meta);
-  font-weight: 500;
-  color: var(--dsw-alias-label-secondary);
-}
-
-.tlTokensHead,
-.tlTokensRow,
-.tlTokensFoot {
-  display: grid;
-  /* Flexible tracks: the 48px floor is a minimum, not a fixed width, so the
-     five numeric columns shrink before the table can overflow. */
-  grid-template-columns: minmax(0, 1fr) repeat(5, minmax(48px, 1fr));
-  gap: 10px;
-  padding: 0 10px;
-}
-
-.tlTokensHead {
-  position: sticky;
-  top: 0;
-  z-index: 3;
-  padding-bottom: 4px;
-  margin-bottom: -4px;
-  background-position: 0 calc(100% - 4px);
-}
-
-.tlTokensList {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0;
-  margin: 0;
-  list-style: none;
-}
-
-.tlTokensRow {
-  min-height: 26px;
-  align-items: center;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  border-radius: var(--xl-radius-control);
-  transition: background-color var(--xl-ease);
-}
-
-.tlTokensRow:hover {
-  background: var(--xl-hover);
-}
-
-.tlTokensId {
-  overflow: hidden;
-  font-family: var(--ds-font-family-code);
-  color: var(--dsw-alias-label-primary);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tlTokensNum {
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-secondary);
-  text-align: right;
-  white-space: nowrap;
-}
-
-.tlTokensFoot {
-  padding-top: 6px;
-  border-top: 1px solid var(--dsw-alias-border-l2);
-}
-
-.tlTokensFootLabel {
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  font-weight: 510;
-  color: var(--dsw-alias-label-primary);
-}
-
-.tlTokensFootNum {
-  font-family: var(--ds-font-family-code);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  font-weight: 510;
-  font-variant-numeric: tabular-nums;
-  color: var(--dsw-alias-label-primary);
-  text-align: right;
-  white-space: nowrap;
-}
 
 /* Artifacts page: one selectable row per run session plus a per-row delete.
    The header mirrors the row layout — a five-column label grid over the
@@ -1570,10 +1453,9 @@
   .tab,
   .runRowButton,
   .sessionRowButton,
-  .agentCard,
-  .agentCardIcon,
+  .agentTile,
+  .agentTileIcon,
   .catalogCard,
-  .tlTokensRow,
   .columnResizeHandle::after,
   .chatColumnAction {
     transition: none;

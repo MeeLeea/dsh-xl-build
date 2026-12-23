@@ -682,6 +682,7 @@ class WorkflowRun<P> {
         }
         await this.recordSettlement(node, frame, handoff, round, attempt)
         const usage = usageSink.read()
+        const models = usageSink.readModels()
         await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
           runId: this.runId,
           nodeId: node.id,
@@ -693,6 +694,7 @@ class WorkflowRun<P> {
           round,
           attempt,
           ...usage !== undefined ? { usage } : {},
+          ...models.length > 0 ? { models } : {},
         }))
         // Persist the output payload so a later retry can restore it; a
         // failed write degrades that retry to re-execution, never this run.
@@ -718,6 +720,7 @@ class WorkflowRun<P> {
         if (decision === undefined) {
           scope.statuses.set(node.id, 'cancelled')
           const usage = usageSink.read()
+          const models = usageSink.readModels()
           await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
             runId: this.runId,
             nodeId: node.id,
@@ -728,6 +731,7 @@ class WorkflowRun<P> {
             round,
             attempt,
             ...usage !== undefined ? { usage } : {},
+            ...models.length > 0 ? { models } : {},
           }))
           return
         }
@@ -735,6 +739,7 @@ class WorkflowRun<P> {
           scope.statuses.set(node.id, 'failed')
           scope.firstFailure ??= { errorClass: failure.errorClass, message: failure.message }
           const usage = usageSink.read()
+          const models = usageSink.readModels()
           await this.record(XL_EVENTS.nodeEnd, nodeEndRecord({
             runId: this.runId,
             nodeId: node.id,
@@ -745,6 +750,7 @@ class WorkflowRun<P> {
             round,
             attempt,
             ...usage !== undefined ? { usage } : {},
+            ...models.length > 0 ? { models } : {},
           }))
           await this.transferError(scope, node, failure.message)
           return
@@ -1057,6 +1063,7 @@ class WorkflowRun<P> {
     // failed record never fails the node.
     const readProgress = this.options.services.readNodeProgress
     const readUsage = this.options.services.readNodeUsage
+    const readModel = this.options.services.readNodeModel
     const budget = this.options.limits.previewBudgetBytes ?? NODE_PREVIEW_BUDGET_BYTES
     let queue: Promise<void> = Promise.resolve()
     let lastSnapshot = ''
@@ -1116,6 +1123,16 @@ class WorkflowRun<P> {
           if (usage !== undefined) usageSink.add(usage)
         } catch {
           // One bad usage read never fails the node.
+        }
+      }
+      // The model route joins the same fold, so the record names what the
+      // node's tokens were spent on. Best-effort, like the usage read.
+      if (readModel !== undefined) {
+        try {
+          const model = readModel(execution.childId)
+          if (model !== undefined) usageSink.addModel(model)
+        } catch {
+          // One bad model read never fails the node.
         }
       }
     }

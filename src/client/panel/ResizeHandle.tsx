@@ -1,9 +1,11 @@
 /**
- * Bottom-edge drag handle of a resizable window region: pointer drag grows and
- * shrinks the region's pixel height between inclusive bounds, and Arrow/Page/
- * Home/End keys do the same for keyboard users. `role="separator"` with
- * `aria-valuenow/min/max` exposes the control and its value to assistive tech.
- */
+* Bottom-edge drag handle of a resizable window region: pointer drag grows and
+* shrinks the region's pixel height between inclusive bounds, and Arrow/Page/
+* Home/End keys do the same for keyboard users. `role="separator"` with
+* `aria-valuenow/min/max` exposes the control and its value to assistive tech.
+ * A region that sizes to its content supplies `measure`, so a drag starts from
+ * the height on screen; `onReset` answers a double-click on the strip.
+*/
 import { useCallback, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react'
 import css from './panel.module.css'
@@ -25,6 +27,16 @@ export interface ResizeHandleProps {
   readonly max: number
   /** Reports the next clamped height. */
   readonly onChange: (height: number) => void
+  /** Tooltip naming the gesture; the strip has no visible text of its own. */
+  readonly title?: string | undefined
+  /**
+   * Height of the resized region at drag start, read off the layout. A region
+   * that sizes to its content carries no height of its own, so the drag starts
+   * from what is on screen instead of `value`.
+   */
+  readonly measure?: (() => number) | undefined
+  /** Reports a double-click on the strip: the region's owner restores its opening height. */
+  readonly onReset?: (() => void) | undefined
 }
 
 /** Clamp to the inclusive bounds, rounding to whole pixels. */
@@ -38,7 +50,7 @@ function clamp(raw: number, min: number, max: number): number {
  * @returns the separator-styled drag strip.
  */
 export function ResizeHandle(props: ResizeHandleProps): ReactNode {
-  const { ariaLabel, value, min, max, onChange } = props
+  const { ariaLabel, value, min, max, onChange, title, measure, onReset } = props
   const drag = useRef<{ pointerId: number, startY: number, startValue: number } | undefined>(undefined)
   const [dragging, setDragging] = useState(false)
 
@@ -49,7 +61,7 @@ export function ResizeHandle(props: ResizeHandleProps): ReactNode {
     // preventDefault also suppresses the implicit mousedown focus, so focus
     // explicitly: Arrow/Page/Home/End keep working right after a mouse grab.
     event.currentTarget.focus()
-    drag.current = { pointerId: event.pointerId, startY: event.clientY, startValue: value }
+    drag.current = { pointerId: event.pointerId, startY: event.clientY, startValue: measure?.() ?? value }
     setDragging(true)
     // Pointer capture keeps the drag alive after the cursor leaves the strip;
     // environments without it simply stop at the boundary.
@@ -60,7 +72,7 @@ export function ResizeHandle(props: ResizeHandleProps): ReactNode {
         // Capture is advisory; losing it only shortens the drag.
       }
     }
-  }, [value])
+  }, [value, measure])
 
   const onPointerMove = useCallback((event: PointerEvent<HTMLDivElement>): void => {
     const state = drag.current
@@ -98,11 +110,13 @@ export function ResizeHandle(props: ResizeHandleProps): ReactNode {
       aria-valuenow={value}
       aria-valuemin={min}
       aria-valuemax={max}
+      title={title}
       tabIndex={0}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerEnd}
       onPointerCancel={onPointerEnd}
+      onDoubleClick={onReset}
       onKeyDown={onKeyDown}
     />
   )

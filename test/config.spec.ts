@@ -30,6 +30,7 @@ describe('Config', () => {
       artifactIndexMaxBytes: 64_000,
       keepScratch: false,
       artifactAttemptHistory: 1,
+      fileViewWriteMaxBytes: 8_388_608,
     })
   })
 

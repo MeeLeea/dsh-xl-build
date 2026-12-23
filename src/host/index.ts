@@ -27,7 +27,9 @@ import type { AgentSpec } from './agents/spec.ts'
 import { createCatalogPublisher, createCatalogSeeder, type CatalogPublisher } from './catalog.ts'
 import { createWorkflowCommand } from './commands/workflow.ts'
 import { Config } from './config.ts'
-import { XL_EVENTS, type NodeEndPayload, type NodeErrorPayload } from './events.ts'
+import { registerWriteRoute } from './file-view-write-route.ts'
+import { registerAgentYmlRoutes } from './agent-yml-route.ts'
+import { NodeModelSchema, NodeUsageSchema, XL_EVENTS, type NodeEndPayload, type NodeErrorPayload, type NodeModel, type NodeUsage } from './events.ts'
 import { isPathInside } from './paths.ts'
 import { createXlBuildProjection } from './projection.ts'
 import { titleRunRootSession, type SessionTitleFace } from './run-root-title.ts'
@@ -94,6 +96,33 @@ function turnOutlineDraft(view: ReadonlySessionData): { draft: string } | undefi
   const { draft } = value as { draft?: unknown }
   if (typeof draft !== 'string') return undefined
   return { draft }
+}
+
+/**
+ * Structural read of the host `tokenUsage` unit's state, which keeps the
+ * buckets under `totals` (only its client wire view is the bare buckets); a
+ * bare-bucket state reads too. Absent or malformed figures read undefined.
+ */
+export function nodeTokenUsage(view: ReadonlySessionData): NodeUsage | undefined {
+  const value = view.getState('tokenUsage')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { totals } = value as { totals?: unknown }
+  const parsed = NodeUsageSchema.safeParse(totals ?? value)
+  return parsed.success ? parsed.data : undefined
+}
+
+/**
+ * Structural read of the host `modelSelection` unit's state: the route the
+ * child's latest model request used. A child that reached no model request,
+ * an absent unit, or a malformed route reads undefined.
+ */
+export function nodeModelSelection(view: ReadonlySessionData): NodeModel | undefined {
+  const value = view.getState('modelSelection')?.value
+  if (typeof value !== 'object' || value === null) return undefined
+  const { lastUsed } = value as { lastUsed?: unknown }
+  if (typeof lastUsed !== 'object' || lastUsed === null) return undefined
+  const parsed = NodeModelSchema.safeParse(lastUsed)
+  return parsed.success ? parsed.data : undefined
 }
 
 /** Whether a Session's log already carries an agent or workflow catalog, as a fork or a reopened Session does. */
@@ -504,19 +533,22 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           try {
             const child = ctx.sessions.get(SessionId(childId))
             if (child === undefined) return undefined
-            const state = child.readonlyView().getState('tokenUsage')?.value
-            if (state === undefined || state === null || typeof state !== 'object') return undefined
-            const usage = state as { uncachedInputTokens?: unknown, cacheReadTokens?: unknown, cacheWriteTokens?: unknown, outputTokens?: unknown }
-            if (typeof usage.uncachedInputTokens !== 'number' || typeof usage.cacheReadTokens !== 'number'
-              || typeof usage.cacheWriteTokens !== 'number' || typeof usage.outputTokens !== 'number') return undefined
-            return {
-              uncachedInputTokens: usage.uncachedInputTokens,
-              cacheReadTokens: usage.cacheReadTokens,
-              cacheWriteTokens: usage.cacheWriteTokens,
-              outputTokens: usage.outputTokens,
-            }
+            return nodeTokenUsage(child.readonlyView())
           } catch {
             // Best-effort: one bad projection read skips this child's usage.
+            return undefined
+          }
+        },
+        // The model route one agent child's latest request used, from the
+        // modelSelection unit the agent loop registers. A host without the
+        // unit (or a child that never reached a model request) reads
+        // undefined and the node-end record omits models for that node.
+        readNodeModel: (childId) => {
+          try {
+            const child = ctx.sessions.get(SessionId(childId))
+            return child === undefined ? undefined : nodeModelSelection(child.readonlyView())
+          } catch {
+            // Best-effort: one bad projection read skips this child's model.
             return undefined
           }
         },
@@ -898,4 +930,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     }),
   })))
   ctx.effect(() => () => runner.disposeAll())
+
+  // The file viewer's edit mode saves through one version-guarded Host route.
+  // It needs the filesystem, sandbox policy and web server services, which only
+  // a Host that serves the web client provides, so the wiring is optional.
+  ctx.inject(['fs', 'webServer', 'sandboxPolicy'], (scope) => {
+    scope.effect(() => registerWriteRoute(scope, { maxBytes: config.fileViewWriteMaxBytes }), 'xl-build: file-view write route')
+    // The catalog page's agent editor reads and writes the definition files
+    // the registry loaded; the paths never come from the client.
+    scope.effect(() => registerAgentYmlRoutes(ctx, { registry }), 'xl-build: agent yml routes')
+  })
 }

@@ -66,6 +66,8 @@ export function buildCatalog(
         name: entry.spec.name,
         description: entry.spec.description,
         prompt: entry.spec.prompt,
+        file: entry.file,
+        origin: entry.origin,
       }]
       : []),
     workflows,

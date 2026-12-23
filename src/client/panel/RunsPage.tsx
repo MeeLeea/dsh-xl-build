@@ -1,9 +1,9 @@
 /**
  * Runs page: the run history table — one row per run, click to select —
- * above the selected run's topology window and node detail. The table sits
- * in a bounded sliding window (height-capped, scrolling inside itself with
- * the header pinned), so long histories never push the boards below out of
- * reach. The Mermaid export stays on this page, bound to the catalog entry
+ * above the selected run's topology window and node detail, each block drag
+ * resizable. The table sits in a sliding window that scrolls inside itself
+ * with the header pinned, so long histories never push the boards below out
+ * of reach. The Mermaid export stays on this page, bound to the catalog entry
  * of the selected run's workflow.
  */
 import type { ReactNode } from 'react'
@@ -16,7 +16,8 @@ import { ExportMermaid } from './ExportMermaid.tsx'
 import { EmptyState } from './EmptyState.tsx'
 import { NodeDetail } from './NodeDetail.tsx'
 import { RunStatus, askWaitingOf } from './RunStatus.tsx'
-import { ResizeHandle } from './ResizeHandle.tsx'
+import { GRAPH_WINDOW_DEFAULT_HEIGHT, GRAPH_WINDOW_MAX_HEIGHT, GRAPH_WINDOW_MIN_HEIGHT } from './graphWindow.ts'
+import { ResizableBlock } from './ResizableBlock.tsx'
 import { useGraphZoom } from './useGraphZoom.ts'
 import css from './panel.module.css'
 
@@ -35,13 +36,6 @@ export type RunsPageProps =
     readonly onSelectRun: (runId: string) => void
     /** Selects a topology node for the detail pane. */
     readonly onSelectNode: (nodeId: string) => void
-    /** Shared graph window height, in px. */
-    readonly graphHeight: number
-    /** Changes the shared graph window height. */
-    readonly onGraphHeightChange: (height: number) => void
-    /** Inclusive graph window height bounds, in px. */
-    readonly graphMinHeight: number
-    readonly graphMaxHeight: number
     /** Shared graph zoom scale. */
     readonly graphZoom: number
     /** Changes the shared graph zoom scale. */
@@ -132,43 +126,48 @@ export function RunsPage(props: RunsPageProps): ReactNode {
   const graphScrollRef = useGraphZoom(props.graphZoom, props.onGraphZoomChange)
   return (
     <>
-      <div className={css.runWindow}>
-        <div className={css.runHead}>
-          <span>{t('catalogWorkflowsHeading')}</span>
-          <span>{t('detailKeyStatus')}</span>
-          <span>{t('detailKeyId')}</span>
-          <span className={css.runHeadNum}>{t('detailKeyDuration')}</span>
-          <span className={css.runHeadNum}>{t('colMemory')}</span>
-          <span className={css.runHeadNum}>{t('artifactsHeading')}</span>
-        </div>
-        <ul className={css.runList} aria-label={t('runsListAria')}>
-          {view.runs.map((candidate) => (
-            <li key={candidate.runId} className={css.runRow}>
-              <button
-                type="button"
-                className={candidate.runId === run.runId ? `${css.runRowButton} ${css.runRowActive}` : css.runRowButton}
-                aria-current={candidate.runId === run.runId ? 'true' : undefined}
-                aria-label={t('runRowAria', { id: candidate.runId.slice(0, 8) })}
-                onClick={() => { props.onSelectRun(candidate.runId) }}
-              >
-                <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
-                <RunStatus status={candidate.status} waiting={askWaitingOf(candidate)}>
-                  {t(RUN_STATUS_KEYS[candidate.status])}
-                  {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
-                </RunStatus>
-                <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
-                <span className={`${css.runCell} ${css.runCellNum}`}>
-                  {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
-                </span>
-                <span className={`${css.runCell} ${css.runCellNum}`}>
-                  {candidate.memoryBytes !== undefined ? t('byteSize', { bytes: candidate.memoryBytes }) : '—'}
-                </span>
-                <span className={`${css.runCell} ${css.runCellNum}`}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </div>
+      <ResizableBlock
+        id="runs.table"
+        ariaLabel={t('resizeBlock', { name: t('runsListAria') })}
+        hint={t('resizeBlockHint')}
+        bodyClassName={css.runWindow}
+      >
+          <div className={css.runHead}>
+            <span>{t('catalogWorkflowsHeading')}</span>
+            <span>{t('detailKeyStatus')}</span>
+            <span>{t('detailKeyId')}</span>
+            <span className={css.runHeadNum}>{t('detailKeyDuration')}</span>
+            <span className={css.runHeadNum}>{t('colMemory')}</span>
+            <span className={css.runHeadNum}>{t('artifactsHeading')}</span>
+          </div>
+          <ul className={css.runList} aria-label={t('runsListAria')}>
+            {view.runs.map((candidate) => (
+              <li key={candidate.runId} className={css.runRow}>
+                <button
+                  type="button"
+                  className={candidate.runId === run.runId ? `${css.runRowButton} ${css.runRowActive}` : css.runRowButton}
+                  aria-current={candidate.runId === run.runId ? 'true' : undefined}
+                  aria-label={t('runRowAria', { id: candidate.runId.slice(0, 8) })}
+                  onClick={() => { props.onSelectRun(candidate.runId) }}
+                >
+                  <span className={`${css.runCell} ${css.runCellId}`}>{candidate.workflowId}</span>
+                  <RunStatus status={candidate.status} waiting={askWaitingOf(candidate)}>
+                    {t(RUN_STATUS_KEYS[candidate.status])}
+                    {askWaitingOf(candidate) ? ` ${t('askWaitingTail')}` : ''}
+                  </RunStatus>
+                  <span className={`${css.runCell} ${css.runCellId}`}>{candidate.runId.slice(0, 8)}</span>
+                  <span className={`${css.runCell} ${css.runCellNum}`}>
+                    {candidate.totalDurationMs !== undefined ? t('durationValue', { ms: candidate.totalDurationMs }) : '—'}
+                  </span>
+                  <span className={`${css.runCell} ${css.runCellNum}`}>
+                    {candidate.memoryBytes !== undefined ? t('byteSize', { bytes: candidate.memoryBytes }) : '—'}
+                  </span>
+                  <span className={`${css.runCell} ${css.runCellNum}`}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+      </ResizableBlock>
       <div className={css.runWindowCaption}>
         <span>{t('runCountCaption', { count: view.runs.length })}</span>
       </div>
@@ -183,37 +182,45 @@ export function RunsPage(props: RunsPageProps): ReactNode {
           />
         )}
       </div>
-      <div className={css.graphWindow} style={{ height: props.graphHeight }}>
-        <div className={css.graphScroll} ref={graphScrollRef}>
-          <WorkflowGraph
-            layout={layout}
-            zoom={props.graphZoom}
-            ariaLabel={t('topologyAriaLabel')}
-            truncatedMark={t('truncatedMark')}
-            nodeAriaLabel={(node, status) => t('graphNodeAria', {
-              id: node.id,
-              kind: node.kind,
-              status: status === undefined ? t('runStatus.idle') : t(NODE_STATUS_KEYS[status]),
-            })}
-            nodeStatuses={nodeStatusesOf(run)}
-            edgeStates={edgeStatesOf(run)}
-            selectedNodeId={selected?.nodeId}
-            onSelectNode={props.onSelectNode}
-          />
-        </div>
-        <ResizeHandle
-          ariaLabel={t('resizeGraph')}
-          value={props.graphHeight}
-          min={props.graphMinHeight}
-          max={props.graphMaxHeight}
-          onChange={props.onGraphHeightChange}
+      <ResizableBlock
+        id="graph"
+        ariaLabel={t('resizeGraph')}
+        hint={t('resizeBlockHint')}
+        defaultHeight={GRAPH_WINDOW_DEFAULT_HEIGHT}
+        minHeight={GRAPH_WINDOW_MIN_HEIGHT}
+        maxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+        className={css.graphWindow}
+        bodyClassName={css.graphScroll}
+        bodyRef={graphScrollRef}
+      >
+        <WorkflowGraph
+          layout={layout}
+          zoom={props.graphZoom}
+          ariaLabel={t('topologyAriaLabel')}
+          truncatedMark={t('truncatedMark')}
+          nodeAriaLabel={(node, status) => t('graphNodeAria', {
+            id: node.id,
+            kind: node.kind,
+            status: status === undefined ? t('runStatus.idle') : t(NODE_STATUS_KEYS[status]),
+          })}
+          nodeStatuses={nodeStatusesOf(run)}
+          edgeStates={edgeStatesOf(run)}
+          selectedNodeId={selected?.nodeId}
+          onSelectNode={props.onSelectNode}
         />
-      </div>
+      </ResizableBlock>
 
       <div className={css.heading}>{t('detailHeading')}</div>
-      {selected === undefined
-        ? <EmptyState>{t('noNodeSelected')}</EmptyState>
-        : <NodeDetail node={selected} t={t} onOpen={props.openArtifact} />}
+      <ResizableBlock
+        id="runs.detail"
+        ariaLabel={t('resizeBlock', { name: t('detailHeading') })}
+        hint={t('resizeBlockHint')}
+        bodyClassName={css.blockPad}
+      >
+        {selected === undefined
+          ? <EmptyState>{t('noNodeSelected')}</EmptyState>
+          : <NodeDetail node={selected} t={t} onOpen={props.openArtifact} />}
+      </ResizableBlock>
     </>
   )
 }

@@ -135,16 +135,17 @@ describe('ArtifactColumn', () => {
     />)
 
     // Retention precedes the occurrence: nothing renders until the reference exists.
-    await waitFor(() => { expect(container.querySelector('[data-factory="artifact-view"]')).not.toBeNull() })
+    await waitFor(() => { expect(container.querySelector('[data-factory="xl-build.file-view"]')).not.toBeNull() })
     expect(retain).toHaveBeenCalledExactlyOnceWith('session-1')
     expect(references[0]?.released).toBe(false)
     // The occurrence sits inside the Session binding of the retained reference.
-    expect(container.querySelector('[data-session="session-1"] [data-factory="artifact-view"]')?.textContent).toBe(ADDRESS)
+    expect(container.querySelector('[data-session="session-1"] [data-factory="xl-build.file-view"]')?.textContent).toBe(ADDRESS)
     expect(renderFactorySlot).toHaveBeenCalledTimes(1)
-    const [name, input] = renderFactorySlot.mock.calls[0]! as [string, { address: string, onClose: () => void }]
-    expect(name).toBe('artifact-view')
+    const [name, input] = renderFactorySlot.mock.calls[0]! as [string, { address: string, onClose?: () => void }]
+    expect(name).toBe('xl-build.file-view')
     expect(input.address).toBe(ADDRESS)
-    expect(typeof input.onClose).toBe('function')
+    // The column header owns closing; the embedded viewer hides its own button.
+    expect(input.onClose).toBeUndefined()
 
     unmount()
     expect(references[0]?.released).toBe(true)
@@ -232,7 +233,7 @@ describe('WorkflowPanel artifact wiring', () => {
     expect(screen.getByRole('tab', { name: zh.tabArtifacts }).getAttribute('aria-selected')).toBe('true')
     expect(retain).toHaveBeenCalledExactlyOnceWith('session-1')
     await waitFor(() => {
-      expect(column.querySelector('[data-session="session-1"] [data-factory="artifact-view"]')?.textContent).toBe(ADDRESS)
+      expect(column.querySelector('[data-session="session-1"] [data-factory="xl-build.file-view"]')?.textContent).toBe(ADDRESS)
     })
     expect(references[0]?.released).toBe(false)
 

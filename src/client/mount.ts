@@ -10,9 +10,9 @@
  * needs.
  *
  * Artifact links open inside the board: the panel's artifact column retains
- * the Session the address names and embeds the standalone document viewer (the
- * `artifact-view` Component Factory of the dsh-artifact-viewer plugin) beside
- * the pages, so the board keeps the center column.
+ * the Session the address names and embeds this plugin's own file viewer (the
+ * `xl-build.file-view` Component Factory, mounted by applyViewer) beside the
+ * pages, so the board keeps the center column.
  *
  * It also opens the ws-side optional-services scope from apply: the
  * workspace picker tab and the side conversations it opens in the right
@@ -39,6 +39,7 @@ import { XlBuildConversationSlotPanel, type XlBuildColumnWorkspaceItem } from '.
 import { WorkflowPanel, type XlBuildInjected } from './panel/WorkflowPanel.tsx'
 import { parseXlBuildView, type WireSource, type XlBuildView, type XlBuildWire } from './wire.ts'
 import { registerWsSide, WS_SIDE_INJECT } from './wsside/mount.ts'
+import { applyViewer } from './viewer/index.ts'
 
 /** The main-panel key the sidebar row navigates to. */
 export const PANEL_ID = 'xl-build' as MainPanelId
@@ -69,7 +70,7 @@ interface XlBuildWorkspacesFace {
 }
 
 /** Client services the xl-build UI injects. */
-export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces']
+export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces', 'remote', 'remote.workspaceFiles', 'resources']
 
 /** Sidebar row order: agent-multi occupies 30, builtins stay clear of both. */
 const PANEL_ORDER = 40
@@ -424,6 +425,7 @@ function registerAskSubmit(ctx: ClientContext): void {
  */
 function registerUi(ctx: ClientContext): void {
   registerAskSubmit(ctx)
+  applyViewer(ctx)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'client-ui-xl-build: dictionaries')
   const t = ctx.locale.bind(NS)
   ctx.effect(() => ctx.inputTriggers.registerSource(createMentionSource({

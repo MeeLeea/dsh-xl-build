@@ -25,6 +25,7 @@ import {
   NodeErrorClassSchema,
   NodeErrorRecordSchema,
   NodeInputRecordSchema,
+  NodeModelSchema,
   NodeStartRecordSchema,
   NodeStatusSchema,
   NodeUsageSchema,
@@ -66,6 +67,8 @@ const NodeStateSchema = z.object({
   artifacts: z.array(ArtifactRefSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelSchema).optional(),
   /** Pending ask questions this node's activation relayed; present while an answer is awaited, cleared on settle. */
   askWaiting: z.object({
     round: z.number().int().nonnegative(),
@@ -148,6 +151,8 @@ const NodeViewSchema = z.object({
   artifacts: z.array(ArtifactRefSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelSchema).optional(),
   /** Pending ask questions this node's activation relayed; present while an answer is awaited. */
   askWaiting: z.object({
     round: z.number().int().nonnegative(),
@@ -377,6 +382,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
         artifacts: parsed.data.artifacts,
         outputDigest: parsed.data.outputDigest,
         ...parsed.data.usage !== undefined ? { usage: parsed.data.usage } : {},
+        ...parsed.data.models !== undefined ? { models: parsed.data.models } : {},
       })))
     }
     case XL_EVENTS.nodeError: {
@@ -494,6 +500,7 @@ export function buildXlBuildView(
           ...node.error !== undefined ? { error: node.error } : {},
           ...node.durationMs !== undefined ? { durationMs: node.durationMs } : {},
           ...node.usage !== undefined ? { usage: node.usage } : {},
+          ...node.models !== undefined ? { models: node.models } : {},
           ...node.askWaiting !== undefined ? { askWaiting: node.askWaiting } : {},
         }
       }),

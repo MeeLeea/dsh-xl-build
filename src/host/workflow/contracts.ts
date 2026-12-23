@@ -13,7 +13,7 @@ import type { PluginRecordMap } from '@deepseek-ai/dsh-session/types'
 import type { AgentRunner } from '../agents/run.ts'
 import type { AgentSpec } from '../agents/spec.ts'
 import type { ArtifactHandoffMode } from '../config.ts'
-import type { ArtifactRef, HandoffFile, NodeErrorClass, NodeUsage, XlEventType } from '../events.ts'
+import type { ArtifactRef, HandoffFile, NodeErrorClass, NodeModel, NodeUsage, XlEventType } from '../events.ts'
 import type { AgentAskAnswer, AgentAskQuestion } from './ask-protocol.ts'
 import type { ArtifactDeclaration } from './artifacts.ts'
 import type { WorkflowDocument, WorkflowNode } from './domain.ts'
@@ -262,6 +262,12 @@ export interface WorkflowRunServices<P> {
    * disables per-node token accounting (the host has no usable source).
    */
   readonly readNodeUsage?: (childId: string) => NodeUsage | undefined
+  /**
+   * Read the model route one agent child's latest model request used, by its
+   * session id; undefined leaves the node's model blank (the host has no
+   * modelSelection unit, or the child never reached a model request).
+   */
+  readonly readNodeModel?: (childId: string) => NodeModel | undefined
   /**
    * Relay one ask round to the run initiator's user and wait for the answers.
    * The request carries the asking run/node/round, so the host can register

@@ -59,10 +59,24 @@ describe('parseXlBuildView', () => {
       catalog,
       runs: [{ ...validRun, nodes: [{ ...nodes[0], usage: undefined }] }],
     })
-    expect(legacy?.runs[0]?.nodes[0]?.usage).toBeUndefined()
+   expect(legacy?.runs[0]?.nodes[0]?.usage).toBeUndefined()
+ })
+
+  it('keeps a node model route and omits it for legacy nodes', () => {
+    const models = [{ provider: 'deepseek', model: 'deepseek-chat' }, { provider: 'openai', model: 'gpt-x', reasoningEffort: 'high' }]
+    const node = {
+      nodeId: 'n1', kind: 'agent', attempt: 1, status: 'completed', startedAt: 0,
+      inputPreview: '', inputTruncated: false, outputPreview: '', outputTruncated: false,
+      artifacts: [], durationMs: 7, models,
+    }
+    expect(parseXlBuildView({ catalog, runs: [{ ...validRun, nodes: [node] }] })?.runs[0]?.nodes[0]?.models).toEqual(models)
+    // A legacy host omits the key entirely rather than sending an empty route list.
+    const legacyNode = Object.fromEntries(Object.entries(node).filter(([key]) => key !== 'models'))
+    const legacy = parseXlBuildView({ catalog, runs: [{ ...validRun, nodes: [legacyNode] }] })
+    expect(legacy?.runs[0]?.nodes[0]).not.toHaveProperty('models')
   })
 
-  it('falls back to an empty catalog while keeping valid runs', () => {
+ it('falls back to an empty catalog while keeping valid runs', () => {
     const view = parseXlBuildView({ catalog: { agents: 'nope' }, runs: [validRun] })
     expect(view?.catalog).toEqual({ agents: [], workflows: [] })
     expect(view?.runs).toHaveLength(1)

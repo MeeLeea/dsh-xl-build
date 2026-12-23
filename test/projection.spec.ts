@@ -92,7 +92,19 @@ const NODE_END_WITH_USAGE = (
 ): TestRecord => ({
   type: XL_EVENTS.nodeEnd,
   seq,
-  data: { ...NODE_END(runId, nodeId, seq).data, usage },
+ data: { ...NODE_END(runId, nodeId, seq).data, usage },
+})
+
+/** A node-end record that tags the model routes the node's activations ran on. */
+const NODE_END_WITH_MODELS = (
+  runId: string,
+  nodeId: string,
+  models: { provider: string, model: string, reasoningEffort?: string }[],
+  seq: number,
+): TestRecord => ({
+  type: XL_EVENTS.nodeEnd,
+  seq,
+  data: { ...NODE_END(runId, nodeId, seq).data, models },
 })
 
 const RUN_END = (runId: string, seq: number): TestRecord => ({
@@ -120,10 +132,30 @@ describe('xlBuild projection fold', () => {
       NODE_END('r2', 'n1', 3),
       RUN_END('r2', 4),
     ])
-    expect(buildXlBuildView(legacy, OPTIONS).runs[0]?.nodes[0]).not.toHaveProperty('usage')
+   expect(buildXlBuildView(legacy, OPTIONS).runs[0]?.nodes[0]).not.toHaveProperty('usage')
+ })
+
+  it('carries node model routes into state and view and omits them for legacy records', () => {
+    const models = [{ provider: 'deepseek', model: 'deepseek-chat' }, { provider: 'openai', model: 'gpt-x', reasoningEffort: 'high' }]
+    const state = fold([
+      RUN_START('r1', 1),
+      NODE_START('r1', 'n1', 2),
+      NODE_END_WITH_MODELS('r1', 'n1', models, 3),
+      RUN_END('r1', 4),
+    ])
+    expect(buildXlBuildView(state, OPTIONS).runs[0]?.nodes[0]?.models).toEqual(models)
+
+    // Legacy node-end records keep the field absent, not null.
+    const legacy = fold([
+      RUN_START('r2', 1),
+      NODE_START('r2', 'n1', 2),
+      NODE_END('r2', 'n1', 3),
+      RUN_END('r2', 4),
+    ])
+    expect(buildXlBuildView(legacy, OPTIONS).runs[0]?.nodes[0]).not.toHaveProperty('models')
   })
 
-  it('carries the run-root session id from the record into the run view', () => {
+ it('carries the run-root session id from the record into the run view', () => {
     const state = fold([
       RUN_START_TAGGED('r1', 'run-root-9', 1),
       NODE_START('r1', 'n1', 2),

@@ -36,6 +36,18 @@ const NodeErrorViewSchema = z.object({
   refusal: z.enum(['not-retryable-class', 'attempts-exhausted']).optional(),
 })
 
+/** One model route a node's agent activations ran on, as the panel receives it. */
+export type XlBuildNodeModelView = z.infer<typeof NodeModelViewSchema>
+
+const NodeModelViewSchema = z.object({
+  /** The provider that served the requests. */
+  provider: z.string(),
+  /** The provider's model id. */
+  model: z.string(),
+  /** The reasoning effort the requests ran with, when the provider offers one. */
+  reasoningEffort: z.string().optional(),
+})
+
 /** Token usage one node consumed, as the panel receives it. */
 export type XlBuildNodeUsageView = z.infer<typeof NodeUsageViewSchema>
 
@@ -91,6 +103,8 @@ const NodeViewSchema = z.object({
   artifacts: z.array(ArtifactViewSchema),
   /** Token usage the node's activations consumed; absent on pre-upgrade records and usage-less hosts. */
   usage: NodeUsageViewSchema.optional(),
+  /** Model routes the node's activations ran on, deduplicated in first-use order; absent on pre-upgrade records and model-less nodes. */
+  models: z.array(NodeModelViewSchema).optional(),
   /** Pending ask questions this node relayed; present while an answer is awaited. */
   askWaiting: AskWaitingViewSchema.optional(),
 })
@@ -155,6 +169,10 @@ const CatalogSchema = z.object({
     description: z.string(),
     /** Full system prompt shown on the catalog page; absent on pre-upgrade records. */
     prompt: z.string().optional(),
+    /** Definition file name inside its agents directory; absent on pre-upgrade records. */
+    file: z.string().optional(),
+    /** Which agents directory holds the file; absent on pre-upgrade records. */
+    origin: z.enum(['user', 'builtIn']).optional(),
   })),
   workflows: z.array(CatalogWorkflowViewSchema),
 })

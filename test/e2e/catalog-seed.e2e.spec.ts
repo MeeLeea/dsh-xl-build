@@ -126,7 +126,7 @@ describe('catalog seed e2e: a fresh session lists its agents before the first tu
       apply: async (scope: Context) => {
         await scope.sessionProjections.register(createXlBuildProjection(config))
         seedCatalogForNewSessions(scope, createCatalogPublisher({
-          registry: { listAgents: () => loadAgentDirectory(config.agentsDir) },
+          registry: { listAgents: () => loadAgentDirectory(config.agentsDir, 'user') },
           workflowsDir: config.workflowsDir,
         }))
       },

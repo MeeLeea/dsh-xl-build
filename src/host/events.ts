@@ -121,6 +121,10 @@ export const CatalogAgentSchema = z.object({
   description: z.string(),
   /** Full system prompt; absent on records persisted before it existed. */
   prompt: z.string().optional(),
+  /** Definition file name inside its agents directory; absent on pre-upgrade records. */
+  file: z.string().optional(),
+  /** Which agents directory holds the file; absent on pre-upgrade records. */
+  origin: z.enum(['user', 'builtIn']).optional(),
 })
 export type CatalogAgent = z.infer<typeof CatalogAgentSchema>
 
@@ -308,6 +312,20 @@ export const NodeUsageSchema = z.object({
 })
 export type NodeUsage = z.infer<typeof NodeUsageSchema>
 
+/**
+ * One model route an agent node's activation ran on, as its child Session
+ * recorded it on the header of its latest model request.
+ */
+export const NodeModelSchema = z.object({
+  /** The provider that served the request. */
+  provider: z.string().min(1),
+  /** The provider's model id. */
+  model: z.string().min(1),
+  /** The reasoning effort the request ran with, when the provider offers one. */
+  reasoningEffort: z.string().min(1).optional(),
+})
+export type NodeModel = z.infer<typeof NodeModelSchema>
+
 export const NodeEndRecordSchema = z.object({
   version: z.literal(1),
   runId: z.string(),
@@ -318,6 +336,8 @@ export const NodeEndRecordSchema = z.object({
   outputDigest: z.string(),
   /** Token usage the node's activations consumed; absent when the host reported none. */
   usage: NodeUsageSchema.optional(),
+  /** Model routes the node's activations ran on, deduplicated in first-use order; absent when the host reported none. */
+  models: z.array(NodeModelSchema).optional(),
   /** Handoff manifest of the node's settle; absent when handoff is off. */
   handoff: z.array(HandoffFileSchema).optional(),
   /** Loop round the settle belongs to; absent on records written before it existed. */

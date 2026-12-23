@@ -1,8 +1,9 @@
 /**
- * The xl-build main panel: an in-panel tab strip over four pages —
- * catalog, runs (topology + node detail), artifacts, and timeline — plus
+ * The xl-build main panel: an in-panel tab strip over three pages —
+ * catalog, runs (topology + node detail), and artifacts (run rows, the
+ * artifact board, and the selected run's timeline) — plus
  * the selection state shared across pages (active tab, run, node, and the
- * resizable window height). The panel is root-scoped and carries no Session
+ * resizable block heights). The panel is root-scoped and carries no Session
  * binding; it renders whatever the injected wire face currently exposes
  * and computes no run state of its own. The title row carries the active
  * page's icon actions on its right: the runs page's chat action embeds the
@@ -16,7 +17,7 @@
  * binding itself: it creates sessions beside the bound one and picks
  * another from the bound session's workspace, rebinding the column.
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
@@ -32,15 +33,9 @@ import { ColumnResizeHandle } from './ColumnResizeHandle.tsx'
 import { ConversationColumn } from './ConversationColumn.tsx'
 import type { XlBuildColumnWorkspacesFace } from './ConversationColumn.tsx'
 import { EmptyState } from './EmptyState.tsx'
+import { BlockHeightProvider, useBlockHeightStore } from './ResizableBlock.tsx'
 import { RunsPage } from './RunsPage.tsx'
-import { TimelinePage } from './TimelinePage.tsx'
 import css from './panel.module.css'
-
-/** Default topology window height, in px (four 84px nodes plus padding fit without overflow). */
-const GRAPH_WINDOW_DEFAULT_HEIGHT = 320
-/** Inclusive topology window height bounds, in px. */
-const GRAPH_WINDOW_MIN_HEIGHT = 140
-const GRAPH_WINDOW_MAX_HEIGHT = 640
 
 /** Default topology zoom scale (1:1 to the layout coordinates). */
 const GRAPH_ZOOM_DEFAULT = 1
@@ -61,6 +56,18 @@ interface ArtifactTarget {
   readonly sessionId: SessionId
   readonly address: string
 }
+
+/** Default prompt column width, in px (aligned with the artifact column's document width). */
+const PROMPT_COLUMN_DEFAULT_WIDTH = 560
+/** Inclusive prompt column width bounds, in px. */
+const PROMPT_COLUMN_MIN_WIDTH = 360
+const PROMPT_COLUMN_MAX_WIDTH = 960
+
+/**
+ * The agent system-prompt column loads on demand, so the CodeMirror editor
+ * stays out of the panel's startup chunk.
+ */
+const AgentPromptColumn = lazy(async () => ({ default: (await import('./AgentPromptColumn.tsx')).AgentPromptColumn }))
 
 /** How long an undefined projection reads as loading before it reports unavailable. */
 const PROJECTION_STALL_MS = 15000
@@ -117,7 +124,7 @@ export type WorkflowPanelProps =
   PropsLocale<'xl-build'>
 
 /** Page ids in tab order. */
-const TAB_ORDER = ['catalog', 'runs', 'artifacts', 'timeline'] as const
+const TAB_ORDER = ['catalog', 'runs', 'artifacts'] as const
 
 /** One tab strip entry: locale key and element ids for the ARIA wiring. */
 interface TabDescriptor {
@@ -131,7 +138,6 @@ const TABS: readonly TabDescriptor[] = [
   { id: 'catalog', labelKey: 'tabCatalog', tabId: 'xl-build-tab-catalog', panelId: 'xl-build-panel-catalog' },
   { id: 'runs', labelKey: 'tabRuns', tabId: 'xl-build-tab-runs', panelId: 'xl-build-panel-runs' },
   { id: 'artifacts', labelKey: 'tabArtifacts', tabId: 'xl-build-tab-artifacts', panelId: 'xl-build-panel-artifacts' },
-  { id: 'timeline', labelKey: 'tabTimeline', tabId: 'xl-build-tab-timeline', panelId: 'xl-build-panel-timeline' },
 ]
 
 /**
@@ -151,12 +157,10 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined)
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | undefined>(undefined)
-  // The agent prompt selection is a navigation preference, not run state, so
-  // it survives tab switches like the workflow selection.
-  const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(undefined)
-  // The graph window height is a layout preference, not run state, so it
-  // survives run and node switches and is shared with the catalog preview.
-  const [graphHeight, setGraphHeight] = useState(GRAPH_WINDOW_DEFAULT_HEIGHT)
+  // Every page block height is a layout preference, not run state: the store
+  // survives tab switches (each page unmounts) and shares the topology block
+  // between the catalog preview and the runs page.
+  const blockHeights = useBlockHeightStore()
   // The graph zoom is a view preference like the window height, so it is
   // shared by both graph pages and survives tab switches and selection
   // changes.
@@ -172,6 +176,10 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   // selection changes; the column stays on the file it opened with.
   const [artifact, setArtifact] = useState<ArtifactTarget | undefined>(undefined)
   const [artifactWidth, setArtifactWidth] = useState(ARTIFACT_COLUMN_DEFAULT_WIDTH)
+  // The agent prompt column: the agent whose prompt is open rides beside the
+  // pages like the other columns; its width is a view preference too.
+  const [promptAgentId, setPromptAgentId] = useState<string | undefined>(undefined)
+  const [promptWidth, setPromptWidth] = useState(PROMPT_COLUMN_DEFAULT_WIDTH)
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([])
 
   const view: XlBuildView | undefined = wire.view
@@ -258,6 +266,12 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     : undefined
   const chatTitle = chatRun !== undefined ? `${chatRun.workflowId} · ${chatRun.runId}` : undefined
 
+  // The prompt column resolves its agent through the wire, so a catalog
+  // refresh keeps the column truthful; a vanished agent closes the column.
+  const promptAgent = promptAgentId === undefined
+    ? undefined
+    : view?.catalog.agents.find((agent) => agent.id === promptAgentId)
+
   const activeIndex = TABS.findIndex((tab) => tab.id === activeTab)
   const active = TABS[activeIndex]
   return (
@@ -310,58 +324,49 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
               ? <EmptyState>{t('emptyNoWorkflows')}</EmptyState>
               : active !== undefined && (
                 <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
-                  {activeTab === 'catalog' && (
-                    <CatalogPage
-                      view={view}
-                      t={t}
-                      selectedAgentId={selectedAgentId}
-                      onSelectAgent={setSelectedAgentId}
-                      selectedWorkflowId={selectedWorkflowId}
-                      onSelectWorkflow={setSelectedWorkflowId}
-                      graphHeight={graphHeight}
-                      onGraphHeightChange={setGraphHeight}
-                      graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
-                      graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
-                      graphZoom={graphZoom}
-                      onGraphZoomChange={setGraphZoom}
-                    />
-                  )}
-                  {activeTab === 'runs' && (run === undefined
-                    ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
-                    : (
-                      <RunsPage
+                  <BlockHeightProvider store={blockHeights}>
+                    {activeTab === 'catalog' && (
+                      <CatalogPage
                         view={view}
                         t={t}
-                        run={run}
-                        catalogWorkflow={catalogWorkflow}
-                        selectedNodeId={selectedNodeId}
-                        onSelectRun={selectRun}
-                        onSelectNode={setSelectedNodeId}
-                        graphHeight={graphHeight}
-                        onGraphHeightChange={setGraphHeight}
-                        graphMinHeight={GRAPH_WINDOW_MIN_HEIGHT}
-                        graphMaxHeight={GRAPH_WINDOW_MAX_HEIGHT}
+                        selectedWorkflowId={selectedWorkflowId}
+                        onSelectWorkflow={setSelectedWorkflowId}
                         graphZoom={graphZoom}
                         onGraphZoomChange={setGraphZoom}
-                        openArtifact={openArtifact}
+                        promptAgentId={promptAgentId}
+                        onOpenAgent={setPromptAgentId}
                       />
+                    )}
+                    {activeTab === 'runs' && (run === undefined
+                      ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
+                      : (
+                        <RunsPage
+                          view={view}
+                          t={t}
+                          run={run}
+                          catalogWorkflow={catalogWorkflow}
+                          selectedNodeId={selectedNodeId}
+                          onSelectRun={selectRun}
+                          onSelectNode={setSelectedNodeId}
+                          graphZoom={graphZoom}
+                          onGraphZoomChange={setGraphZoom}
+                          openArtifact={openArtifact}
+                        />
+                        ))}
+                    {activeTab === 'artifacts' && (run === undefined
+                      ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
+                      : (
+                        <ArtifactsPage
+                          view={view}
+                          run={run}
+                          onSelectRun={selectRun}
+                          runOwners={wire.runOwners}
+                          onDeleteRun={deleteRun}
+                          t={t}
+                          onOpen={openArtifact}
+                        />
                       ))}
-                  {activeTab === 'artifacts' && (run === undefined
-                    ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
-                    : (
-                      <ArtifactsPage
-                        view={view}
-                        run={run}
-                        onSelectRun={selectRun}
-                        runOwners={wire.runOwners}
-                        onDeleteRun={deleteRun}
-                        t={t}
-                        onOpen={openArtifact}
-                      />
-                    ))}
-                  {activeTab === 'timeline' && (run === undefined
-                    ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
-                    : <TimelinePage run={run} t={t} />)}
+                  </BlockHeightProvider>
                 </div>
               )}
         </div>
@@ -408,6 +413,25 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
               onClose={() => { setArtifact(undefined) }}
               t={t}
             />
+          </>
+        )}
+        {promptAgent !== undefined && (
+          <>
+            <ColumnResizeHandle
+              ariaLabel={t('resizePromptColumn')}
+              value={promptWidth}
+              min={PROMPT_COLUMN_MIN_WIDTH}
+              max={PROMPT_COLUMN_MAX_WIDTH}
+              onChange={setPromptWidth}
+            />
+            <Suspense fallback={null}>
+              <AgentPromptColumn
+                agent={promptAgent}
+                width={promptWidth}
+                onClose={() => { setPromptAgentId(undefined) }}
+                t={t}
+              />
+            </Suspense>
           </>
         )}
       </div>

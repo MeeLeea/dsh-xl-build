@@ -56,8 +56,8 @@ function runFixture(runId: string, workflowId: string): XlBuildView['runs'][numb
         outputPreview: 'hello',
         outputTruncated: false,
         artifacts: [],
-        // Settled token usage: the timeline meta line and the token block
-        // carry it; the node without it (done) stays out of the block.
+        // Settled token usage: the wire still carries it, but the timeline no
+        // longer plots token figures.
         usage: { uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 0, outputTokens: 560 },
       },
       {
@@ -125,11 +125,8 @@ describe('WorkflowPanel tab strip', () => {
     render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     expect(screen.getByRole('tab', { name: zh.tabCatalog }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByText('Reviewer')).toBeTruthy()
-    // The prompt panel opens on the first agent with its full prompt.
-    expect(screen.getByText('系统提示词 · reviewer')).toBeTruthy()
-    expect(screen.getByText('## Role')).toBeTruthy()
-    expect(screen.getByText('- Inspect every hunk.')).toBeTruthy()
-    expect(screen.getByText(t('agentPromptMeta', { count: 3 }))).toBeTruthy()
+    // The agent tiles open no prompt column until one is activated.
+    expect(document.querySelector('[data-xl-build-prompt]')).toBeNull()
     expect(screen.getByText(zh.catalogStructureHeading)).toBeTruthy()
     expect(document.querySelector('svg[role="group"]')).toBeTruthy()
     expect(screen.queryByText(zh.emptyNoRuns)).toBeNull()
@@ -186,34 +183,76 @@ describe('WorkflowPanel tab strip', () => {
     expect(screen.queryByRole('button', { name: zh.downloadMermaid })).toBeNull()
   })
 
-  it('plots node offsets and duration bars on the timeline page', () => {
+  it("shows the selected run's timeline in a block on the artifacts page", () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
     render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
-    fireEvent.click(screen.getByRole('tab', { name: zh.tabTimeline }))
+    // The timeline has no tab of its own any more: it rides the artifacts page.
+    expect(screen.queryByRole('tab', { name: zh.timelineHeading })).toBeNull()
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    expect(screen.getByText(zh.timelineHeading)).toBeTruthy()
+    expect(screen.getByText(zh.tlStart)).toBeTruthy()
+  })
+
+  it('plots the selected run\'s nodes on a shared time axis inside that block', () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
     expect(screen.getByText('+0.0s')).toBeTruthy()
     expect(screen.getByText('+0.5s')).toBeTruthy()
     const doneRow = screen.getByRole('listitem', { name: t('tlBarAria', { id: 'done', start: '+0.5s', ms: 250 }) })
     const bar = doneRow.querySelector('span[style]') as HTMLElement | null
     expect(bar).toBeTruthy()
-    // 500ms into a 750ms span: left 66.6%; 250ms duration: width 33.3%.
+    // 500 ms into a 750 ms span puts the bar's left at two thirds; 250 ms is a third of it.
     expect(bar?.style.left).toContain('66.66')
     expect(bar?.style.width).toContain('33.33')
     expect(screen.getByText('done · ' + zh['runStatus.completed'] + ' · 250 ms')).toBeTruthy()
   })
 
-  it('shows the per-node token block under the timeline axis', () => {
+  it('keeps token figures out of the timeline', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
     render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
-    fireEvent.click(screen.getByRole('tab', { name: zh.tabTimeline }))
-    // The block heading and one row for the node that consumed tokens; the
-    // usage-less node (done) never enters the block.
-    expect(screen.getByText(zh.tlTokensHeading)).toBeTruthy()
-    const row = screen.getByTitle(t('tlTokensRowTitle', { id: 'start', in: 1200, cacheRead: 340, cacheWrite: 0, out: 560 }))
-    expect(row.textContent).toContain('start')
-    // The timeline meta line carries the compact node total (2100 tokens).
-    expect(screen.getByText('start · ' + zh['runStatus.completed'] + ' · 500 ms · ' + t('tlTokensCount', { tokens: '2.1k' }))).toBeTruthy()
-    // The row total and the run-total foot both render the same 2.1k figure.
-    expect(screen.getAllByText('2.1k')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    // The fixture's start node carries settled usage (2100 tokens); its row still
+    // names only the node, its status, and its duration.
+    expect(screen.getByText('start · ' + zh['runStatus.completed'] + ' · 500 ms')).toBeTruthy()
+    expect(screen.queryByText(/\d[\d.]*[kM]? tok/)).toBeNull()
+  })
+
+  it('names the model each node ran on at the end of its timeline row', () => {
+    const base = runFixture('run-1', 'release')
+    const [start, done] = base.nodes
+    const view: XlBuildView = {
+      catalog: catalogFixture(),
+      runs: [{
+        ...base,
+        nodes: [
+          { ...start!, models: [{ provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high' }] },
+          { ...done!, models: [{ provider: 'openai', model: 'gpt-x' }] },
+        ],
+      }],
+    }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    // The meta line ends with the model id; its tooltip names the provider, the
+    // model, and the reasoning effort when the route has one.
+    const startMeta = screen.getByText('start · ' + zh['runStatus.completed'] + ' · 500 ms · deepseek-chat')
+    expect(startMeta.getAttribute('title')).toBe('deepseek / deepseek-chat · high')
+    const doneMeta = screen.getByText('done · ' + zh['runStatus.completed'] + ' · 250 ms · gpt-x')
+    expect(doneMeta.getAttribute('title')).toBe('openai / gpt-x')
+  })
+
+  it("swaps the timeline block to the run whose row is clicked", () => {
+    const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release'), otherRunFixture()] }
+    render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('tab', { name: zh.tabArtifacts }))
+    // The caption counts every run the wire carries; the block plots the selected one.
+    expect(screen.getByText(t('runCountCaption', { count: 2 }))).toBeTruthy()
+    expect(screen.getAllByRole('listitem', { name: t('tlBarAria', { id: 'done', start: '+0.5s', ms: 250 }) })).toHaveLength(1)
+    expect(screen.queryByText(zh.tlEmpty)).toBeNull()
+    // Clicking the node-less run's row swaps the block to that run's timeline.
+    fireEvent.click(screen.getByRole('button', { name: t('sessionRowAria', { id: 'run-2-aa' }) }))
+    expect(screen.queryByRole('listitem', { name: t('tlBarAria', { id: 'done', start: '+0.5s', ms: 250 }) })).toBeNull()
+    expect(screen.getByText(zh.tlEmpty)).toBeTruthy()
   })
 
   it('shows one selectable session row per run and the selected run\'s board on the artifacts page', () => {

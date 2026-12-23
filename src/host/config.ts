@@ -102,6 +102,8 @@ export interface Config {
   keepScratch: boolean
   /** Number of historical `attempts/<round>-<attempt>/` manifests kept per node. */
   artifactAttemptHistory: number
+  /** Largest file, in UTF-8 bytes, the file viewer's edit mode may save through the Host write route. */
+  fileViewWriteMaxBytes: number
 }
 
 export const Config: Schema<Config> = Schema.object({
@@ -138,4 +140,5 @@ export const Config: Schema<Config> = Schema.object({
   artifactIndexMaxBytes: Schema.natural().default(64_000),
   keepScratch: Schema.boolean().default(false),
   artifactAttemptHistory: Schema.natural().default(1),
+  fileViewWriteMaxBytes: Schema.natural().default(8_388_608),
 })
