@@ -3,7 +3,6 @@
 - 日期：2026-12-21
 - 状态：已按两轮 Oracle 可行性评审修订；并合入 Vivado 功能对照补充（第二轮）
 - 目标读者：实现者 / 评审者
-- 前置文档：[`plan.md`](plan.md)（插件主体设计，本计划不与其冲突；冲突时以 `plan.md` 为准并回改本文）
 - 交付形态：在 `scratch-plugin/dsh-xl-build/` 内增量实现，不改 `packages/`
 
 ---
@@ -141,6 +140,7 @@
 | `simVerilogCommand` | `'iverilog'` | Verilog 编译器命令 |
 | `simCppCompiler` | `'g++'` | C++ 编译器命令 |
 | `simSystemcCommand` | `'cmake'` | SystemC 构建入口 |
+| `simSystemcHome` | `''` | SystemC 安装根目录（含 `include` 与 `lib`）；空时由 runner 探测进程 `SYSTEMC_HOME`，GUI 宿主未继承该环境变量时用此项显式配置 |
 | `simGtkWaveCommand` | `'gtkwave'` | M5 波形查看器命令；从 PATH 探测，也可用绝对路径覆盖；启动失败时给出安装或配置指引 |
 | `simTimeoutMs` | `600_000` | 单次仿真总超时；**受 shell 执行器 `maxTimeoutMs`（默认 600_000）钳制**，配置更大值无效，文档需注明 |
 | `simDir` | `'.dsh/xl-build/sim'` | 任务数据目录（会话工作区根相对解析）。**校验时机（第三轮修正）**：工作区根是按会话解析的（`sandboxPolicy.resolve({session})`），故校验发生在**绑定会话后的 run 启动时** fail loud（绝对路径落在工作区外时），而非配置加载期；`index.ts:353-358` 的 runsDir 检查是 **warn 先例**（禁用 scratch 并告警），本插件选择更严格的 run 启动 fail loud |
@@ -266,3 +266,9 @@
 10. **顶层标记 = 调用方 name 内嵌**（如 `▲ ` 前缀）；**行操作不做**——设顶层/排除/恢复在内容窗口工具栏作用于选中文件。
 11. **id 全局唯一**（时间戳+随机）；**会话生命周期** = bind 幂等重扫工程目录 + rerun 归属校验 + 工作目录移动后旧记录失效提示。
 12. **上限全部在 wire 视图应用**（`buildXlBuildView`），fold 保留完整记录——与投影契约一致。
+
+## 10. 工程中心化修订（取代运行时 Session 归属）
+
+初版上述 `/sim` 会话命令、Session projection 状态通道与 `workspaceFiles(sessionId)` 文件读取已经完成并验证。后续产品决策改为：Files/Sim 与聊天会话完全解耦，直接打开工程文件夹。
+
+现行方案以 [sim-project-centric.md](sim-project-centric.md) 为准：新增 `xlBuildSimulation` Remote，工程与任务按 `projectId`/`jobId` 全局管理，文件通过工程 manifest 白名单读取；Session record/projection 仅保留旧数据兼容和一次性迁移，不再作为界面运行时数据源。会话切换或停止不得影响工程选择与仿真进程，Host dispose 仍统一清理任务。本文 §6、§7、§9 中与之冲突的“绑定会话、会话归属、会话停止取消、只使用 projection/workspaceFiles”均由此节取代；沙箱、命令行安全、诊断上限和 GTKWave 约束继续有效。

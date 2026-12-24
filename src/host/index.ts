@@ -48,17 +48,22 @@ import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleO
 import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
 import { startWorkflowRun } from './workflow/run.ts'
 import { createShellScriptExecutor } from './workflow/script-exec.ts'
+import { createSimulationCommand, runSimulationCommand } from './sim/command.ts'
+import { createSimulationService } from './sim/service.ts'
+import { SimulationRemote } from './sim/remote.ts'
+import type { SimulationService } from './sim/service.ts'
 import { classifyToolFailure } from './workflow/tool-failure.ts'
 import { toolNodeIssues } from './workflow/tool-readiness.ts'
 import type { ToolReadinessIssue } from './workflow/tool-readiness.ts'
 
 export { Config }
+export type { SimulationExecuteResult, SimulationSnapshot, SimulationSourceRange } from './sim/remote-types.ts'
 
 /** Host plugin name registered with the Cordis loader. */
 export const name = 'dsh-xl-build'
 
 /** Host services this plugin requires before it may load. */
-export const inject = ['tools', 'commands', 'sessions', 'sessionProjections', 'subagents', 'agentLoop', 'agents', 'llm', 'shell', 'agentPresets']
+export const inject = ['tools', 'commands', 'sessions', 'sessionProjections', 'subagents', 'agentLoop', 'agents', 'llm', 'shell', 'agentPresets', 'typert']
 
 /**
  * Structural listener registration for the workspace's session-stop event,
@@ -150,6 +155,47 @@ export function seedCatalogForNewSessions(ctx: Context, catalog: Pick<CatalogPub
     carried: carriesCatalog,
     sessionId: (session) => session.id,
     warn: (message) => { ctx.logger.warn(message) },
+  }))
+}
+
+/**
+ * Migrate legacy Session-local files once. Runtime jobs are global and must not
+ * be cancelled by Session disposal or workspace switching.
+ */
+export function registerSimulationLifecycle(
+  ctx: Context,
+  simulation: Pick<SimulationService, 'migrateSession'>,
+): void {
+  // Restored conversations are not live and never emit session/created. Fold
+  // their old Session-local files through the same bounded migration so a cold
+  // Session cannot keep its former jobs out of the global project snapshot.
+  const migrationAbort = new AbortController()
+  ctx.effect(() => () => { migrationAbort.abort() })
+  const query = ctx.get('sessionQuery') as {
+    listSessions(signal?: AbortSignal): Promise<readonly {
+      readonly header: Session['header']
+    }[]>
+  } | undefined
+  if (query) {
+    void query.listSessions(migrationAbort.signal).then(async records => {
+      for (const record of records) {
+        if (migrationAbort.signal.aborted) return
+        await simulation.migrateSession({ id: record.header.id, header: record.header })
+      }
+    }).catch(error => {
+      if (!migrationAbort.signal.aborted) {
+        ctx.logger.warn(`xl-build persisted simulation migration failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+  }
+  ctx.effect(() => ctx.on('session/created', async (session) => {
+    await Promise.resolve()
+    if (ctx.sessions.get(session.id) !== session) return
+    try {
+      await simulation.migrateSession(session)
+    } catch (error) {
+      ctx.logger.warn(`xl-build simulation migration failed for ${session.id}: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }))
 }
 
@@ -836,6 +882,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     ctx, config, registry, runner, workflowsDir, runsDir, memoryDir, curator, catalog,
     ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}),
   })
+  const simulation = createSimulationService(ctx, config)
   // A previous host process may have died mid-run: those journals carry a
   // run-start but no run-end, and no engine exists to write one, so the
   // panel and the owning conversations would show them as running forever.
@@ -852,6 +899,17 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   ctx.effect(() => (ctx as unknown as SessionStopEvents).on('workspace/session-stop', ({ sessionId }) => {
     runtime.stopSessionRuns(sessionId)
   }))
+  ctx.effect(() => () => simulation.dispose())
+  ctx.plugin(SimulationRemote, {
+    snapshot: (signal: AbortSignal) => simulation.snapshot(signal),
+    executeCommand: (input: string) => runSimulationCommand(input, simulation),
+    readSource: (projectId: string, path: string, range: { offset: number; limit: number }, signal: AbortSignal) =>
+      simulation.readSource(projectId, path, range, signal),
+    readSourceDocument: (projectId: string, path: string, signal: AbortSignal) =>
+      simulation.readSourceDocument(projectId, path, signal),
+    writeSourceDocument: (projectId: string, path: string, text: string, version: string, signal: AbortSignal) =>
+      simulation.writeSourceDocument(projectId, path, text, version, signal),
+  })
 
   // A user-authored message in a session with pending xl-build asks is
   // offered to every pending round as a late answer: a reply that names a
@@ -899,6 +957,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // uses: the loader holds the plugin's readiness on it, and the owning
   // fiber releases the unit when the plugin unloads.
   await ctx.sessionProjections.register(createXlBuildProjection(config))
+  ctx.effect(() => ctx.commands.register(createSimulationCommand(simulation)))
+  if (config.simEnabled) registerSimulationLifecycle(ctx, simulation)
   // The creation seed and the step handler below share one publisher, so the
   // first step adds no duplicate record for a catalog that has not changed.
   seedCatalogForNewSessions(ctx, catalog)

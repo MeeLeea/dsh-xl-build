@@ -13,6 +13,18 @@ export type XlBuildArtifactView = z.infer<typeof ArtifactViewSchema>
 export type XlBuildNodeView = z.infer<typeof NodeViewSchema>
 /** One run, as the panel receives it. */
 export type XlBuildRunView = z.infer<typeof RunViewSchema>
+/** One simulation diagnostic, normalized by the Host to a project-relative path. */
+export type XlBuildSimDiagnosticView = z.infer<typeof SimDiagnosticViewSchema>
+/** One imported simulation project and its editable manifest. */
+export type XlBuildSimProjectView = z.infer<typeof SimProjectViewSchema>
+/** One simulation artifact with viewer and workspace-files addresses. */
+export type XlBuildSimArtifactView = z.infer<typeof SimArtifactViewSchema>
+/** One simulation job, including its report and artifacts. */
+export type XlBuildSimJobView = z.infer<typeof SimJobViewSchema>
+/** The latest single-file syntax check for one normalized path. */
+export type XlBuildSimCheckView = z.infer<typeof SimCheckViewSchema>
+/** Simulation slice merged into the existing `xlBuild` projection. */
+export type XlBuildSimView = z.infer<typeof XlBuildSimViewSchema>
 /** Full projection value the host publishes under the \`xlBuild\` key. */
 export type XlBuildView = z.infer<typeof XlBuildViewSchema>
 
@@ -163,11 +175,107 @@ const CatalogSchema = z.object({
   workflows: z.array(CatalogWorkflowViewSchema),
 })
 
+const SimDiagnosticViewSchema = z.object({
+  file: z.string(),
+  line: z.number().int().nonnegative(),
+  column: z.number().int().nonnegative().default(0),
+  severity: z.string(),
+  message: z.string(),
+  messageTruncated: z.boolean().default(false),
+  category: z.literal('unknown-module').optional(),
+})
+
+// A bad diagnostic must not discard an otherwise useful job or syntax check.
+const SimDiagnosticsViewSchema = z.array(z.unknown()).default([]).transform((rows) =>
+  rows.flatMap((row) => {
+    const result = SimDiagnosticViewSchema.safeParse(row)
+    return result.success ? [result.data] : []
+  }))
+
+const SimSettingsViewSchema = z.object({
+  top: z.string().optional(),
+  files: z.array(z.string()).optional(),
+  durationNs: z.union([z.string(), z.number()]).optional(),
+})
+
+const SimProjectViewSchema = z.object({
+  projectId: z.string(),
+  rootPath: z.string(),
+  updatedAt: z.number().optional(),
+  manifest: z.object({
+    entries: z.array(z.object({
+      /** Project-root-relative normalized key used by tree rows and diagnostics. */
+      path: z.string(),
+      /** Original-case project-relative path; Windows may normalize `path` to lowercase. */
+      displayPath: z.string().optional(),
+      /** Absolute job-local path accepted by project-scoped readSource/wave; ref.path is the resource address. */
+      absolutePath: z.string(),
+      included: z.boolean(),
+      kind: z.string(),
+    })),
+    settings: SimSettingsViewSchema,
+  }),
+})
+
+const SimPhaseViewSchema = z.object({
+  phase: z.string(),
+  status: z.enum(['running', 'completed', 'failed']),
+  durationMs: z.number().nonnegative().optional(),
+})
+
+const SimArtifactViewSchema = z.object({
+  ref: ArtifactViewSchema,
+  /** Absolute filesystem path used by workspaceFiles; ref.path remains the openResource address. */
+  path: z.string(),
+  kind: z.string(),
+  bytes: z.number().int().nonnegative().optional(),
+})
+
+const SimJobViewSchema = z.object({
+  jobId: z.string(),
+  projectId: z.string(),
+  tool: z.string(),
+  status: z.enum(['running', 'passed', 'failed', 'error', 'aborted']),
+  phase: z.union([z.string(), SimPhaseViewSchema]).optional(),
+  phases: z.array(SimPhaseViewSchema).default([]),
+  startedAt: z.number().optional(),
+  endedAt: z.number().optional(),
+  durationMs: z.number().nonnegative().optional(),
+  error: z.string().optional(),
+  summary: z.record(z.string(), z.unknown()).optional(),
+  diagnostics: SimDiagnosticsViewSchema,
+  diagnosticsTruncated: z.boolean().default(false),
+  artifacts: z.array(SimArtifactViewSchema).default([]),
+  /** Host-configured page size; the Client falls back to 500 for older projections. */
+  logPreviewLines: z.number().int().positive().optional(),
+})
+
+const SimCheckViewSchema = z.object({
+  projectId: z.string(),
+  path: z.string().optional(),
+  tool: z.string(),
+  status: z.enum(['pending', 'done']).optional(),
+  ok: z.boolean().optional(),
+  error: z.string().optional(),
+  diagnostics: SimDiagnosticsViewSchema,
+  diagnosticsTruncated: z.boolean().default(false),
+})
+
+const EMPTY_SIM: XlBuildSimView = { projects: [], jobs: [], checks: {} }
+
+export const XlBuildSimViewSchema = z.object({
+  projects: z.array(SimProjectViewSchema).default([]),
+  jobs: z.array(SimJobViewSchema).default([]),
+  checks: z.record(z.string(), SimCheckViewSchema).default({}),
+})
+
 const EMPTY_CATALOG: XlBuildView['catalog'] = { agents: [], workflows: [] }
 
 export const XlBuildViewSchema = z.object({
   catalog: CatalogSchema,
   runs: z.array(RunViewSchema),
+  /** Optional on old checkpoints; the parser supplies an empty simulation slice. */
+  sim: XlBuildSimViewSchema.optional().default(EMPTY_SIM),
 })
 
 /**
@@ -179,7 +287,7 @@ export const XlBuildViewSchema = z.object({
  */
 export function parseXlBuildView(value: unknown): XlBuildView | undefined {
   if (!isRecord(value)) return undefined
-  if (!('catalog' in value) && !('runs' in value)) return undefined
+  if (!('catalog' in value) && !('runs' in value) && !('sim' in value)) return undefined
   const catalogResult = CatalogSchema.safeParse(value.catalog)
   const runs: XlBuildRunView[] = []
   const rawRuns: unknown = value.runs
@@ -189,7 +297,38 @@ export function parseXlBuildView(value: unknown): XlBuildView | undefined {
       if (result.success) runs.push(result.data)
     }
   }
-  return { catalog: catalogResult.success ? catalogResult.data : EMPTY_CATALOG, runs }
+  return {
+    catalog: catalogResult.success ? catalogResult.data : EMPTY_CATALOG,
+    runs,
+    sim: parseSim(value.sim),
+  }
+}
+
+/** Parse simulation records independently so one stale/malformed row cannot blank the workbench. */
+function parseSim(value: unknown): XlBuildSimView {
+  if (!isRecord(value)) return EMPTY_SIM
+  const projects: XlBuildSimView['projects'] = []
+  if (Array.isArray(value.projects)) {
+    for (const row of value.projects) {
+      const result = SimProjectViewSchema.safeParse(row)
+      if (result.success) projects.push(result.data)
+    }
+  }
+  const jobs: XlBuildSimView['jobs'] = []
+  if (Array.isArray(value.jobs)) {
+    for (const row of value.jobs) {
+      const result = SimJobViewSchema.safeParse(row)
+      if (result.success) jobs.push(result.data)
+    }
+  }
+  const checks: XlBuildSimView['checks'] = {}
+  if (isRecord(value.checks)) {
+    for (const [path, row] of Object.entries(value.checks)) {
+      const result = SimCheckViewSchema.safeParse(row)
+      if (result.success) checks[path] = result.data
+    }
+  }
+  return { projects, jobs, checks }
 }
 
 /**

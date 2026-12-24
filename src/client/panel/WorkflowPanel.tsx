@@ -32,9 +32,15 @@ import { ArtifactColumn } from './ArtifactColumn.tsx'
 import { CatalogPage } from './CatalogPage.tsx'
 import { ConversationColumn } from './ConversationColumn.tsx'
 import { EmptyState } from './EmptyState.tsx'
+import { FilesPage, type SimFileTarget } from './FilesPage.tsx'
 import { BlockLayoutProvider, useBlockLayoutStore } from './ResizableBlock.tsx'
 import { ResizeHandle } from './ResizeHandle.tsx'
 import { RunsPage } from './RunsPage.tsx'
+import { SimPage } from './SimPage.tsx'
+import type { SimConversationQuoteRequest, SimLogQuoteRequest, SimQuoteResult } from './simQuote.ts'
+import { simProjectFor } from './sim-shared.ts'
+import { useSimulation } from './useSimulation.ts'
+import type { OpenWorkflowResource, SimulationPanelRemote } from '../sim-remote.ts'
 import css from './panel.module.css'
 
 /** Default topology zoom scale (1:1 to the layout coordinates). */
@@ -111,6 +117,16 @@ export interface XlBuildInjected {
   readonly workspaces: WorkspacesFace | undefined
   /** Archives (deletes) one legacy run's separate run-root session, stopping its live work. */
   readonly archiveRunSession: (sessionId: SessionId) => Promise<void>
+  /** Project-scoped simulation and directory-picker Remotes used by Files/Sim. */
+  readonly remote: SimulationPanelRemote
+  /** Opens a complete file or artifact in the shell's existing viewer. */
+  readonly openResource: OpenWorkflowResource
+  /**
+   * Delivers one quote into a Session's composer through the host input
+   * channel; the Sim page targets the conversation column's bound session.
+   * Undefined when the host has no conversation input service.
+   */
+  readonly quoteConversation?: ((request: SimConversationQuoteRequest) => SimQuoteResult) | undefined
 }
 
 /** Props the host passes to the panel component. */
@@ -124,7 +140,7 @@ export type WorkflowPanelProps =
   PropsLocale<'xl-build'>
 
 /** Page ids in tab order. */
-const TAB_ORDER = ['catalog', 'runs'] as const
+const TAB_ORDER = ['files', 'sim', 'catalog', 'runs'] as const
 
 /** One tab strip entry: locale key and element ids for the ARIA wiring. */
 interface TabDescriptor {
@@ -135,6 +151,8 @@ interface TabDescriptor {
 }
 
 const TABS: readonly TabDescriptor[] = [
+  { id: 'files', labelKey: 'tabFiles', tabId: 'xl-build-tab-files', panelId: 'xl-build-panel-files' },
+  { id: 'sim', labelKey: 'tabSim', tabId: 'xl-build-tab-sim', panelId: 'xl-build-panel-sim' },
   { id: 'catalog', labelKey: 'tabCatalog', tabId: 'xl-build-tab-catalog', panelId: 'xl-build-panel-catalog' },
   { id: 'runs', labelKey: 'tabRuns', tabId: 'xl-build-tab-runs', panelId: 'xl-build-panel-runs' },
 ]
@@ -148,6 +166,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const { t } = props
   // InjectFace passes the injected face's members through verbatim.
   const wire = useSyncExternalStore(props.wire.subscribe, props.wire.getSnapshot)
+  const simulation = useSimulation(props.remote, t)
   // The runs page is the working view; the catalog page is the only page with
   // content before any run exists, so it opens the panel instead.
   const [activeTab, setActiveTab] = useState<(typeof TAB_ORDER)[number]>(
@@ -156,6 +175,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined)
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | undefined>(undefined)
+  const [selectedSimProjectId, setSelectedSimProjectId] = useState<string | undefined>(undefined)
+  const [simFileTarget, setSimFileTarget] = useState<SimFileTarget | undefined>(undefined)
   // Every page block height and card split is a layout preference, not run
   // state: the store survives tab switches (each page unmounts) and shares
   // the topology block between the catalog preview and the runs page.
@@ -169,6 +190,11 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   // selection changes — the column stays on the session it opened with,
   // rebindable by its own header controls.
   const [chatSessionId, setChatSessionId] = useState<SessionId | undefined>(undefined)
+  const changeChatSession = (next: SessionId | undefined): void => {
+    // Simulation projects are global: changing the chat column never changes
+    // the selected project or its source window.
+    setChatSessionId(next)
+  }
   const [chatWidth, setChatWidth] = useState(CHAT_COLUMN_DEFAULT_WIDTH)
   // The embedded artifact column: the artifact last opened and the column
   // width are view preferences too, so both survive tab switches and
@@ -195,7 +221,8 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     return () => { clearTimeout(timer) }
   }, [view])
 
-  const empty = view !== undefined && view.runs.length === 0 && view.catalog.workflows.length === 0
+  const legacyPage = activeTab === 'catalog' || activeTab === 'runs'
+  const empty = legacyPage && view !== undefined && view.runs.length === 0 && view.catalog.workflows.length === 0
 
   // Selection is by run id, so a newly arriving run never silently replaces
   // the user's choice; a vanished run falls back to the first.
@@ -205,6 +232,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const catalogWorkflow = view === undefined || run === undefined
     ? undefined
     : view.catalog.workflows.find((workflow) => workflow.id === run.workflowId)
+  const simProject = simProjectFor(simulation.view, selectedSimProjectId)
 
   /**
    * Roving-tabindex keyboard control per the tablist contract: arrows cycle,
@@ -256,6 +284,42 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   // no-op.
   const sideChatOwner = activeTab === 'runs' && run !== undefined ? wire.runOwners?.get(run.runId) : undefined
 
+  /**
+   * Fallback quote/chat target for the Sim page: the most recently updated
+   * listed session outside the archive. Simulation jobs are global rather
+   * than run-owned, so unlike the runs page there is no owner to prefer.
+   * @returns a session id, or undefined when the client lists none.
+   */
+  const defaultChatSession = (): SessionId | undefined => {
+    const list = props.sessions.list.getSnapshot()
+    const archived = props.workspaces?.list.getSnapshot().archivedSessionIds
+    const candidates = [...list.ids].sort((left, right) =>
+      (list.byId[right]?.updatedAt ?? 0) - (list.byId[left]?.updatedAt ?? 0))
+    return candidates.find((id) => !(archived?.includes(id)))
+  }
+
+  // The Sim page's title-row action opens the same conversation column the
+  // runs page uses: the column is the quote target, so opening it on the
+  // current or most recent session is what makes log quoting visible.
+  const openSimChat = (): void => {
+    changeChatSession(chatSessionId ?? defaultChatSession())
+  }
+
+  /**
+   * Quote a log excerpt into the conversation column. The column opens on
+   * the target session first, so even a refused insert leaves the user
+   * looking at the conversation that would receive the next attempt.
+   * @param request - excerpt, readable summary, and whether to submit.
+   * @returns the delivery outcome for the Sim page's inline feedback.
+   */
+  const quoteLogSelection = (request: SimLogQuoteRequest): SimQuoteResult => {
+    if (props.quoteConversation === undefined) return 'unavailable'
+    const target = chatSessionId ?? defaultChatSession()
+    if (target === undefined) return 'no-session'
+    changeChatSession(target)
+    return props.quoteConversation({ ...request, sessionId: target })
+  }
+
   // The column header names the run that owns the bound session, so it
   // stays truthful across selection changes and falls back to the session's
   // own display title once no run owns the bound session (e.g. after
@@ -288,7 +352,18 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                 className={css.panelIconAction}
                 title={t('chatColumnHint')}
                 aria-label={t('chatColumnAction')}
-                onClick={() => { setChatSessionId(sideChatOwner) }}
+                onClick={() => { changeChatSession(sideChatOwner) }}
+              >
+                <ChatGlyph />
+              </button>
+            ) : null}
+            {activeTab === 'sim' ? (
+              <button
+                type="button"
+                className={css.panelIconAction}
+                title={t('simChatColumnHint')}
+                aria-label={t('simChatColumnAction')}
+                onClick={openSimChat}
               >
                 <ChatGlyph />
               </button>
@@ -310,7 +385,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
               >{t(tab.labelKey)}</button>
             ))}
           </div>
-          {view === undefined
+          {legacyPage && view === undefined
             ? (
               <div
                 className={projectionStalled ? css.stateMessage : `${css.stateMessage} ${css.stateLoading}`}
@@ -324,9 +399,37 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
               : active !== undefined && (
                 <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
                   <BlockLayoutProvider store={blockLayout}>
+                    {activeTab === 'files' && (
+                      <FilesPage
+                        simulation={simulation}
+                        t={t}
+                        remote={props.remote}
+                        renderFactorySlot={props.renderFactorySlot}
+                        selectedProjectId={simProject?.projectId}
+                        onSelectProject={setSelectedSimProjectId}
+                        target={simFileTarget !== undefined && simFileTarget.projectId === simProject?.projectId ? simFileTarget : undefined}
+                        onOpenFile={setSimFileTarget}
+                      />
+                    )}
+                    {activeTab === 'sim' && (
+                      <SimPage
+                         simulation={simulation}
+                         t={t}
+                         remote={props.remote}
+                        selectedProjectId={simProject?.projectId}
+                        onSelectProject={setSelectedSimProjectId}
+                        onOpenFile={(target) => {
+                          setSelectedSimProjectId(target.projectId)
+                          setSimFileTarget(target)
+                          setActiveTab('files')
+                        }}
+                        onOpenFiles={() => { setActiveTab('files') }}
+                        onQuoteLog={props.quoteConversation === undefined ? undefined : quoteLogSelection}
+                      />
+                    )}
                     {activeTab === 'catalog' && (
                       <CatalogPage
-                        view={view}
+                        view={view!}
                         t={t}
                         selectedWorkflowId={selectedWorkflowId}
                         onSelectWorkflow={setSelectedWorkflowId}
@@ -340,7 +443,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                       ? <EmptyState>{t('emptyNoRuns')}</EmptyState>
                       : (
                         <RunsPage
-                          view={view}
+                          view={view!}
                           t={t}
                           run={run}
                           catalogWorkflow={catalogWorkflow}

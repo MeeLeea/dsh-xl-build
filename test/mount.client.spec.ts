@@ -1,6 +1,7 @@
 /** The xl-build client surfaces — dictionaries, the `@` source, panel slots — follow plugin disposal. */
 import { Context, Service } from '@deepseek-ai/cordis'
 import { expect, it, vi } from 'vitest'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { submitAskText } from '../src/client/ask-submit.ts'
 import { apply as mountClient, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
@@ -43,6 +44,8 @@ const CATALOG = {
   runs: [],
 }
 
+const EMPTY_SIM = { projects: [], jobs: [], checks: {} }
+
 /** Minimal locale service: stores dictionaries, resolves keys from zh, reports presence. */
 class FakeLocale extends Service {
   private readonly dicts = new Map<string, { zh: Dict, en: Dict }>()
@@ -78,6 +81,11 @@ const LIST_STATE = {
 // per-session cell state stays 'idle' while the values are final-state data.
 const CACHED_RUN = {
   catalog: { agents: [], workflows: [] },
+  sim: {
+    projects: [{ projectId: 'project-cached', rootPath: '/sim', updatedAt: 1, manifest: { entries: [], settings: {} } }],
+    jobs: [],
+    checks: {},
+  },
   runs: [{
     runId: 'run-done',
     workflowId: 'wf',
@@ -126,6 +134,13 @@ const LIST_WITH_TAGGED_MIRROR = {
 // would let the stale mirror win the merged view.
 const SETTLED_RUN_ROOT_VIEW = {
   catalog: { agents: [], workflows: [] },
+  sim: {
+    projects: [],
+    jobs: [{ jobId: 'sim-stale', projectId: 'project-1', tool: 'verilog', status: 'passed', startedAt: 1, endedAt: 2 }],
+    checks: {
+      'project-1:rtl/shared.v': { projectId: 'project-1', path: 'rtl/shared.v', file: '/sim/rtl/shared.v', tool: 'iverilog', diagnostics: [], updatedAt: 2 },
+    },
+  },
   runs: [{
     runId: 'run-stale',
     workflowId: 'wf',
@@ -139,6 +154,13 @@ const SETTLED_RUN_ROOT_VIEW = {
 }
 const RUNNING_INITIATOR_VIEW = {
   catalog: { agents: [], workflows: [] },
+  sim: {
+    projects: [],
+    jobs: [{ jobId: 'sim-stale', projectId: 'project-1', tool: 'verilog', status: 'running', startedAt: 1 }],
+    checks: {
+      'project-2:rtl/shared.v': { projectId: 'project-2', path: 'rtl/shared.v', file: '/other/rtl/shared.v', tool: 'verilator', diagnostics: [], updatedAt: 3 },
+    },
+  },
   runs: [{
     runId: 'run-stale',
     workflowId: 'wf',
@@ -170,6 +192,10 @@ class FakeSessions extends Service {
 
   /** Whether the next command admission matches a registered command. */
   commandMatched = true
+
+  /** Test-controlled async list refresh used to race disposal. */
+  refreshImpl: () => Promise<void> = async () => {}
+  readonly refresh = vi.fn(() => this.refreshImpl())
 
   /**
    * Chat prompts seen on the fake face: the ask submitter must never use
@@ -221,7 +247,7 @@ class FakeSessions extends Service {
    */
   retain(target: string, options: { source: string, facets?: Record<string, boolean> }): {
     sessionId: string
-    binding: undefined
+    binding: { ctx: unknown } | undefined
     ready: Promise<undefined>
     release: () => void
   } {
@@ -229,11 +255,14 @@ class FakeSessions extends Service {
     this.retainCalls.push(call)
     return {
       sessionId: target,
-      binding: undefined,
+      binding: this.retainedBinding,
       ready: Promise.resolve(undefined),
       release: () => { call.released = true },
     }
   }
+
+  /** Set by specs whose code path reads a live binding off the retained reference. */
+  retainedBinding: { ctx: unknown } | undefined
 
   /** The list snapshot the wire source reads; specs swap it to simulate list refreshes. */
   listState: ListState = LIST_STATE
@@ -393,15 +422,33 @@ class FakeSidebarRight extends Service {
  * names, so the stub does the same.
  */
 class FakeRemote extends Service {
+  readonly unmount = vi.fn(async () => undefined)
+  readonly $mount = vi.fn(async () => this.unmount)
   readonly readBytes = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+  readonly snapshot = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+  readonly execute = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+  readonly readSource = vi.fn<(...args: unknown[]) => Promise<unknown>>()
+  readonly pick = vi.fn<(...args: unknown[]) => Promise<unknown>>()
 
   constructor(ctx: Context) {
     super(ctx, 'remote')
     this.ctx.effect(() => ctx.provide('remote.workspaceFiles', { readBytes: this.readBytes }), 'fake remote.workspaceFiles')
+    this.ctx.effect(() => ctx.provide('remote.xlBuildSimulation', {
+      snapshot: this.snapshot, execute: this.execute, readSource: this.readSource,
+    }), 'fake remote.xlBuildSimulation')
+    this.ctx.effect(() => ctx.provide('remote.directoryPicker', { pick: this.pick }), 'fake remote.directoryPicker')
   }
 
   get workspaceFiles(): { readBytes: typeof this.readBytes } {
     return { readBytes: this.readBytes }
+  }
+
+  get xlBuildSimulation(): { snapshot: typeof this.snapshot, execute: typeof this.execute, readSource: typeof this.readSource } {
+    return { snapshot: this.snapshot, execute: this.execute, readSource: this.readSource }
+  }
+
+  get directoryPicker(): { pick: typeof this.pick } {
+    return { pick: this.pick }
   }
 }
 
@@ -433,6 +480,22 @@ class FakeUiConversation extends Service {
   }
 }
 
+/**
+ * Minimal conversation input channel: the mount's quoteConversation face
+ * resolves a retained Session binding into this composer facade; the spies
+ * record the quote text/summary and any submit for assertions.
+ */
+class FakeConversationInput extends Service {
+  readonly insertQuote = vi.fn((_text: string, _summary?: unknown) => true)
+  readonly submit = vi.fn()
+  readonly focus = vi.fn()
+  readonly input = { for: (_binding: unknown) => ({ insertQuote: this.insertQuote, submit: this.submit, focus: this.focus }) }
+
+  constructor(ctx: Context) {
+    super(ctx, 'conversation')
+  }
+}
+
 it('registers the dictionaries and the @ source, and withdraws both on disposal', async () => {
   const ctx = new Context()
   const locale = new FakeLocale(ctx)
@@ -441,11 +504,13 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
   new FakeSlots(ctx)
   const triggers = new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
   new FakeSidebarRight(ctx)
-  new FakeRemote(ctx)
+  const remote = new FakeRemote(ctx)
   new FakeResources(ctx)
   const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
   await fiber
+  expect(remote.$mount).toHaveBeenCalledOnce()
   try {
     const { applyViewer } = await import('../src/client/viewer/index.ts')
     expect(vi.mocked(applyViewer)).toHaveBeenCalledOnce()
@@ -471,6 +536,7 @@ it('registers the dictionaries and the @ source, and withdraws both on disposal'
 
   expect(locale.has('xl-build')).toBe(false)
   expect(triggers.find('@xl-agent')).toBeUndefined()
+  expect(remote.unmount).toHaveBeenCalledOnce()
   await ctx.fiber.dispose()
 })
 
@@ -482,6 +548,7 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   const conversation = new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
   new FakeSidebarRight(ctx)
   new FakeRemote(ctx)
   new FakeResources(ctx)
@@ -494,7 +561,7 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     const face = panel?.inject?.() as XlBuildInjected
     // getSnapshot is a pure read: it must not bind or subscribe the projection face.
     const wire = face.wire.getSnapshot()
-    expect(wire.view).toEqual(CATALOG)
+    expect(wire.view).toEqual({ ...CATALOG, sim: EMPTY_SIM })
     expect(sessions.faceSubscribe).not.toHaveBeenCalled()
     const unsubscribe = face.wire.subscribe(() => {})
     expect(sessions.faceSubscribe).toHaveBeenCalledTimes(1)
@@ -515,6 +582,15 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     expect(sessions.retainCalls.at(-1)).toEqual({ target: 'session-1', source: 'xlBuildConversation', facets: { conversation: true }, released: false })
     reference.release()
     expect(sessions.retainCalls.at(-1)?.released).toBe(true)
+
+    // Files/Sim use the project-scoped Remote directly; no Session command or
+    // short-lived binding participates in simulation admission.
+    const remotes = ctx.get('remote') as FakeRemote
+    await face.remote.xlBuildSimulation.execute('run project-1 verilog')
+    expect(remotes.execute).toHaveBeenCalledWith('run project-1 verilog')
+    expect(face.remote.directoryPicker).toBeDefined()
+    expect(sessions.commandCalls).not.toContain('run project-1 verilog')
+    expect(sessions.retainCalls.at(-1)).toEqual({ target: 'session-1', source: 'xlBuildConversation', facets: { conversation: true }, released: true })
 
     // The column's session management rides the same faces: the session
     // client backs the picker's list/create/refresh, and the workspaces
@@ -552,6 +628,49 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
   await ctx.fiber.dispose()
 });
 
+it('delivers a sim log quote through the target session input and releases the reference', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
+  const slots = new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  const input = new FakeConversationInput(ctx)
+  new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const panel = slots.entries('main').find((entry) => entry.component === WorkflowPanel)
+    const face = panel?.inject?.() as XlBuildInjected
+    sessions.retainedBinding = { ctx: {} }
+    const sessionId = 'session-1' as SessionId
+    const summary = { label: 'sim.log:2-2', title: 'sim.log', body: 'second line' }
+
+    // Draft mode: insert + focus, no submission; the short-lived reference
+    // releases even though the conversation column keeps its own.
+    expect(face.quoteConversation?.({ sessionId, text: 'second line', summary, submit: false })).toBe('ok')
+    expect(input.insertQuote).toHaveBeenCalledWith('second line', summary)
+    expect(input.focus).toHaveBeenCalledOnce()
+    expect(input.submit).not.toHaveBeenCalled()
+    expect(sessions.retainCalls.at(-1)).toEqual({ target: 'session-1', source: 'xlBuildSimQuote', facets: { conversation: true }, released: true })
+
+    // Auto-send mode queues the submission right after the insert.
+    expect(face.quoteConversation?.({ sessionId, text: 'second line', summary, submit: true })).toBe('sent')
+    expect(input.submit).toHaveBeenCalledWith('queue')
+
+    // A refused insert reports blocked and never submits.
+    input.insertQuote.mockReturnValueOnce(false)
+    expect(face.quoteConversation?.({ sessionId, text: 'x', summary, submit: true })).toBe('blocked')
+    expect(input.submit).toHaveBeenCalledOnce()
+  } finally {
+    await fiber.dispose()
+  }
+  await ctx.fiber.dispose()
+})
+
 it('retains a completed run whose cached projection values arrive with the list, state idle', async () => {
   const ctx = new Context()
   new FakeLocale(ctx)
@@ -560,6 +679,7 @@ it('retains a completed run whose cached projection values arrive with the list,
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
   new FakeSidebarRight(ctx)
   new FakeRemote(ctx)
   new FakeResources(ctx)
@@ -572,7 +692,7 @@ it('retains a completed run whose cached projection values arrive with the list,
 
     // Before the list lands the cached block, the wire shows only the retained session catalog.
     const initial = face.wire.getSnapshot()
-    expect(initial.view).toEqual(CATALOG)
+    expect(initial.view).toEqual({ ...CATALOG, sim: EMPTY_SIM })
 
     // A refreshList lands the completed run as a cold row: values present, cell state idle.
     sessions.publishList(LIST_WITH_CACHED_RUN)
@@ -583,6 +703,7 @@ it('retains a completed run whose cached projection values arrive with the list,
     // session (updatedAt 2) has an empty seeded catalog and must not blank
     // out the retained session's catalog the way the newest-view rule did.
     expect(merged.view?.catalog).toEqual(CATALOG.catalog)
+    expect(merged.view?.sim).toEqual(EMPTY_SIM)
     // The run session is the run's only carrier, so it owns the run in the
     // wire (legacy attribution for records without a session tag).
     expect([...(merged.runOwners ?? [])]).toEqual([['run-done', 'session-run']])
@@ -599,6 +720,7 @@ it('attributes legacy runs to their unique carrier session and drops them once a
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
   new FakeSidebarRight(ctx)
   new FakeRemote(ctx)
   new FakeResources(ctx)
@@ -610,18 +732,20 @@ it('attributes legacy runs to their unique carrier session and drops them once a
     const face = panel?.inject?.() as XlBuildInjected
 
     // Before the list lands the cached block, no run (and no owner) is known.
-    expect(face.wire.getSnapshot().view).toEqual(CATALOG)
+    expect(face.wire.getSnapshot().view).toEqual({ ...CATALOG, sim: EMPTY_SIM })
     expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([])
 
     // The run session contributes the completed legacy run; as its only
     // carrier it owns it.
     sessions.publishList(LIST_WITH_CACHED_RUN)
     expect(face.wire.getSnapshot().view?.runs.map((run) => run.runId)).toEqual(['run-done'])
+    expect(face.wire.getSnapshot().view?.sim).toEqual(EMPTY_SIM)
     expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([['run-done', 'session-run']])
 
     // Archiving the owner session drops the run from the merged view everywhere.
     workspaces.publishArchived(['session-run'])
     expect(face.wire.getSnapshot().view?.runs).toEqual([])
+    expect(face.wire.getSnapshot().view?.sim.projects).toEqual([])
     expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([['run-done', 'session-run']])
 
     // The panel face forwards the archive command with stopActivity.
@@ -642,6 +766,7 @@ it('prefers the settled copy of a run over a more recent running mirror', async 
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
   new FakeSidebarRight(ctx)
   new FakeRemote(ctx)
   new FakeResources(ctx)
@@ -661,12 +786,55 @@ it('prefers the settled copy of a run over a more recent running mirror', async 
     expect(merged.view?.runs[0]?.runId).toBe('run-stale')
     expect(merged.view?.runs[0]?.status).toBe('cancelled')
     expect(merged.view?.runs[0]?.totalDurationMs).toBe(1000)
+    expect(merged.view?.sim).toEqual(EMPTY_SIM)
     // The recorded tag, not recency, still names the owner.
     expect([...(merged.runOwners ?? [])]).toEqual([['run-stale', 'session-run-root']])
   } finally {
     await fiber.dispose()
   }
   await ctx.fiber.dispose()
+})
+
+it('does not rebind projection faces when a deferred refresh resolves after unsubscribe', async () => {
+  vi.useFakeTimers()
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
+  const slots = new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
+  new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
+  let resolveRefresh!: () => void
+  sessions.refreshImpl = () => new Promise<void>((resolve) => { resolveRefresh = resolve })
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const panel = slots.entries('main').find((entry) => entry.component === WorkflowPanel)
+    const face = panel?.inject?.() as XlBuildInjected
+    const listener = vi.fn()
+    const unsubscribe = face.wire.subscribe(listener)
+    vi.advanceTimersByTime(5000)
+    expect(sessions.refresh).toHaveBeenCalledTimes(1)
+
+    // Make the deferred read produce new source ids; applying it would rebind.
+    sessions.listState = LIST_WITH_CACHED_RUN
+    unsubscribe()
+    const subscribeCalls = sessions.faceSubscribe.mock.calls.length
+    resolveRefresh()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sessions.faceSubscribe).toHaveBeenCalledTimes(subscribeCalls)
+    expect(sessions.listeners).toHaveLength(0)
+    expect(listener).not.toHaveBeenCalled()
+  } finally {
+    await fiber.dispose()
+    await ctx.fiber.dispose()
+    vi.useRealTimers()
+  }
 })
 
 it('answers asks through the session command channel, never the chat prompt', async () => {
@@ -677,6 +845,7 @@ it('answers asks through the session command channel, never the chat prompt', as
   new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
   new FakeSidebarRight(ctx)
   new FakeRemote(ctx)
   new FakeResources(ctx)
@@ -714,6 +883,7 @@ it('maps tagged runs by their recorded session id and drops them once that sessi
   const slots = new FakeSlots(ctx)
   new FakeInputTriggers(ctx)
   new FakeUiConversation(ctx)
+  new FakeConversationInput(ctx)
   new FakeSidebarRight(ctx)
   new FakeRemote(ctx)
   new FakeResources(ctx)

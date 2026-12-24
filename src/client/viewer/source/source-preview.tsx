@@ -73,7 +73,7 @@ export function SourcePreview({ content, wrap, scrollportRef, path, t, useFindSh
           <Tooltip label={t('search')} shortcutKeys={findShortcut?.keys} side="bottom" portal>
             <button type="button" className={css.action} aria-label={t('search')}
               aria-keyshortcuts={findAriaKeys(findShortcut)} onClick={openSearch}>
-              <IconSearchOutlineRegular size={14} />
+              <IconSearchOutlineRegular size={18} />
             </button>
           </Tooltip>
           <Tooltip label={t(copyStatus)} side="bottom" portal>
@@ -83,7 +83,7 @@ export function SourcePreview({ content, wrap, scrollportRef, path, t, useFindSh
                 if (editor.current === instance) setCopyStatus(ok ? 'copied' : 'copyFailed')
               })
             }}>
-              {copyStatus === 'copied' ? <IconCheckOutlineRegular size={14} /> : <IconCopyOutlineRegular size={14} />}
+              {copyStatus === 'copied' ? <IconCheckOutlineRegular size={18} /> : <IconCopyOutlineRegular size={18} />}
             </button>
           </Tooltip>
         </div>

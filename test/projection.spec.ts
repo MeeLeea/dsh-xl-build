@@ -402,8 +402,12 @@ describe('xlBuild projection unit', () => {
   it('starts empty and declares its key', () => {
     const definition = createXlBuildProjection(OPTIONS)
     expect(definition.key).toBe('xlBuild')
-    expect(definition.stateVersion).toBe(3)
+    expect(definition.stateVersion).toBe(4)
     const state = definition.init({} as never, 0)
-    expect(buildXlBuildView(state, OPTIONS)).toEqual({ catalog: { agents: [], workflows: [] }, runs: [] })
+    expect(buildXlBuildView(state, OPTIONS)).toEqual({
+      catalog: { agents: [], workflows: [] },
+      runs: [],
+      sim: { projects: [], jobs: [], checks: {} },
+    })
   })
 })

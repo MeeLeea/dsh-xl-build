@@ -1,6 +1,6 @@
 # Token 成本模型与预算边界
 
-本文说明一次 Run 在哪些环节产生模型 token、现有预算实际约束什么、哪些成本没有上限。字段定义见 [workflow/README.md](../workflow/README.md)，设计意图见 [plan.md](plan.md)。
+本文说明一次 Run 在哪些环节产生模型 token、现有预算实际约束什么、哪些成本没有上限。字段定义见 [workflow/README.md](../workflow/README.md)。
 
 ## 1. 计费单位是模型面
 
@@ -27,7 +27,7 @@
 2. 每次重建工作集，上游读过的内容不可见，可能重复读取。
 3. 大头常在子 agent 内部的工具循环，`edgeMaxBytes` 管不到。
 
-文件通道的设计见 [artifact-handoff-proposal.md](artifact-handoff-proposal.md)。
+文件通道的设计见 [workflow/README.md](../workflow/README.md) 的「产物交接与运行目录」。
 
 ## 4. 重复与放大
 

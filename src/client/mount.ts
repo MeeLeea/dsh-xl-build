@@ -37,13 +37,22 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { xlBuildRunDefinition } from './run-card/definition.ts'
 import { XlBuildRunCard } from './run-card/XlBuildRunCard.tsx'
 import { XlBuildConversationSlotPanel } from './panel/ConversationColumn.tsx'
+import { deliverConversationQuote } from './panel/simQuote.ts'
 import { WorkflowPanel, type XlBuildInjected } from './panel/WorkflowPanel.tsx'
 import { parseXlBuildView, type WireSource, type XlBuildView, type XlBuildWire } from './wire.ts'
 import { registerWsSide, WS_SIDE_INJECT } from './wsside/mount.ts'
 import { applyViewer } from './viewer/index.ts'
+import type { SimulationPanelRemote } from './sim-remote.ts'
 
 /** The main-panel key the sidebar row navigates to. */
 export const PANEL_ID = 'xl-build' as MainPanelId
+
+declare module '@deepseek-ai/dsh-api-session-controller/client' {
+  interface SessionReferenceSourceMap {
+    /** Short-lived reference held while quoting a Sim log excerpt into a Session composer. */
+    xlBuildSimQuote: unknown
+  }
+}
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
@@ -53,7 +62,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 }
 
 /** Client services the xl-build UI injects. */
-export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'sidebarRight', 'workspaces', 'remote', 'remote.workspaceFiles', 'resources']
+export const inject = ['locale', 'sessions', 'slots', 'inputTriggers', 'uiConversation', 'conversation', 'sidebarRight', 'workspaces', 'remote', 'remote.workspaceFiles', 'remote.directoryPicker', 'resources']
 
 /** Sidebar row order: agent-multi occupies 30, builtins stay clear of both. */
 const PANEL_ORDER = 40
@@ -81,6 +90,9 @@ function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undef
   let stopFaces: (() => void)[] = []
   let boundIds: readonly SessionId[] = []
   let pollTimer: ReturnType<typeof setInterval> | undefined
+  // Invalidates an in-flight list refresh when the last subscriber leaves;
+  // a later subscription must never inherit that older async continuation.
+  let generation = 0
   let cached: XlBuildWire = { view: undefined }
   // Per-session parse caches keep each contributing view ref-stable, which
   // the merged view's ref stability, and useSyncExternalStore, depend on.
@@ -251,7 +263,10 @@ function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undef
     if (catalogSource === undefined) return { view: undefined }
     mergeInputs = views
     mergeArchived = archived
-    mergeWire = { view: { catalog: catalogSource.catalog, runs }, runOwners: owners }
+    // Simulation is a global Remote snapshot, never a per-session projection
+    // merge. Keep the legacy wire slot empty so archive/session recency cannot
+    // filter, mirror, or attach ownership to projects, jobs, or checks.
+    mergeWire = { view: { catalog: catalogSource.catalog, runs, sim: { projects: [], jobs: [], checks: {} } }, runOwners: owners }
     return mergeWire
   }
 
@@ -317,8 +332,10 @@ function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undef
   // fire-and-catch: an offline or transient failure just waits one cycle.
   const refreshSessions = typeof ctx.sessions.refresh === 'function'
     ? async (): Promise<void> => {
+        const ticket = generation
         try {
           await ctx.sessions.refresh()
+          if (ticket !== generation || listeners.size === 0) return
           applyNext(read(), true)
         } catch {
           // offline or transient: the next poll retries
@@ -337,6 +354,7 @@ function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undef
     subscribe: (listener) => {
       listeners.add(listener)
       if (listeners.size === 1) {
+        generation += 1
         stopList = ctx.sessions.list.subscribe(() => applyNext(read(), true))
         // The archive set lives in the workspaces snapshot; a delete lands
         // there before any session-list row moves, so this subscription is
@@ -350,6 +368,7 @@ function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undef
       return () => {
         listeners.delete(listener)
         if (listeners.size === 0) {
+          generation += 1
           stopList?.()
           stopList = undefined
           stopArchived?.()
@@ -407,6 +426,15 @@ function registerAskSubmit(ctx: ClientContext): void {
  * @param ctx - browser services.
  */
 function registerUi(ctx: ClientContext): void {
+  // Generated Typert namespaces live in a sibling fiber below the API
+  // gateway. Resolve the composed key through reflection; ancestor-only
+  // injection of `remote.xlBuildSimulation` would never see this mount.
+  const xlBuildSimulation = ctx.reflect.get('remote.xlBuildSimulation') as
+    | SimulationPanelRemote['xlBuildSimulation']
+    | undefined
+  if (xlBuildSimulation === undefined) {
+    throw new Error('remote.xlBuildSimulation namespace is not mounted')
+  }
   registerAskSubmit(ctx)
   applyViewer(ctx)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'client-ui-xl-build: dictionaries')
@@ -446,6 +474,30 @@ function registerUi(ctx: ClientContext): void {
       // scopes the picker to the bound session's workspace.
       sessions: ctx.sessions,
       workspaces,
+      // Runs/artifacts keep their existing Session clients above. Files/Sim
+      // use only the project-scoped simulation and directory-picker Remotes.
+      remote: {
+        xlBuildSimulation,
+        directoryPicker: ctx.remote.directoryPicker,
+      } satisfies SimulationPanelRemote,
+      openResource: (address, line) => {
+        ctx.sidebarRight.openResource(address, line === undefined ? undefined : { params: { line } })
+      },
+      // Sim log quoting rides the host's own composer channel: a short-lived
+      // retained binding resolves the target Session's input facade, the quote
+      // inserts through insertQuote (the native quote path), and the reference
+      // releases immediately — the conversation column holds the live one.
+      quoteConversation: (request) => {
+        const reference = ctx.sessions.retain(request.sessionId, {
+          source: 'xlBuildSimQuote',
+          facets: { conversation: true },
+        })
+        try {
+          return deliverConversationQuote({ input: ctx.conversation.input.for(reference.binding.ctx) }, request)
+        } finally {
+          reference.release()
+        }
+      },
       // Deletion is archiving: the durable archive set hides the run's owner
       // session (and the run itself through the wire's owner filter) while
       // stopping any work it still has in flight — the owner is a legacy

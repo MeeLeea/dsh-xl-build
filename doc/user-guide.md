@@ -1,6 +1,6 @@
 # dsh-xl-build 使用指南
 
-声明式子智能体、图式工作流编排与运行看板，[DeepSeek Harness](https://www.deepseek.com) 的独立第三方插件。设计权威见 [doc/plan.md](plan.md)；本文只讲安装与使用。
+声明式子智能体、图式工作流编排与运行看板，[DeepSeek Harness](https://www.deepseek.com) 的独立第三方插件。本文只讲安装与使用；字段与校验规则见 [workflow/README.md](../workflow/README.md)。
 
 ## 安装
 
@@ -29,7 +29,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 
 ## 三种入口
 
-分工固定（[plan.md](plan.md) §5.4）：**注册工具 = 模型自决，@提及 = 用户显式指定执行者，`/workflow` = 用户驱动整图。** 三者不合并、不设开关。与 agent preset 委派路径（`xl_subagent` / `agent_preset`）的逐维度效果对照见 [delegation-paths.md](delegation-paths.md)。
+分工固定：**注册工具 = 模型自决，@提及 = 用户显式指定执行者，`/workflow` = 用户驱动整图。** 三者不合并、不设开关。与 agent preset 委派路径（`xl_subagent` / `agent_preset`）的映射与差异见 [agents/README.md](../agents/README.md)。
 
 1. **工具 `xl_agent_list` / `xl_agent_run`**：模型可自主调用。`xl_agent_list` 只返回 `id`/`name`/`description`（不泄露 prompt），模型据此挑选执行者并委托单个任务。
 2. **@提及**：输入框里 `@研究 查一下……` 即用户点名。解析与定向发生在本步并写入日志（第一条指令是“本步第一个动作必须是调用 `xl_agent_run`”），真正执行永远走工具——不存在静默触发副作用。
@@ -39,7 +39,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 /workflow list                            # 列出已保存工作流（含解析失败文件及其错误）
 /workflow validate <file>                 # 校验一个 .json/.yml/.py 定义
 /workflow run <id> ["<single input>"] [--input k=v ...] [--self <nodeId>]   # 位置参数填唯一未填的声明输入
-/workflow export <id> --mermaid           # 导出 plan.md §6.6 的 mermaid 文本
+/workflow export <id> --mermaid           # 导出 mermaid 文本
 ```
 
 `run` 以发起会话为 run-root 执行整张图（workflow agent 是发起会话的可继续子会话，可从顶栏智能体菜单打开）；运行完成会在本会话发出一条 follow-up（runId + 摘要 + 产出链接）。`--self <nodeId>` 把该节点标记为 `self: true`——子智能体在父会话可见、可继续对话（注意下文“self 的记忆限制”）。
@@ -48,7 +48,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 
 ## 工作流定义
 
-定义放在 `workflowsDir`（默认 `workflows/`，相对 dsh 进程工作目录），支持 `.json`、`.yml`、`.yaml`；`run <id>`/`export <id>` 按文档里的 `id` 字段匹配，与文件名无关。包内 `workflow/` 目录随包作为**内置目录**参与解析：用户目录优先（同 id 的有效文档覆盖内置文档），内置条目在 `list` 输出里带 `(builtin)` 标记；内置文件损坏视为打包错误，插件加载直接失败。schemaVersion 门（[plan.md](plan.md) §6.7）：缺失版本直接拒绝并提示补 `"schemaVersion": 1`；高于本插件支持的版本拒绝并说明原因；低于时逐版本 `migrate()` 升级。
+定义放在 `workflowsDir`（默认 `workflows/`，相对 dsh 进程工作目录），支持 `.json`、`.yml`、`.yaml`；`run <id>`/`export <id>` 按文档里的 `id` 字段匹配，与文件名无关。包内 `workflow/` 目录随包作为**内置目录**参与解析：用户目录优先（同 id 的有效文档覆盖内置文档），内置条目在 `list` 输出里带 `(builtin)` 标记；内置文件损坏视为打包错误，插件加载直接失败。schemaVersion 门：缺失版本直接拒绝并提示补 `"schemaVersion": 1`；高于本插件支持的版本拒绝并说明原因；低于时逐版本 `migrate()` 升级。
 
 完整示例（与 [test/fixtures/release-demo.json](../test/fixtures/release-demo.json) 逐字一致，该文件被测试套件实际加载与校验）：
 
@@ -74,7 +74,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 }
 ```
 
-节点种类：`input` / `agent` / `script` / `tool` / `router` / `join` / `loop` / `subworkflow` / `output` / `note`；边种类：`flow` / `branch` / `fan-out` / `fan-in` / `loop-back` / `error`。字段与校验规则以 [doc/plan.md](plan.md) §6 为准（V1–V22）。
+节点种类：`input` / `agent` / `script` / `tool` / `router` / `join` / `loop` / `subworkflow` / `output` / `note`；边种类：`flow` / `branch` / `fan-out` / `fan-in` / `loop-back` / `error`。字段与校验规则以 [workflow/README.md](../workflow/README.md) 为准（V1–V22）。
 
 ### Python DSL
 
@@ -98,7 +98,7 @@ workflow.edge("start", "research")
 
 ## self 的记忆限制
 
-`self: true` 的 agent 节点在本会话的子智能体目录里可见、可被用户继续对话，但**子智能体不会继承父会话的聊天历史**（子激活是全新会话）。上下文注入只有一个通道：节点的 `context` 字段——`none`（默认）、`{ "lastMessages": n }`（父会话最近 n 条）、`{ "from": "run-input" }`（Run 输入）。`self: true` 不允许取 `none`（校验规则 V16）；`{ "from": "memory" }` 与 `{{memory}}` 模板变量注入工作流长期记忆（见下文「长期记忆」；依据 [plan.md](plan.md) §6.8）。
+`self: true` 的 agent 节点在本会话的子智能体目录里可见、可被用户继续对话，但**子智能体不会继承父会话的聊天历史**（子激活是全新会话）。上下文注入只有一个通道：节点的 `context` 字段——`none`（默认）、`{ "lastMessages": n }`（父会话最近 n 条）、`{ "from": "run-input" }`（Run 输入）。`self: true` 不允许取 `none`（校验规则 V16）；`{ "from": "memory" }` 与 `{{memory}}` 模板变量注入工作流长期记忆（见下文「长期记忆」）。
 
 ## 长期记忆
 
@@ -111,9 +111,21 @@ workflow.edge("start", "research")
 - **范围与成本**：只有工作流 Run 读写记忆；`xl_agent_run` 工具与 @提及路径从不读写。每个结束的 Run 固定多一次策展模型调用，策展输出受 `memoryMaxBytes` 约束。
 - **手工编辑**：记忆文件是普通 Markdown，可手工查看、编辑或删除；策展每次读盘，改动在下一次 Run 启动时生效，删除文件即清空该工作流的记忆。
 
+## 仿真工程（Files / Sim）
+
+Files 与 Sim 是独立工程工作台，不需要创建、选择或绑定聊天会话。点击“打开工程文件夹”使用系统目录选择器，或粘贴目录路径后打开；支持 Verilog/SystemVerilog、C++ 与 SystemC manifest 扫描。源码按工程 manifest 白名单读取，工程外路径与未登记文件会被拒绝。
+
+- **Files**：查看/新建源码、设置顶层、排除或恢复文件、运行单文件语法检查，并从诊断跳回对应文件。
+- **Sim**：选择工具链与顶层，运行、取消、重跑，查看阶段、诊断、日志和产物；VCD 可直接在宿主机的 GTKWave 中打开。
+- **归属**：工程由 `projectId` 标识，任务和进程由 `jobId` 标识。切换或停止聊天会话不会改变工程或取消任务；Host 退出会统一清理未结束进程。
+- **兼容**：旧含 `sessionId` 的 job 与旧 Session 数据只做迁移/读取兼容，不再形成运行时绑定。
+- **命令**：`/sim import <dir>`、`run <projectId> [verilog|cpp|systemc]`、`rerun <jobId>`、`cancel <jobId>`、`top <projectId> [module]`、`include|exclude <projectId> <files...>`、`newfile <projectId> <path>`、`check <projectId> <path>`、`wave <jobId>`、`prune`。
+
+仿真配置默认值定义在 `src/host/config.ts`：`simEnabled`、`simDir`、`simTimeoutMs`、`simRecentJobs`、`simDiagnosticsMax`、`simMaxProjects`、`simMaxChecks`、`simLogPreviewLines`、`simPython`、`simVerilogCommand`、`simCppCompiler`、`simGtkWaveCommand`、`simSystemcHome`、`simSystemcCommand`。SystemC 可通过 `simSystemcHome` 指向包含 `include` 与 `lib` 的安装前缀，或使用 `simSystemcCommand` 自定义启动命令。完整设计与迁移边界见 [sim-project-centric.md](sim-project-centric.md)；本机环境要求、完整仿真与单文件检查的区别、逐工具使用步骤和派生目录树见 [simulation-environment.md](simulation-environment.md)。
+
 ## 与内置 workflow 工具的分工
 
-仓库自带的 `workflow` 工具是**脚本式**编排：模型现写一段 PTC 脚本，用 `agent()`/`parallel()`/`pipeline()` 组合，适合一次性的 fan-out。本插件是**图式**编排：拓扑声明式落盘、节点级状态与边载荷可见、join/quorum 与 loop 收敛是引擎语义、每次 Run 有独立目录与产物。两者并存：本插件不注册 `ctx.workflowEngine`，不会顶替内置路径；脚本式 fan-out 用内置 `workflow` 工具，图式编排用本插件（决策依据 [plan.md](plan.md) §6.5）。
+仓库自带的 `workflow` 工具是**脚本式**编排：模型现写一段 PTC 脚本，用 `agent()`/`parallel()`/`pipeline()` 组合，适合一次性的 fan-out。本插件是**图式**编排：拓扑声明式落盘、节点级状态与边载荷可见、join/quorum 与 loop 收敛是引擎语义、每次 Run 有独立目录与产物。两者并存：本插件不注册 `ctx.workflowEngine`，不会顶替内置路径；脚本式 fan-out 用内置 `workflow` 工具，图式编排用本插件。
 
 ## Config 全表
 
@@ -132,6 +144,7 @@ workflow.edge("start", "research")
 | `allowedScriptRuntimes` | `['shell', 'ptc']` | script 节点允许请求的 runtime 白名单 |
 | `allowedTools` | `[]` | tool 节点允许调用的宿主工具名白名单；空数组表示禁用全部 tool 节点（文档级 `tools` 只能收窄） |
 | `retryableToolErrors` | `[]` | 允许重试的工具错误码；空数组表示从不重试 |
+| `pauseWhileAsking` | `true` | ask 节点或 agent 提问轮次等待用户答复时暂停启动新节点（interrupt 语义）；设为 `false` 允许无关分支继续调度 |
 | `wirePreviewBytes` | `2048` | 投影里单个节点输出预览的字节预算 |
 | `recentRuns` | `5` | 投影保留的已结束 Run 数 |
 | `persistRuns` | `true` | 结束的 Run 是否落盘到 `runsDir` |
@@ -156,7 +169,7 @@ workflow.edge("start", "research")
 - `agent` / `script` 节点可用 `artifacts` 声明产出文件：每条是 glob 字符串或 `{ glob, title?, summary?, role? }` 对象（`role` 取 `handoff` / `inplace` / `draft`，默认 `handoff`；同一文件归声明顺序最靠前的声明）。glob 相对 Run 工作目录，可用 `*` / `**` 与 `{{...}}` 模板；详见 [workflow/README.md](../workflow/README.md) 的「节点字段」。节点完成后引擎扫描命中文件，按同样的地址形式上报——看板节点详情出现可点开的链接（完成通知不枚举产物清单，以 run 卡片为准）。没写出来的文件只是不出现在列表里，不影响节点成败。`artifactHandoff` 非 `off` 时另按 `role` 分类、记摘要并写交接 manifest 与索引（见下文「产物交接」）。
 - 运行完成向发起会话发 follow-up：文本含 runId 与结果、首个产物路径（若有）与失败原因，末尾附「向用户转述即可、勿调查」的行为指令；产物完整清单以 run 卡片与 `/workflow list` 为准。
 - Run 进行中，全部事件记录同时镜像进发起会话：聊天时间线把它们折叠成一张实时 Run 卡片（各节点状态、memory 摘要、最终 outcome），在发起它的会话里即可追踪，不必打开看板。镜像是尽力而为——发起会话中途关闭只停止镜像，不影响 Run 本体与落盘 journal。
-- mermaid 文本由宿主按 [plan.md](plan.md) §6.6 的固定投影生成（`/workflow export` 与看板工具栏的复制/下载 `.mmd` 同一来源），形状不随版本漂移。
+- mermaid 文本由宿主按固定投影生成（`/workflow export` 与看板工具栏的复制/下载 `.mmd` 同一来源），形状不随版本漂移。
 - 看板输出预览按 `wirePreviewBytes` 截断；完整输出在产物文件与 journal 里。
 
 ## 产物交接

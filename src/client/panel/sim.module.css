@@ -1,0 +1,705 @@
+/* Files/Sim workbench. All colors and elevation come from Web shell tokens. */
+.page {
+  --sim-accent: var(--dsw-alias-state-business-primary);
+  --sim-hover: var(--dsw-alias-interactive-bg-hover);
+  --sim-pressed: var(--dsw-alias-interactive-bg-active);
+  --sim-radius: var(--dsw-radius-sm, 8px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+}
+
+.toolbar,
+.actionRow,
+.pageBar,
+.sourceToolbar,
+.cardHead,
+.jobTitle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.toolbar {
+  justify-content: space-between;
+}
+
+.projectPicker {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.projectPicker select,
+.inlineForm input {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 8px;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--sim-radius);
+}
+
+.toolbar .projectPicker {
+  flex: 1 1 280px;
+  width: auto;
+}
+
+.projectPicker select {
+  flex: 1 1 160px;
+}
+
+.inlineForm {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.inlineForm input {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.toolbar button,
+.projectBar button,
+.paneHead button,
+.sourceToolbar button,
+.actionRow button,
+.pageBar button,
+.artifactList button {
+  flex: none;
+  min-height: 26px;
+  padding: 2px 9px;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--sim-radius);
+  cursor: pointer;
+}
+
+.toolbar button:hover:not(:disabled),
+.projectBar button:hover:not(:disabled),
+.paneHead button:hover:not(:disabled),
+.sourceToolbar button:hover:not(:disabled),
+.actionRow button:hover:not(:disabled),
+.pageBar button:hover:not(:disabled),
+.artifactList button:hover:not(:disabled) {
+  background: var(--sim-hover);
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.page button:focus-visible,
+.page select:focus-visible,
+.page input:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--sim-accent));
+  outline-offset: 1px;
+}
+
+.page button:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
+.bindingHint,
+.success,
+.error,
+.truncated,
+.muted {
+  margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.bindingHint,
+.muted {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.success {
+  color: var(--dsw-alias-state-success-primary);
+}
+
+.error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.truncated {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.filesSidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* The file workbench fills the whole tab page instead of sizing to its
+   content, so the split row and its divider reach the panel's bottom edge.
+   Each pane keeps its own height and scrolls internally when the window is
+   too short, rather than pushing the page scroller. */
+.filesPage {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Neither split pane wears card chrome. The seam draws the single vertical
+   rule between them, and horizontal rules group the sidebar's project and
+   tree blocks. */
+.filesSplit > :first-child,
+.filesSplit > :last-child {
+  border: 0;
+  border-radius: 0;
+}
+
+.filesSplit > :first-child {
+  padding: 10px 12px 10px 0;
+  overflow: visible;
+}
+
+.filesSplit > :last-child {
+  padding: 10px 0 10px 12px;
+}
+
+/* The shared card rule hands each card's last child a scroller. Here the
+   panes own their height instead, so only the tree and the code scroll and
+   the toolbar, forms, and page bar stay put. */
+.filesSplit > :first-child > .filesSidebar,
+.filesSplit > :last-child > .sourcePane {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The seam normally rides a short grab pill inside the gap, because the card
+   frames draw the boundary. With the frames gone it becomes the panel's
+   full-height divider, still recolored on hover, focus, and drag. */
+.filesSplit > [role='separator']::after {
+  width: 1px;
+  height: auto;
+  align-self: stretch;
+  border-radius: 0;
+}
+
+.sidebarProject {
+  flex: 0 0 auto;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+/* One project row: the picker (or the plain group title) on the left and the
+   native directory picker on the right. The row never wraps; the select gives
+   up width instead of pushing the button onto a second line. */
+.projectBar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.projectBar > strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projectBar .projectPicker {
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
+  width: auto;
+}
+
+.projectBar .projectPicker > span {
+  flex: none;
+}
+
+.projectBar .projectPicker select {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+.projectBar button {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.simCard {
+  min-width: 0;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md, 12px);
+}
+
+.treePane,
+.sourcePane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  padding: 0;
+  overflow: hidden;
+}
+
+.paneHead {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.paneHead .inlineForm {
+  width: 100%;
+}
+
+.treePane .paneHead {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.paneHead > strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.treeBody {
+  min-height: 220px;
+  max-height: 560px;
+  overflow: auto;
+}
+
+/* Full-height pane bodies: the tree and the code take the space the headers
+   leave and scroll there, instead of capping out at a fixed pixel height. */
+.filesSplit .treePane {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.filesSplit .treeBody,
+.filesSplit .sourceContent {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+.filesSplit .paneHead,
+.filesSplit .sourceToolbar,
+.filesSplit .pageBar {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 720px) {
+  .filesSplit > :first-child {
+    padding: 0 0 12px;
+    border-bottom: 1px solid var(--dsw-alias-border-l2);
+  }
+}
+
+.fallbackTree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.fallbackTree button {
+  width: 100%;
+  padding: 5px 7px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  color: var(--dsw-alias-label-primary);
+  background: none;
+  border: 0;
+  border-radius: var(--sim-radius);
+  cursor: pointer;
+}
+
+.fallbackTree button:hover {
+  background: var(--sim-hover);
+}
+
+.sourceToolbar {
+  justify-content: space-between;
+}
+
+.fileTitle {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--ds-font-family-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pageBar {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size, 12px);
+}
+
+.sourceContent {
+  min-height: 240px;
+  max-height: 640px;
+  overflow: auto;
+}
+
+/* The preview is a plain pane, so the shared markdown CodeBlock drops its own
+   card: no tinted background, rounded corners, or outer margin. These are the
+   component's theming hooks, and its pre background — including the !important
+   shiki rule — reads the same variable, so one override clears both layers. */
+.sourceContent .sourceCode {
+  --dsl-code-block-background: transparent;
+  --dsl-code-block-border-radius: 0;
+  margin: 0;
+  background: transparent;
+}
+
+/* Code aligns with the toolbar above it instead of sitting in a padded box. */
+.sourceContent .sourceCode :where(pre) {
+  padding: 8px 0;
+}
+
+/* CodeBlock's own gutter uses a CSS counter; seed it with the Remote page offset. */
+.sourceCode[data-line-numbers='true'] :where(pre) code,
+.logCode[data-line-numbers='true'] :where(pre) code {
+  counter-reset: source-line var(--xl-source-line-start, 0);
+}
+
+.sourceCode :global(.line[data-active-line='true']) {
+  background: color-mix(in srgb, var(--sim-accent) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--sim-accent);
+}
+
+.simCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+}
+
+.cardHead > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settingsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.settingsGrid > div {
+  min-width: 0;
+  padding: 6px 8px;
+  background: var(--sim-hover);
+  border-radius: var(--sim-radius);
+}
+
+.settingsGrid dt {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.settingsGrid dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  font-family: var(--ds-font-family-code);
+}
+
+.jobLayout {
+  display: grid;
+  grid-template-columns: minmax(180px, .8fr) minmax(0, 2fr);
+  gap: 12px;
+  min-width: 0;
+}
+
+.jobList {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.jobRow,
+.jobRowActive {
+  min-width: 0;
+  border-radius: var(--sim-radius);
+}
+
+.jobRowActive {
+  background: color-mix(in srgb, var(--sim-accent) 10%, transparent);
+  box-shadow: inset 2px 0 0 var(--sim-accent);
+}
+
+.jobSelect {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+  text-align: left;
+  color: var(--dsw-alias-label-primary);
+  background: none;
+  border: 0;
+  border-radius: var(--sim-radius);
+  cursor: pointer;
+}
+
+.jobSelect:hover {
+  background: var(--sim-hover);
+}
+
+.jobSelect > span,
+.jobSelect > small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobSelect > small,
+.jobTitle > span {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.jobDetail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.jobTitle > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobStatusPassed {
+  color: var(--dsw-alias-state-success-primary) !important;
+}
+
+.jobStatusFailed,
+.jobStatusError {
+  color: var(--dsw-alias-state-error-primary) !important;
+}
+
+.jobStatusAborted {
+  color: var(--dsw-alias-state-warn-primary) !important;
+}
+
+.toolAction {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.toolStatusDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  background: currentcolor;
+  border-radius: 50%;
+}
+
+.phaseList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding-inline-start: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.guidance {
+  padding: 8px 10px;
+  color: var(--dsw-alias-label-secondary);
+  background: var(--sim-hover);
+  border-inline-start: 2px solid var(--dsw-alias-state-warn-primary);
+  border-radius: var(--sim-radius);
+}
+
+.guidance ul {
+  margin: 5px 0 0;
+  padding-inline-start: 18px;
+}
+
+.diagnosticList,
+.artifactList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.diagnosticList > li {
+  min-width: 0;
+}
+
+.diagnosticList button {
+  display: grid;
+  grid-template-columns: minmax(100px, auto) auto minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  font: inherit;
+  text-align: left;
+  color: var(--dsw-alias-label-primary);
+  background: none;
+  border: 0;
+  border-radius: var(--sim-radius);
+  cursor: pointer;
+}
+
+.diagnosticList button:hover {
+  background: var(--sim-hover);
+}
+
+.diagnosticLocation {
+  font-family: var(--ds-font-family-code);
+  overflow-wrap: anywhere;
+}
+
+.diagnosticSeverity {
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.diagnosticMessage {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.guidanceText {
+  margin: 3px 8px;
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+.artifactList > li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.artifactList > li > span {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--ds-font-family-code);
+}
+
+.artifactList small {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.logCode {
+  max-height: 640px;
+  overflow: auto;
+}
+
+/* Log selection quoting: the floating action rides above the selected lines
+   inside a positioned host, so scrolling the log keeps it on the selection. */
+.logSelectionHost {
+  position: relative;
+}
+
+.quoteSelectionButton {
+  position: absolute;
+  z-index: 5;
+  min-height: 26px;
+  padding: 2px 10px;
+  overflow: hidden;
+  font: inherit;
+  color: var(--dsw-alias-label-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--sim-radius);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 18%);
+  cursor: pointer;
+  transform: translateX(-50%);
+}
+
+.quoteSelectionButton:hover {
+  background: var(--sim-hover);
+  border-color: var(--dsw-alias-border-l3);
+}
+
+.autoSendToggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size, 12px);
+  cursor: pointer;
+}
+
+@media (max-width: 800px) {
+  .jobLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .treeBody {
+    min-height: 120px;
+    max-height: 320px;
+  }
+
+  .sourceToolbar,
+  .toolbar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .projectPicker,
+  .projectPicker select {
+    width: 100%;
+  }
+
+  .diagnosticList button {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .diagnosticMessage {
+    grid-column: 1 / -1;
+  }
+}

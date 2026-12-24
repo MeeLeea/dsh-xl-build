@@ -78,7 +78,7 @@ export function AgentPromptEditor(props: PropsLocale<'xl-build'> & { readonly te
               aria-keyshortcuts="Control+F Meta+F"
               onClick={openSearch}
             >
-              <IconSearchOutlineRegular size={14} />
+              <IconSearchOutlineRegular size={18} />
             </button>
           </Tooltip>
           <Tooltip label={t(COPY_LABEL[copyStatus])} side="bottom" portal>
@@ -93,7 +93,7 @@ export function AgentPromptEditor(props: PropsLocale<'xl-build'> & { readonly te
                 })
               }}
             >
-              {copyStatus === 'copied' ? <IconCheckOutlineRegular size={14} /> : <IconCopyOutlineRegular size={14} />}
+              {copyStatus === 'copied' ? <IconCheckOutlineRegular size={18} /> : <IconCopyOutlineRegular size={18} />}
             </button>
           </Tooltip>
         </div>

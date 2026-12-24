@@ -118,4 +118,71 @@ describe('parseXlBuildView', () => {
     expect(parseXlBuildView('text')).toBeUndefined()
     expect(parseXlBuildView({ other: true })).toBeUndefined()
   })
+
+  it('supplies an empty sim slice for legacy projections', () => {
+    expect(parseXlBuildView({ catalog, runs: [validRun] })?.sim).toEqual({ projects: [], jobs: [], checks: {} })
+    expect(parseXlBuildView({ sim: { projects: [], jobs: [], checks: {} } })?.runs).toEqual([])
+  })
+
+  it('parses the Host sim contract, including phase objects and relative diagnostics', () => {
+    const view = parseXlBuildView({
+      catalog,
+      runs: [],
+      sim: {
+        projects: [{
+          projectId: 'project-1', rootPath: 'D:/work/sim', updatedAt: 1,
+          manifest: {
+            entries: [{ path: 'rtl/tbtop.sv', displayPath: 'RTL/TbTop.sv', absolutePath: 'D:/work/sim/rtl/tbtop.sv', included: true, kind: 'systemverilog' }],
+            settings: { top: 'TbTop', files: ['rtl/tbtop.sv'], durationNs: 1000 },
+          },
+        }],
+        jobs: [{
+          jobId: 'job-1', projectId: 'project-1', tool: 'verilog', status: 'failed',
+          phase: { phase: 'compile', status: 'failed', durationMs: 4 },
+          phases: [{ phase: 'compile', status: 'failed', durationMs: 4 }],
+          startedAt: 1, endedAt: 5, durationMs: 4,
+          diagnostics: [{ file: 'src/top.v', line: 2, column: 3, severity: 'error', message: 'bad', messageTruncated: false, category: 'unknown-module' }],
+          diagnosticsTruncated: true,
+          logPreviewLines: 17,
+          artifacts: [{ ref: { id: 'wave', kind: 'vcd', path: 'dsh-resource://file/session-1/wave.vcd', title: 'wave.vcd' }, path: 'D:/work/sim/wave.vcd', kind: 'vcd', bytes: 10 }],
+          summary: { assertions: 2 },
+        }],
+        checks: {},
+      },
+    })
+    expect(view?.sim.projects[0]?.manifest.entries[0]?.displayPath).toBe('RTL/TbTop.sv')
+    expect(view?.sim.projects[0]?.manifest.settings).toEqual({ top: 'TbTop', files: ['rtl/tbtop.sv'], durationNs: 1000 })
+    expect(view?.sim.jobs[0]?.phase).toEqual({ phase: 'compile', status: 'failed', durationMs: 4 })
+    expect(view?.sim.jobs[0]?.diagnostics[0]?.file).toBe('src/top.v')
+    expect(view?.sim.jobs[0]?.logPreviewLines).toBe(17)
+    expect(view?.sim.jobs[0]?.artifacts[0]?.ref.path).toBe('dsh-resource://file/session-1/wave.vcd')
+  })
+
+  it('degrades sim records and diagnostics independently', () => {
+    const project = {
+      projectId: 'project-1', rootPath: '/sim', updatedAt: 1,
+      manifest: { entries: [], settings: {} },
+    }
+    const job = {
+      jobId: 'job-1', projectId: 'project-1', tool: 'verilog', status: 'failed',
+      diagnostics: [{ file: 42 }, { file: 'src/top.v', line: 1, column: 1, severity: 'error', message: 'bad', messageTruncated: false }],
+    }
+    const view = parseXlBuildView({
+      catalog,
+      runs: [],
+      sim: {
+        projects: [{ projectId: 42 }, project],
+        jobs: [{ jobId: 42 }, job],
+        checks: {
+          'bad.v': { projectId: 42 },
+          'src/top.v': { projectId: 'project-1', path: 'src/top.v', tool: 'verilog', status: 'done', ok: false, diagnostics: job.diagnostics },
+        },
+      },
+    })
+    expect(view?.sim.projects.map((item) => item.projectId)).toEqual(['project-1'])
+    expect(view?.sim.jobs.map((item) => item.jobId)).toEqual(['job-1'])
+    expect(view?.sim.jobs[0]?.diagnostics).toHaveLength(1)
+    expect(Object.keys(view?.sim.checks ?? {})).toEqual(['src/top.v'])
+    expect(view?.sim.checks['src/top.v']?.diagnostics).toHaveLength(1)
+  })
 })

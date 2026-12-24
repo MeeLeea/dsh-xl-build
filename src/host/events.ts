@@ -401,6 +401,161 @@ export const MemoryUpdatedRecordSchema = z.object({
 })
 export type MemoryUpdatedPayload = z.infer<typeof MemoryUpdatedRecordSchema>
 
+/** Simulation toolchain selected for a project run or file check. */
+export const SimToolSchema = z.enum(['verilog', 'cpp', 'systemc'])
+export type SimTool = z.infer<typeof SimToolSchema>
+
+/** Manifest classification used by project trees and simulation defaults. */
+export const SimEntryKindSchema = z.enum(['verilog', 'cpp', 'systemc', 'header', 'cmake'])
+export type SimEntryKind = z.infer<typeof SimEntryKindSchema>
+
+/** One source file in an imported simulation project. */
+export const SimProjectEntrySchema = z.object({
+  /** Project-root-relative canonical key, `/`-joined and case-folded on Windows. */
+  path: z.string(),
+  /** Original project-relative POSIX path; preserves filename case for display and tool input. */
+  displayPath: z.string().optional(),
+  /** Absolute filesystem path used by `remote.workspaceFiles`. */
+  absolutePath: z.string(),
+  kind: SimEntryKindSchema,
+  included: z.boolean(),
+})
+export type SimProjectEntry = z.infer<typeof SimProjectEntrySchema>
+
+/** User-controlled simulation settings saved with the project. */
+export const SimProjectSettingsSchema = z.object({
+  top: z.string().optional(),
+  files: z.array(z.string()).optional(),
+  durationNs: z.number().int().positive().optional(),
+})
+export type SimProjectSettings = z.infer<typeof SimProjectSettingsSchema>
+
+/** Durable project manifest: source entries plus the settings used by a new run. */
+export const SimProjectManifestSchema = z.object({
+  entries: z.array(SimProjectEntrySchema),
+  settings: SimProjectSettingsSchema,
+})
+export type SimProjectManifest = z.infer<typeof SimProjectManifestSchema>
+
+/** Project state carried by `simProjectUpdated` and the projection. */
+export const SimProjectSchema = z.object({
+  projectId: z.string(),
+  rootPath: z.string(),
+  manifest: SimProjectManifestSchema,
+  updatedAt: z.number().int().nonnegative(),
+})
+export type SimProject = z.infer<typeof SimProjectSchema>
+
+export const SimProjectUpdatedRecordSchema = SimProjectSchema.extend({
+  version: z.literal(1),
+})
+export type SimProjectUpdatedPayload = z.infer<typeof SimProjectUpdatedRecordSchema>
+
+/** One parsed compiler or simulator diagnostic. */
+export const SimDiagnosticSchema = z.object({
+  file: z.string(),
+  line: z.number().int().nonnegative(),
+  column: z.number().int().nonnegative(),
+  severity: z.enum(['error', 'warning', 'info']),
+  message: z.string(),
+  messageTruncated: z.boolean(),
+  /** Multi-file Verilog designs need a full run rather than a single-file check. */
+  category: z.literal('unknown-module').optional(),
+})
+export type SimDiagnostic = z.infer<typeof SimDiagnosticSchema>
+
+/** A produced file with both its resource address and its filesystem path. */
+export const SimArtifactSchema = z.object({
+  ref: ArtifactRefSchema,
+  path: z.string(),
+  kind: z.string(),
+  bytes: z.number().int().nonnegative().optional(),
+})
+export type SimArtifact = z.infer<typeof SimArtifactSchema>
+
+/** Closed set of Host simulation job states. */
+export const SimJobStatusSchema = z.enum(['running', 'passed', 'failed', 'error', 'aborted'])
+export type SimJobStatus = z.infer<typeof SimJobStatusSchema>
+
+export const SimJobEndStatusSchema = z.enum(['passed', 'failed', 'error', 'aborted'])
+export type SimJobEndStatus = z.infer<typeof SimJobEndStatusSchema>
+
+export const SimPhaseNameSchema = z.enum(['compile', 'simulate', 'report'])
+export type SimPhaseName = z.infer<typeof SimPhaseNameSchema>
+
+export const SimPhaseStateSchema = z.object({
+  phase: SimPhaseNameSchema,
+  status: z.enum(['running', 'completed', 'failed']),
+  durationMs: z.number().nonnegative().optional(),
+})
+export type SimPhaseState = z.infer<typeof SimPhaseStateSchema>
+
+export const SimJobStartRecordSchema = z.object({
+  version: z.literal(1),
+  jobId: z.string(),
+  projectId: z.string(),
+  tool: SimToolSchema,
+  rootPath: z.string(),
+  settings: SimProjectSettingsSchema,
+  startedAt: z.number().int().nonnegative(),
+})
+export type SimJobStartPayload = z.infer<typeof SimJobStartRecordSchema>
+
+export const SimPhaseRecordSchema = SimPhaseStateSchema.extend({
+  version: z.literal(1),
+  jobId: z.string(),
+})
+export type SimPhasePayload = z.infer<typeof SimPhaseRecordSchema>
+
+export const SimJobEndRecordSchema = z.object({
+  version: z.literal(1),
+  jobId: z.string(),
+  projectId: z.string(),
+  tool: SimToolSchema,
+  rootPath: z.string(),
+  settings: SimProjectSettingsSchema,
+  startedAt: z.number().int().nonnegative(),
+  endedAt: z.number().int().nonnegative(),
+  durationMs: z.number().nonnegative(),
+  status: SimJobEndStatusSchema,
+  phases: z.array(SimPhaseStateSchema).default([]),
+  error: z.string().optional(),
+  summary: z.record(z.string(), XlJsonSchema).optional(),
+  diagnostics: z.array(SimDiagnosticSchema).default([]),
+  truncated: z.boolean().default(false),
+  artifacts: z.array(SimArtifactSchema).default([]),
+})
+export type SimJobEndPayload = z.infer<typeof SimJobEndRecordSchema>
+
+export const SimCheckStartRecordSchema = z.object({
+  version: z.literal(1),
+  projectId: z.string(),
+  path: z.string(),
+  tool: z.enum(['verilog', 'cpp']),
+  startedAt: z.number().int().nonnegative(),
+})
+export type SimCheckStartPayload = z.infer<typeof SimCheckStartRecordSchema>
+
+export const SimCheckDoneRecordSchema = z.object({
+  version: z.literal(1),
+  projectId: z.string(),
+  path: z.string(),
+  tool: z.enum(['verilog', 'cpp']),
+  startedAt: z.number().int().nonnegative(),
+  finishedAt: z.number().int().nonnegative(),
+  ok: z.boolean(),
+  error: z.string().optional(),
+  diagnostics: z.array(SimDiagnosticSchema).default([]),
+  truncated: z.boolean().default(false),
+})
+export type SimCheckDonePayload = z.infer<typeof SimCheckDoneRecordSchema>
+
+export const SimJobsPrunedRecordSchema = z.object({
+  version: z.literal(1),
+  jobIds: z.array(z.string()),
+})
+export type SimJobsPrunedPayload = z.infer<typeof SimJobsPrunedRecordSchema>
+
 /**
  * One ask round waiting for the run initiator's answer. Written when the
  * engine relays questions and mirrored into the initiating session, so the
@@ -451,6 +606,13 @@ export const XL_EVENTS = {
   runEnd: 'plugin:xl-build/run-end',
   runRetried: 'plugin:xl-build/run-retried',
   memoryUpdated: 'plugin:xl-build/memory-updated',
+  simProjectUpdated: 'plugin:xl-build/sim-project-updated',
+  simJobStart: 'plugin:xl-build/sim-job-start',
+  simPhase: 'plugin:xl-build/sim-phase',
+  simJobEnd: 'plugin:xl-build/sim-job-end',
+  simCheckStart: 'plugin:xl-build/sim-check-start',
+  simCheckDone: 'plugin:xl-build/sim-check-done',
+  simJobsPruned: 'plugin:xl-build/sim-jobs-pruned',
 } as const
 
 /** Union of every record name this plugin writes. */
@@ -473,6 +635,13 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:xl-build/run-end': RunEndPayload
     'plugin:xl-build/run-retried': RunRetriedPayload
     'plugin:xl-build/memory-updated': MemoryUpdatedPayload
+    'plugin:xl-build/sim-project-updated': SimProjectUpdatedPayload
+    'plugin:xl-build/sim-job-start': SimJobStartPayload
+    'plugin:xl-build/sim-phase': SimPhasePayload
+    'plugin:xl-build/sim-job-end': SimJobEndPayload
+    'plugin:xl-build/sim-check-start': SimCheckStartPayload
+    'plugin:xl-build/sim-check-done': SimCheckDonePayload
+    'plugin:xl-build/sim-jobs-pruned': SimJobsPrunedPayload
   }
 }
 
@@ -497,6 +666,13 @@ export const XL_VERSIONED = {
   runEnd: true,
   runRetried: true,
   memoryUpdated: true,
+  simProjectUpdated: true,
+  simJobStart: true,
+  simPhase: true,
+  simJobEnd: true,
+  simCheckStart: true,
+  simCheckDone: true,
+  simJobsPruned: true,
 } satisfies {
   [K in keyof typeof XL_EVENTS]: import('@deepseek-ai/dsh-session/types').PluginRecordMap[(typeof XL_EVENTS)[K]] extends { version: 1 }
     ? true

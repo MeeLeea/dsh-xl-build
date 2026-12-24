@@ -3,6 +3,7 @@
  * workflow topology surfaces.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import xlBuildRemote from 'dsh-xl-build/remote'
 import { apply as mountClient } from './mount.ts'
 
 export { inject } from './mount.ts'
@@ -13,5 +14,15 @@ export { inject } from './mount.ts'
  * @returns disposer withdrawing every registered surface.
  */
 export async function apply(ctx: Context): Promise<() => Promise<void>> {
-  return await mountClient(ctx)
+  const disposeRemote = await ctx.remote.$mount(xlBuildRemote)
+  try {
+    const disposeClient = await mountClient(ctx)
+    return async () => {
+      await disposeClient()
+      await disposeRemote()
+    }
+  } catch (error: unknown) {
+    await disposeRemote()
+    throw error
+  }
 }

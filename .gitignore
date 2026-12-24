@@ -39,9 +39,10 @@ data/
 # clone must build before a profile junction can load lib/.
 lib/
 
-# Local machine artifacts: ACL-recovery skill output, decoded session
-# journals, and the literal "%SystemDrive%" tree a broken command once
-# created in this workspace. None of these belong in the repository.
+# Local machine artifacts: DSH runtime state, ACL-recovery skill output,
+# decoded session journals, and the literal "%SystemDrive%" tree a broken
+# command once created in this workspace. None belong in the repository.
+.dsh/
 .acl-recovery/
 .session-*.journal.jsonl
 %SystemDrive%/

@@ -36,14 +36,28 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: var(--dsw-radius-sm);
   color: var(--dsw-alias-label-secondary);
   background: transparent;
   cursor: pointer;
+}
+
+/* The same icon buttons also live in .sourceToolbar/.actionRow, whose generic
+   text-button rule (class + type) outranks a lone .action and adds horizontal
+   padding that squeezed the glyph. The doubled class raises specificity only
+   for the box geometry, so each host still owns the border/background. */
+.action.action {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.action svg {
+  flex: none;
 }
 
 .notice {

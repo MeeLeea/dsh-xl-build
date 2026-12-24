@@ -23,6 +23,13 @@ const EXPECTED = [
   'plugin:xl-build/run-end',
   'plugin:xl-build/run-retried',
   'plugin:xl-build/run-start',
+  'plugin:xl-build/sim-check-done',
+  'plugin:xl-build/sim-check-start',
+  'plugin:xl-build/sim-job-end',
+  'plugin:xl-build/sim-job-start',
+  'plugin:xl-build/sim-jobs-pruned',
+  'plugin:xl-build/sim-phase',
+  'plugin:xl-build/sim-project-updated',
 ]
 
 describe('xl-build records', () => {

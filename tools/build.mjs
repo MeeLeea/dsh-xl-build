@@ -344,6 +344,9 @@ function clientAsyncChunkRequirePlugin() {
 const mode = process.env.NODE_ENV ?? 'production'
 
 await compileTsconfig(resolvePath(ROOT, HOST_TSCONFIG))
+// Generate the global simulation Remote after Host declarations exist and
+// before the Client face imports its generated contribution.
+await import('./generate-typert.mjs')
 await compileTsconfig(resolvePath(ROOT, CLIENT_TSCONFIG))
 
 // Host bundle: ESM for the plugin Loader, every package.json dep/peer external
@@ -386,6 +389,10 @@ await build({
   inputOptions: {
     resolve: {
       conditionNames: [mode === 'development' ? 'development' : 'production', 'browser', 'import', 'module', 'default'],
+      alias: {
+        // The generated Remote contribution is part of this client bundle.
+        'dsh-xl-build/remote': resolvePath(ROOT, OUT_DIR, 'typert.remote-client.js'),
+      },
     },
   },
   define: {

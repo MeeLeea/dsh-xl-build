@@ -34,6 +34,21 @@ import {
   RunEndRecordSchema,
   RunRetriedRecordSchema,
   RunStartRecordSchema,
+  SimArtifactSchema,
+  SimCheckDoneRecordSchema,
+  SimCheckStartRecordSchema,
+  SimDiagnosticSchema,
+  SimJobEndRecordSchema,
+  SimJobStartRecordSchema,
+  SimJobStatusSchema,
+  SimJobsPrunedRecordSchema,
+  SimPhaseNameSchema,
+  SimPhaseRecordSchema,
+  SimPhaseStateSchema,
+  SimProjectSchema,
+  SimProjectSettingsSchema,
+  SimProjectUpdatedRecordSchema,
+  SimToolSchema,
   XL_EVENTS,
   isXlEventType,
 } from './events.ts'
@@ -129,8 +144,44 @@ const CatalogViewSchema = CatalogStateSchema.extend({
 export const XlBuildProjectionStateSchema = z.object({
   runs: z.array(RunStateSchema),
   catalog: CatalogStateSchema,
+  sim: z.object({
+    projects: z.array(SimProjectSchema),
+    jobs: z.array(z.object({
+      jobId: z.string(),
+      projectId: z.string(),
+      tool: SimToolSchema,
+      rootPath: z.string(),
+      settings: SimProjectSettingsSchema,
+      status: SimJobStatusSchema,
+      phase: SimPhaseNameSchema.optional(),
+      phases: z.array(SimPhaseStateSchema),
+      startedAt: z.number().int().nonnegative(),
+      endedAt: z.number().int().nonnegative().optional(),
+      durationMs: z.number().nonnegative().optional(),
+      error: z.string().optional(),
+      summary: z.record(z.string(), z.unknown()).optional(),
+      diagnostics: z.array(SimDiagnosticSchema),
+      diagnosticsTruncated: z.boolean(),
+      artifacts: z.array(SimArtifactSchema),
+      settledSeq: z.number().int().optional(),
+    })),
+    checks: z.record(z.string(), z.object({
+      projectId: z.string(),
+      path: z.string(),
+      tool: z.enum(['verilog', 'cpp']),
+      status: z.enum(['pending', 'done']),
+      startedAt: z.number().int().nonnegative(),
+      finishedAt: z.number().int().nonnegative().optional(),
+      ok: z.boolean().optional(),
+      error: z.string().optional(),
+      diagnostics: z.array(SimDiagnosticSchema),
+      diagnosticsTruncated: z.boolean(),
+    })),
+  }),
 })
 export type XlBuildProjectionState = z.infer<typeof XlBuildProjectionStateSchema>
+export type XlBuildSimJobState = XlBuildProjectionState['sim']['jobs'][number]
+export type XlBuildSimCheckState = XlBuildProjectionState['sim']['checks'][string]
 
 const NodeViewSchema = z.object({
   nodeId: z.string(),
@@ -201,6 +252,14 @@ export type XlBuildRunView = z.infer<typeof RunViewSchema>
 export const XlBuildProjectionViewSchema = z.object({
   catalog: CatalogViewSchema,
   runs: z.array(RunViewSchema),
+  sim: z.object({
+    projects: z.array(SimProjectSchema),
+    jobs: z.array(XlBuildProjectionStateSchema.shape.sim.shape.jobs.element.extend({
+      /** Additive UI pagination hint; old cached views retain the config default. */
+      logPreviewLines: z.number().int().positive().default(500),
+    })),
+    checks: XlBuildProjectionStateSchema.shape.sim.shape.checks,
+  }).optional().default({ projects: [], jobs: [], checks: {} }),
 })
 export type XlBuildProjectionView = z.infer<typeof XlBuildProjectionViewSchema>
 
@@ -211,11 +270,19 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
 }
 
 /** The view limits this projection honours; both are plugin configuration. */
-export type XlBuildProjectionOptions = Pick<Config, 'recentRuns' | 'wirePreviewBytes'>
+export type XlBuildProjectionOptions = Pick<Config,
+  | 'recentRuns'
+  | 'wirePreviewBytes'
+  | 'simRecentJobs'
+  | 'simMaxChecks'
+  | 'simMaxProjects'
+  | 'simDiagnosticsMax'
+  | 'simLogPreviewLines'
+>
 
 /** Empty projection state for a Session with no xl-build records. */
 export function emptyXlBuildProjection(): XlBuildProjectionState {
-  return { runs: [], catalog: { agents: [], workflows: [] } }
+  return { runs: [], catalog: { agents: [], workflows: [] }, sim: { projects: [], jobs: [], checks: {} } }
 }
 
 /** Create the state for one node attempt. */
@@ -258,6 +325,39 @@ function withNode(
   if (node === undefined) return run
   const next = update(node)
   return next === node ? run : { ...run, nodes: { ...run.nodes, [nodeId]: next } }
+}
+
+/** Create a running job from its durable start record. */
+function newSimJob(payload: z.infer<typeof SimJobStartRecordSchema>): XlBuildSimJobState {
+  return {
+    jobId: payload.jobId,
+    projectId: payload.projectId,
+    tool: payload.tool,
+    rootPath: payload.rootPath,
+    settings: payload.settings,
+    status: 'running',
+    phases: [],
+    startedAt: payload.startedAt,
+    diagnostics: [],
+    diagnosticsTruncated: false,
+    artifacts: [],
+  }
+}
+
+/** Replace one job while preserving its array position. */
+function withSimJob(
+  state: XlBuildProjectionState,
+  jobId: string,
+  update: (job: XlBuildSimJobState) => XlBuildSimJobState,
+): XlBuildProjectionState {
+  let changed = false
+  const jobs = state.sim.jobs.map((job) => {
+    if (job.jobId !== jobId) return job
+    const next = update(job)
+    if (next !== job) changed = true
+    return next
+  })
+  return changed ? { ...state, sim: { ...state.sim, jobs } } : state
 }
 
 /** Apply one run record to the projection state. */
@@ -434,6 +534,112 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       }
       return withRun(state, parsed.data.runId, (run) => ({ ...run, memoryUpdated }))
     }
+    case XL_EVENTS.simProjectUpdated: {
+      const parsed = SimProjectUpdatedRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const project = {
+        projectId: parsed.data.projectId,
+        rootPath: parsed.data.rootPath,
+        manifest: parsed.data.manifest,
+        updatedAt: parsed.data.updatedAt,
+      }
+      const index = state.sim.projects.findIndex(candidate => candidate.projectId === project.projectId)
+      const projects = state.sim.projects.slice()
+      if (index < 0) projects.push(project)
+      else projects[index] = project
+      return { ...state, sim: { ...state.sim, projects } }
+    }
+    case XL_EVENTS.simJobStart: {
+      const parsed = SimJobStartRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const job = newSimJob(parsed.data)
+      const index = state.sim.jobs.findIndex(candidate => candidate.jobId === job.jobId)
+      const jobs = state.sim.jobs.slice()
+      if (index < 0) jobs.push(job)
+      else jobs[index] = job
+      return { ...state, sim: { ...state.sim, jobs } }
+    }
+    case XL_EVENTS.simPhase: {
+      const parsed = SimPhaseRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      return withSimJob(state, parsed.data.jobId, job => {
+        const phase = {
+          phase: parsed.data.phase,
+          status: parsed.data.status,
+          ...parsed.data.durationMs !== undefined ? { durationMs: parsed.data.durationMs } : {},
+        }
+        const index = job.phases.findIndex(candidate => candidate.phase === phase.phase)
+        const phases = job.phases.slice()
+        if (index < 0) phases.push(phase)
+        else phases[index] = phase
+        return { ...job, phase: phase.phase, phases }
+      })
+    }
+    case XL_EVENTS.simJobEnd: {
+      const parsed = SimJobEndRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const ended: XlBuildSimJobState = {
+        jobId: parsed.data.jobId,
+        projectId: parsed.data.projectId,
+        tool: parsed.data.tool,
+        rootPath: parsed.data.rootPath,
+        settings: parsed.data.settings,
+        status: parsed.data.status,
+        phase: parsed.data.phases.at(-1)?.phase,
+        phases: parsed.data.phases,
+        startedAt: parsed.data.startedAt,
+        endedAt: parsed.data.endedAt,
+        durationMs: parsed.data.durationMs,
+        ...parsed.data.error !== undefined ? { error: parsed.data.error } : {},
+        ...parsed.data.summary !== undefined ? { summary: parsed.data.summary } : {},
+        diagnostics: parsed.data.diagnostics,
+        diagnosticsTruncated: parsed.data.truncated,
+        artifacts: parsed.data.artifacts,
+        settledSeq: event.seq,
+      }
+      const index = state.sim.jobs.findIndex(candidate => candidate.jobId === ended.jobId)
+      const jobs = state.sim.jobs.slice()
+      if (index < 0) jobs.push(ended)
+      else jobs[index] = ended
+      return { ...state, sim: { ...state.sim, jobs } }
+    }
+    case XL_EVENTS.simCheckStart: {
+      const parsed = SimCheckStartRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const check: XlBuildSimCheckState = {
+        projectId: parsed.data.projectId,
+        path: parsed.data.path,
+        tool: parsed.data.tool,
+        status: 'pending',
+        startedAt: parsed.data.startedAt,
+        diagnostics: [],
+        diagnosticsTruncated: false,
+      }
+      return { ...state, sim: { ...state.sim, checks: { ...state.sim.checks, [`${check.projectId}:${check.path}`]: check } } }
+    }
+    case XL_EVENTS.simCheckDone: {
+      const parsed = SimCheckDoneRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const check: XlBuildSimCheckState = {
+        projectId: parsed.data.projectId,
+        path: parsed.data.path,
+        tool: parsed.data.tool,
+        status: 'done',
+        startedAt: parsed.data.startedAt,
+        finishedAt: parsed.data.finishedAt,
+        ok: parsed.data.ok,
+        ...parsed.data.error !== undefined ? { error: parsed.data.error } : {},
+        diagnostics: parsed.data.diagnostics,
+        diagnosticsTruncated: parsed.data.truncated,
+      }
+      return { ...state, sim: { ...state.sim, checks: { ...state.sim.checks, [`${check.projectId}:${check.path}`]: check } } }
+    }
+    case XL_EVENTS.simJobsPruned: {
+      const parsed = SimJobsPrunedRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const removed = new Set(parsed.data.jobIds)
+      return { ...state, sim: { ...state.sim, jobs: state.sim.jobs.filter(job => !removed.has(job.jobId)) } }
+    }
     default:
       return state
   }
@@ -474,6 +680,19 @@ function toArtifactView(artifact: z.infer<typeof ArtifactRefSchema>) {
   }
 }
 
+/** Apply the configured diagnostic cap at the wire boundary, never in the fold. */
+function diagnosticsView<State extends { diagnostics: readonly z.infer<typeof SimDiagnosticSchema>[], diagnosticsTruncated: boolean }>(
+  state: State,
+  maximum: number,
+): State {
+  const diagnostics = state.diagnostics.slice(0, maximum)
+  return {
+    ...state,
+    diagnostics,
+    diagnosticsTruncated: state.diagnosticsTruncated || diagnostics.length < state.diagnostics.length,
+  }
+}
+
 /** Build the client view over a state snapshot. */
 export function buildXlBuildView(
   state: XlBuildProjectionState,
@@ -484,6 +703,14 @@ export function buildXlBuildView(
     .filter((run) => run.status !== 'running')
     .sort((left, right) => (right.settledSeq ?? -1) - (left.settledSeq ?? -1))
     .slice(0, options.recentRuns)
+  const activeSimJobs = state.sim.jobs.filter(job => job.status === 'running')
+  const settledSimJobs = state.sim.jobs
+    .filter(job => job.status !== 'running')
+    .sort((left, right) => (right.settledSeq ?? -1) - (left.settledSeq ?? -1))
+    .slice(0, options.simRecentJobs)
+  const checks = [...Object.values(state.sim.checks)]
+    .sort((left, right) => left.startedAt - right.startedAt)
+    .slice(Math.max(0, Object.keys(state.sim.checks).length - options.simMaxChecks))
   return {
     catalog: {
       agents: state.catalog.agents,
@@ -535,6 +762,17 @@ export function buildXlBuildView(
       ...run.memoryBytes !== undefined ? { memoryBytes: run.memoryBytes } : {},
       ...run.memoryUpdated !== undefined ? { memoryUpdated: run.memoryUpdated } : {},
     })),
+    sim: {
+      projects: state.sim.projects.slice(Math.max(0, state.sim.projects.length - options.simMaxProjects)),
+      jobs: [...activeSimJobs, ...settledSimJobs].map(job => ({
+        ...diagnosticsView(job, options.simDiagnosticsMax),
+        logPreviewLines: options.simLogPreviewLines,
+      })),
+      checks: Object.fromEntries(checks.map(check => [
+        `${check.projectId}:${check.path}`,
+        diagnosticsView(check, options.simDiagnosticsMax),
+      ])),
+    },
   }
 }
 
@@ -554,7 +792,7 @@ export function createXlBuildProjection(
   let cachedView: XlBuildProjectionView | undefined
   return {
     key: 'xlBuild',
-    stateVersion: 3,
+    stateVersion: 4,
     stateSchema: XlBuildProjectionStateSchema,
     init: () => emptyXlBuildProjection(),
     apply: (state, event) => applyXlBuildRecord(state, event),

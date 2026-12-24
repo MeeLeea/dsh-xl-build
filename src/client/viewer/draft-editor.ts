@@ -3,7 +3,7 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirro
 import { EditorView, drawSelection, keymap, lineNumbers } from '@codemirror/view'
 import { LanguageDescription, syntaxHighlighting } from '@codemirror/language'
 import { languages } from '@codemirror/language-data'
-import { search, searchKeymap } from '@codemirror/search'
+import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { classHighlighter } from '@lezer/highlight'
 import { languageForPath } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { functionHighlighter } from './source/editor.ts'
@@ -18,6 +18,8 @@ export interface DraftEditorOptions {
   readonly label: string
   /** Path, for syntax highlighting language selection. */
   readonly path: string
+  /** Whether the user may edit; defaults to true. */
+  readonly editable?: boolean
 }
 
 /** Events the editor reports; replaceable without rebuilding the editor. */
@@ -37,6 +39,10 @@ function localized(phrases: Record<string, string>, label: string) {
   ]
 }
 
+function editable(value: boolean) {
+  return [EditorState.readOnly.of(!value), EditorView.editable.of(value)]
+}
+
 /**
  * An editable CodeMirror 6 document with the source renderer's highlighting and
  * search panel. The document is replaced only through {@link setText}; edits
@@ -47,6 +53,7 @@ export class DraftEditor {
   private readonly wrapping = new Compartment()
   private readonly locale = new Compartment()
   private readonly language = new Compartment()
+  private readonly editability = new Compartment()
   private callbacks: DraftEditorCallbacks
   private destroyed = false
 
@@ -77,6 +84,7 @@ export class DraftEditor {
           this.wrapping.of(options.wrap ? EditorView.lineWrapping : []),
           this.locale.of(localized(options.phrases, options.label)),
           this.language.of([]),
+          this.editability.of(editable(options.editable ?? true)),
         ],
       }),
     })
@@ -100,6 +108,30 @@ export class DraftEditor {
 
   setLocale(phrases: Record<string, string>, label: string): void {
     this.view.dispatch({ effects: this.locale.reconfigure(localized(phrases, label)) })
+  }
+
+  /** Toggle read-only preview versus editing without rebuilding the document. */
+  setEditable(value: boolean): void {
+    this.view.dispatch({ effects: this.editability.reconfigure(editable(value)) })
+  }
+
+  focus(): void {
+    this.view.focus()
+  }
+
+  /** Open the CodeMirror search panel, focusing its find input. */
+  openSearch(): void {
+    openSearchPanel(this.view)
+  }
+
+  /** Move the selection to a clamped 1-based line and center it in the scroller. */
+  scrollToLine(line: number): void {
+    const doc = this.view.state.doc
+    const target = doc.line(Math.max(1, Math.min(doc.lines, Math.floor(line))))
+    this.view.dispatch({
+      selection: { anchor: target.from },
+      effects: EditorView.scrollIntoView(target.from, { y: 'center' }),
+    })
   }
 
   destroy(): void {

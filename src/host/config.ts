@@ -104,6 +104,34 @@ export interface Config {
   artifactAttemptHistory: number
   /** Largest file, in UTF-8 bytes, the file viewer's edit mode may save through the Host write route. */
   fileViewWriteMaxBytes: number
+  /** Whether simulation commands and background execution are enabled. */
+  simEnabled: boolean
+  /** Python interpreter used to launch `xl_sim`; candidates are probed before first use. */
+  simPython: string
+  /** Verilog compiler executable or PATH name. */
+  simVerilogCommand: string
+  /** C++ compiler executable or PATH name. */
+  simCppCompiler: string
+  /** SystemC CMake executable or PATH name. */
+  simSystemcCommand: string
+  /** Optional SystemC installation prefix; empty delegates discovery to xl_sim. */
+  simSystemcHome: string
+  /** GTKWave executable or PATH name; an absolute Windows path also supplies its runtime data directory. */
+  simGtkWaveCommand: string
+  /** Wall-clock budget for one simulation or check, capped by the shell executor. */
+  simTimeoutMs: number
+  /** Session-workspace-relative directory containing project and job records. */
+  simDir: string
+  /** Maximum log lines the Client previews through `workspaceFiles.read`. */
+  simLogPreviewLines: number
+  /** Number of settled jobs retained in the wire view and on disk. */
+  simRecentJobs: number
+  /** Maximum file-check entries in the wire view. */
+  simMaxChecks: number
+  /** Maximum imported projects in the wire view. */
+  simMaxProjects: number
+  /** Maximum diagnostics emitted per job or check in the wire view. */
+  simDiagnosticsMax: number
 }
 
 export const Config: Schema<Config> = Schema.object({
@@ -141,4 +169,18 @@ export const Config: Schema<Config> = Schema.object({
   keepScratch: Schema.boolean().default(false),
   artifactAttemptHistory: Schema.natural().default(1),
   fileViewWriteMaxBytes: Schema.natural().default(8_388_608),
+  simEnabled: Schema.boolean().default(false),
+  simPython: Schema.string().default('python'),
+  simVerilogCommand: Schema.string().default('iverilog'),
+  simCppCompiler: Schema.string().default('g++'),
+  simSystemcCommand: Schema.string().default('cmake'),
+  simSystemcHome: Schema.string().default(''),
+  simGtkWaveCommand: Schema.string().default('gtkwave'),
+  simTimeoutMs: Schema.natural().default(600_000),
+  simDir: Schema.string().default('.dsh/xl-build/sim'),
+  simLogPreviewLines: Schema.natural().min(1).max(5000).default(500),
+  simRecentJobs: Schema.natural().default(5),
+  simMaxChecks: Schema.natural().default(200),
+  simMaxProjects: Schema.natural().default(20),
+  simDiagnosticsMax: Schema.natural().default(100),
 })

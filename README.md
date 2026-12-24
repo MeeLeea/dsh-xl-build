@@ -2,7 +2,7 @@
 
 Declarative sub-agent definitions, workflow topology, and a live run board for [DeepSeek Harness](https://www.deepseek.com) — in one standalone third-party package.
 
-The host half (agent registry with hot reload, the workflow engine, the `/workflow` command, the `xl_agent_list`/`xl_agent_run` tools, and the `xlBuild` session projection) mounts as a Cordis plugin; the Web client half (run board panel) is discovered from the `dsh.client` declaration in `package.json`.
+The host half (agent registry with hot reload, the workflow engine, the `/workflow` and `/sim` commands, the `xl_agent_list`/`xl_agent_run` tools, the `xlBuild` session projection, and the project-centric `xlBuildSimulation` Remote) mounts as a Cordis plugin; the Web client half (run board, Files, and Sim panel) is discovered from the `dsh.client` declaration in `package.json`.
 
 ## Requirements
 
@@ -50,6 +50,7 @@ Every field is overridable from `cordis.yml`; the schema defaults in `src/host/c
 | `allowedScriptRuntimes` | `['shell', 'ptc']` | Runtimes a script node may request |
 | `allowedTools` | `[]` | Host tool names a `tool` node may call; empty rejects every tool node at run start |
 | `retryableToolErrors` | `[]` | Tool error codes that may be retried; empty means never |
+| `pauseWhileAsking` | `true` | Hold new node starts while an ask node or agent ask round waits for the user; `false` lets independent branches keep scheduling |
 | `wirePreviewBytes` | `2048` | Byte budget for one node preview in the client projection |
 | `recentRuns` | `5` | Settled runs kept in the client projection alongside active runs |
 | `persistRuns` | `true` | Write completed runs under `runsDir` |
@@ -99,6 +100,10 @@ Workflow documents live under `workflowsDir`; the `/workflow` command (`list` / 
 
 `xl_agent_list` returns each agent's `id`, `name`, and `description` (never the prompt) plus any invalid definition files with their errors, so a model can pick an executor without leaking another agent's instructions into its context.
 
+## Simulation projects
+
+The **Files** and **Sim** tabs are project-centric and do not require a chat Session. Open a folder through the directory picker or path input, inspect manifest sources, choose a top module, run Icarus Verilog, C++, or SystemC simulations, and open VCD artifacts in GTKWave. Projects and jobs are keyed by `projectId`/`jobId`; switching or stopping a chat Session does not cancel simulation work. See [doc/sim-project-centric.md](doc/sim-project-centric.md) and [doc/user-guide.md](doc/user-guide.md).
+
 ## Known limitations
 
 - **Memory is per workflow.** Long-term memory is one `<workflowId>.md` file, read only by workflow runs and distilled by one curation activation after each settled run; the `xl_agent_run` tool and @-mention paths never read or write memory (`doc/user-guide.md` covers the mechanism and its cost).
@@ -113,15 +118,15 @@ Workflow documents live under `workflowsDir`; the `/workflow` command (`list` / 
 
 ```sh
 npm install    # once
-npm run build  # clean -> tsc (host + client) -> tsdown bundles -> node tests -> vitest specs
+npm run build  # clean -> host tsc -> Typert -> client tsc -> bundles -> tests
 npm test       # tests only
 npm run test:spec -- <name>   # one spec by filename filter
 ```
 
 Notes:
 
-- `tools/build.mjs` runs tsc and tsdown through their library APIs in one process: the sandboxed session shell denies child spawns, so neither CLI can be shelled out to.
-- No Typert generation: this plugin uses no `@Remote`; the client data channel is the projection `wire.view`.
+- `tools/build.mjs` runs tsc and tsdown through their library APIs. Between the Host and Client faces it runs `tools/generate-typert.mjs`, which stages a temporary workspace and emits `lib/typert.host.*` and `lib/typert.remote-client.*`; generated descriptors are committed build artifacts and are also shipped in the package.
+- Typert Remote: `xlBuildSimulation` serves the Session-independent Files/Sim pages. The browser entry mounts `dsh-xl-build/remote` before mounting the panel. The existing Runs/Catalog board continues to use the `xlBuild` projection `wire.view`.
 
 ## Layout
 
@@ -130,6 +135,7 @@ package.json        # dsh.bundle + dsh.client manifest, exports map
 cordis.patch.yml    # composition: insert the host entry (client discovered via dsh.client)
 lib/index.js        # host bundle (registry, projection, tool)
 lib/client.js       # browser bundle (run board panel)
+lib/typert.*        # generated Host/Client Remote descriptors
 lib/types/          # tsc emit (host at root, client under client/)
 src/host            # TypeScript host sources
 src/client          # TypeScript client sources

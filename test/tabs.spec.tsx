@@ -6,6 +6,11 @@ import { zh, type XlBuildKey } from '../src/client/locales.ts'
 import { WorkflowPanel } from '../src/client/panel/WorkflowPanel.tsx'
 import type { WireSource, XlBuildView } from '../src/client/wire.ts'
 
+// Tab navigation is isolated from the Remote-bound workbench pages here;
+// their own spec supplies real projection, Session, and workspace-files fakes.
+vi.mock('../src/client/panel/FilesPage.tsx', () => ({ FilesPage: () => <div>Files workbench</div> }))
+vi.mock('../src/client/panel/SimPage.tsx', () => ({ SimPage: () => <div>Simulation workbench</div> }))
+
 const t = (key: XlBuildKey, params?: Record<string, string | number>): string => {
   const template = zh[key]
   if (params === undefined) return template
@@ -149,23 +154,23 @@ describe('WorkflowPanel tab strip', () => {
     const view: XlBuildView = { catalog: catalogFixture(), runs: [runFixture('run-1', 'release')] }
     render(<WorkflowPanel wire={wireOf(view)} openArtifact={vi.fn()} archiveRunSession={vi.fn()} t={t} />)
     const tablist = screen.getByRole('tablist')
-    // Two tabs: runs (index 1) -> ArrowRight wraps to catalog (index 0).
+    // Four tabs: runs (last) -> ArrowRight wraps to files (first).
     fireEvent.keyDown(tablist, { key: 'ArrowRight' })
-    const catalog = screen.getByRole('tab', { name: zh.tabCatalog })
-    expect(catalog.getAttribute('aria-selected')).toBe('true')
-    expect(document.activeElement).toBe(catalog)
-    expect(document.activeElement?.id).toBe('xl-build-tab-catalog')
+    const files = screen.getByRole('tab', { name: zh.tabFiles })
+    expect(files.getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(files)
+    expect(document.activeElement?.id).toBe('xl-build-tab-files')
     // ArrowLeft wraps back to runs.
     fireEvent.keyDown(tablist, { key: 'ArrowLeft' })
     expect(screen.getByRole('tab', { name: zh.tabRuns }).getAttribute('aria-selected')).toBe('true')
-    // Home jumps to the catalog tab, which then owns the tab stop.
+    // Home jumps to files; End jumps to runs.
     fireEvent.keyDown(tablist, { key: 'Home' })
-    const home = screen.getByRole('tab', { name: zh.tabCatalog })
-    expect(home).toBe(catalog)
-    expect(catalog.getAttribute('aria-selected')).toBe('true')
-    expect(catalog.tabIndex).toBe(0)
+    expect(files.getAttribute('aria-selected')).toBe('true')
+    expect(files.tabIndex).toBe(0)
     expect(screen.getByRole('tab', { name: zh.tabRuns }).tabIndex).toBe(-1)
-    expect(document.getElementById('xl-build-panel-catalog')).toBeTruthy()
+    expect(document.getElementById('xl-build-panel-files')).toBeTruthy()
+    fireEvent.keyDown(tablist, { key: 'End' })
+    expect(screen.getByRole('tab', { name: zh.tabRuns }).getAttribute('aria-selected')).toBe('true')
   })
 
   it('selecting a run row updates the shared run selection', () => {

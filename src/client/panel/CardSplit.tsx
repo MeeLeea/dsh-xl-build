@@ -10,7 +10,7 @@
  * paints no divider of its own. The left
  * card's percent is the separator's value, so assistive tech sees the
  * same split the drag controls, and a double-click on the seam returns
- * the cards to half and half. The seam clamps so neither card collapses
+ * the cards to their opening split. The seam clamps so neither card collapses
  * to a sliver, and its invisible layer widens the hit area like the
  * blocks' bottom strips.
  *
@@ -43,6 +43,10 @@ export interface CardSplitProps {
   readonly ariaLabel: string
   /** Localized tooltip of the seam: the drag gesture and its double-click reset. */
   readonly hint: string
+  /** Optional row class for a page-specific presentation of the split. */
+  readonly className?: string | undefined
+  /** Opening left-card width in percent; defaults to half and half. */
+  readonly defaultSplit?: number
   /** Left card content: a head label over the card's body. */
   readonly left: ReactNode
   /** Right card content. */
@@ -60,7 +64,7 @@ function clamp(raw: number): number {
  * @returns the left card, the seam, and the right card in one row.
  */
 export function CardSplit(props: CardSplitProps): ReactNode {
-  const { id, ariaLabel, hint, left, right } = props
+  const { id, ariaLabel, hint, className, left, right, defaultSplit = SPLIT_DEFAULT } = props
   const store = useBlockLayout()
   const [localSplit, setLocalSplit] = useState<number | undefined>(undefined)
   const split = store === undefined ? localSplit : store.splitOf(id)
@@ -70,7 +74,7 @@ export function CardSplit(props: CardSplitProps): ReactNode {
     else store.setSplit(id, next)
   }, [store, id])
   const rowRef = useRef<HTMLDivElement>(null)
-  const percent = split ?? SPLIT_DEFAULT
+  const percent = split ?? clamp(defaultSplit)
   const rowWidth = useCallback(
     (): number => {
       const width = rowRef.current?.getBoundingClientRect().width
@@ -81,7 +85,7 @@ export function CardSplit(props: CardSplitProps): ReactNode {
     [],
   )
   return (
-    <div ref={rowRef} className={css.runCardsRow}>
+    <div ref={rowRef} className={className === undefined ? css.runCardsRow : `${css.runCardsRow} ${className}`}>
       <div className={css.runCard} style={{ width: percent + '%', flex: '0 0 auto' }}>{left}</div>
       <Seam
         ariaLabel={ariaLabel}

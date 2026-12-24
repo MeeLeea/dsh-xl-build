@@ -31,6 +31,20 @@ describe('Config', () => {
       keepScratch: false,
       artifactAttemptHistory: 1,
       fileViewWriteMaxBytes: 8_388_608,
+      simEnabled: false,
+      simPython: 'python',
+      simVerilogCommand: 'iverilog',
+      simCppCompiler: 'g++',
+      simSystemcCommand: 'cmake',
+      simSystemcHome: '',
+      simGtkWaveCommand: 'gtkwave',
+      simTimeoutMs: 600_000,
+      simDir: '.dsh/xl-build/sim',
+      simLogPreviewLines: 500,
+      simRecentJobs: 5,
+      simMaxChecks: 200,
+      simMaxProjects: 20,
+      simDiagnosticsMax: 100,
     })
   })
 

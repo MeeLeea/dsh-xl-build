@@ -130,7 +130,7 @@ A 组证据全部 ✅，已随 `5a1159a` 入库；重复仍在，建议尽早合
 | C3 | 已提交但无人调用 | `tools/build-scratch.mjs`，`package.json` scripts 未引用，是 `build.mjs` 的硬编码副本 | ✅ |
 | C4 | 三套包管理器文件并存 | `package-lock.json` + `pnpm-lock.yaml`（有未提交改动）+ `pnpm-workspace.yaml`（koffi），而 README 使用 npm | ✅ |
 | C6 | 配置表漏项 | `pauseWhileAsking`（`config.ts:124`，默认 `true`）未进 README / user-guide 配置表（`doc/项目.md:305` 已补） | ✅ |
-| C7 | 悬空引用 | `doc/plan.md:215`、`doc/request-template.md:3`、`doc/user-guide.md:32` 引用不存在的 `doc/delegation-paths.md`；`doc/项目.md:247` 引用不存在的 `doc/cmodel-agents.md` | ✅ |
+| C7 | 悬空引用 | `doc/request-template.md:3`、`doc/user-guide.md:32` 引用不存在的 `doc/delegation-paths.md`；`doc/项目.md:247` 引用不存在的 `doc/cmodel-agents.md` | ✅ |
 | C8 | 统计数字过期 | `doc/项目.md:57` 称 59 个测试文件；实际 58 个 spec 文件（53 vitest + 5 e2e，其中 3 个 e2e 按 `DEEPSEEK_API_KEY` 自跳过） | ✅ |
 
 原 C1（`tmp-panel-bundle.css`）、C2（`acl-recovery/`）、C5（`runTimeoutMs` 默认值写错）三项已确认消除，从本文删除。`doc/项目.md` 已转为 UTF-8，原编码混用问题不再存在。
