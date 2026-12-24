@@ -73,6 +73,12 @@ export interface XlBuildSimulationRemote {
     version: string,
     signal?: AbortSignal,
   ): Promise<RemoteResult<SimulationDocumentWrite>>
+  createSourceDocument(
+    projectId: string,
+    path: string,
+    text: string,
+    signal?: AbortSignal,
+  ): Promise<RemoteResult<SimulationDocumentWrite>>
 }
 
 /** Remote namespaces used by Files/Sim. Artifact/run viewers retain their own clients. */

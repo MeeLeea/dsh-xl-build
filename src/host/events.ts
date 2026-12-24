@@ -451,6 +451,12 @@ export const SimProjectUpdatedRecordSchema = SimProjectSchema.extend({
 })
 export type SimProjectUpdatedPayload = z.infer<typeof SimProjectUpdatedRecordSchema>
 
+export const SimProjectRemovedRecordSchema = z.object({
+  version: z.literal(1),
+  projectId: z.string(),
+})
+export type SimProjectRemovedPayload = z.infer<typeof SimProjectRemovedRecordSchema>
+
 /** One parsed compiler or simulator diagnostic. */
 export const SimDiagnosticSchema = z.object({
   file: z.string(),
@@ -493,6 +499,7 @@ export type SimPhaseState = z.infer<typeof SimPhaseStateSchema>
 export const SimJobStartRecordSchema = z.object({
   version: z.literal(1),
   jobId: z.string(),
+  name: z.string().min(1).optional(),
   projectId: z.string(),
   tool: SimToolSchema,
   rootPath: z.string(),
@@ -531,6 +538,7 @@ export const SimCheckStartRecordSchema = z.object({
   version: z.literal(1),
   projectId: z.string(),
   path: z.string(),
+  logPath: z.string().optional(),
   tool: z.enum(['verilog', 'cpp']),
   startedAt: z.number().int().nonnegative(),
 })
@@ -540,6 +548,7 @@ export const SimCheckDoneRecordSchema = z.object({
   version: z.literal(1),
   projectId: z.string(),
   path: z.string(),
+  logPath: z.string().optional(),
   tool: z.enum(['verilog', 'cpp']),
   startedAt: z.number().int().nonnegative(),
   finishedAt: z.number().int().nonnegative(),
@@ -607,6 +616,7 @@ export const XL_EVENTS = {
   runRetried: 'plugin:xl-build/run-retried',
   memoryUpdated: 'plugin:xl-build/memory-updated',
   simProjectUpdated: 'plugin:xl-build/sim-project-updated',
+  simProjectRemoved: 'plugin:xl-build/sim-project-removed',
   simJobStart: 'plugin:xl-build/sim-job-start',
   simPhase: 'plugin:xl-build/sim-phase',
   simJobEnd: 'plugin:xl-build/sim-job-end',
@@ -636,6 +646,7 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:xl-build/run-retried': RunRetriedPayload
     'plugin:xl-build/memory-updated': MemoryUpdatedPayload
     'plugin:xl-build/sim-project-updated': SimProjectUpdatedPayload
+    'plugin:xl-build/sim-project-removed': SimProjectRemovedPayload
     'plugin:xl-build/sim-job-start': SimJobStartPayload
     'plugin:xl-build/sim-phase': SimPhasePayload
     'plugin:xl-build/sim-job-end': SimJobEndPayload
@@ -667,6 +678,7 @@ export const XL_VERSIONED = {
   runRetried: true,
   memoryUpdated: true,
   simProjectUpdated: true,
+  simProjectRemoved: true,
   simJobStart: true,
   simPhase: true,
   simJobEnd: true,

@@ -29,6 +29,7 @@ const EXPECTED = [
   'plugin:xl-build/sim-job-start',
   'plugin:xl-build/sim-jobs-pruned',
   'plugin:xl-build/sim-phase',
+  'plugin:xl-build/sim-project-removed',
   'plugin:xl-build/sim-project-updated',
 ]
 

@@ -47,6 +47,7 @@ import {
   SimPhaseStateSchema,
   SimProjectSchema,
   SimProjectSettingsSchema,
+  SimProjectRemovedRecordSchema,
   SimProjectUpdatedRecordSchema,
   SimToolSchema,
   XL_EVENTS,
@@ -148,6 +149,7 @@ export const XlBuildProjectionStateSchema = z.object({
     projects: z.array(SimProjectSchema),
     jobs: z.array(z.object({
       jobId: z.string(),
+      name: z.string().min(1).optional(),
       projectId: z.string(),
       tool: SimToolSchema,
       rootPath: z.string(),
@@ -168,6 +170,7 @@ export const XlBuildProjectionStateSchema = z.object({
     checks: z.record(z.string(), z.object({
       projectId: z.string(),
       path: z.string(),
+      logPath: z.string().optional(),
       tool: z.enum(['verilog', 'cpp']),
       status: z.enum(['pending', 'done']),
       startedAt: z.number().int().nonnegative(),
@@ -331,6 +334,7 @@ function withNode(
 function newSimJob(payload: z.infer<typeof SimJobStartRecordSchema>): XlBuildSimJobState {
   return {
     jobId: payload.jobId,
+    ...payload.name !== undefined ? { name: payload.name } : {},
     projectId: payload.projectId,
     tool: payload.tool,
     rootPath: payload.rootPath,
@@ -549,6 +553,12 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       else projects[index] = project
       return { ...state, sim: { ...state.sim, projects } }
     }
+    case XL_EVENTS.simProjectRemoved: {
+      const parsed = SimProjectRemovedRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const projects = state.sim.projects.filter(project => project.projectId !== parsed.data.projectId)
+      return { ...state, sim: { ...state.sim, projects } }
+    }
     case XL_EVENTS.simJobStart: {
       const parsed = SimJobStartRecordSchema.safeParse(event.data)
       if (!parsed.success) return state
@@ -578,9 +588,11 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
     case XL_EVENTS.simJobEnd: {
       const parsed = SimJobEndRecordSchema.safeParse(event.data)
       if (!parsed.success) return state
+      const existing = state.sim.jobs.find(candidate => candidate.jobId === parsed.data.jobId)
       const ended: XlBuildSimJobState = {
         jobId: parsed.data.jobId,
         projectId: parsed.data.projectId,
+        ...existing?.name !== undefined ? { name: existing.name } : {},
         tool: parsed.data.tool,
         rootPath: parsed.data.rootPath,
         settings: parsed.data.settings,
@@ -609,6 +621,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       const check: XlBuildSimCheckState = {
         projectId: parsed.data.projectId,
         path: parsed.data.path,
+        logPath: parsed.data.logPath,
         tool: parsed.data.tool,
         status: 'pending',
         startedAt: parsed.data.startedAt,
@@ -623,6 +636,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       const check: XlBuildSimCheckState = {
         projectId: parsed.data.projectId,
         path: parsed.data.path,
+        logPath: parsed.data.logPath,
         tool: parsed.data.tool,
         status: 'done',
         startedAt: parsed.data.startedAt,

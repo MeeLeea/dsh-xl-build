@@ -8,6 +8,7 @@ describe('Client /sim command generation', () => {
     const cases = [
       { command: simCommand('run', ['project one', 'verilog']), expected: { kind: 'run', projectId: 'project one', tool: 'verilog' } },
       { command: simCommand('rerun', ['job one']), expected: { kind: 'rerun', jobId: 'job one' } },
+      { command: simCommand('remove', ['project one']), expected: { kind: 'remove', projectId: 'project one' } },
       { command: simCommand('cancel', ['job one']), expected: { kind: 'cancel', jobId: 'job one' } },
       { command: simCommand('top', ['project one', simTopForEntry(source)]), expected: { kind: 'top', projectId: 'project one', top: "O'Neil top" } },
       { command: simCommand('include', ['project one', source]), expected: { kind: 'included', projectId: 'project one', paths: [source], included: true } },

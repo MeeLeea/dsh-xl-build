@@ -6,6 +6,9 @@ describe('/sim parsing', () => {
   it('tokenizes quoting and supports the client positional tool form', () => {
     expect(tokenizeSimulationCommand('run "project one" verilog')).toEqual(['run', 'project one', 'verilog'])
     expect(parseSimulationCommand('run project-1 verilog')).toEqual({ kind: 'run', projectId: 'project-1', settings: {}, tool: 'verilog' })
+    expect(parseSimulationCommand("run project-1 --name 'ALU smoke test' verilog")).toEqual({
+      kind: 'run', projectId: 'project-1', settings: {}, tool: 'verilog', name: 'ALU smoke test',
+    })
     expect(parseSimulationCommand('run project-1 --top "my top" --duration-ns 20 --tool cpp a.cpp')).toEqual({
       kind: 'run', projectId: 'project-1', settings: { top: 'my top', durationNs: 20, files: ['a.cpp'] }, tool: 'cpp',
     })
@@ -28,8 +31,11 @@ describe('/sim parsing', () => {
     expect(parseSimulationCommand('wave job-1 waves/a.vcd')).toEqual({ kind: 'wave', jobId: 'job-1', path: 'waves/a.vcd' })
     expect(parseSimulationCommand('top p1')).toEqual({ kind: 'top', projectId: 'p1', top: undefined })
     expect(parseSimulationCommand('include p1 a.v b.v')).toEqual({ kind: 'included', included: true, projectId: 'p1', paths: ['a.v', 'b.v'] })
+    expect(parseSimulationCommand('remove p1')).toEqual({ kind: 'remove', projectId: 'p1' })
+    expect(parseSimulationCommand('remove')).toMatchObject({ kind: 'usage', reason: 'remove expects exactly one project id' })
     expect(parseSimulationCommand('cancel j')).toEqual({ kind: 'cancel', jobId: 'j' })
     expect(parseSimulationCommand('run p1 --duration-ns nope').kind).toBe('usage')
+    expect(parseSimulationCommand("run p1 --name ''").kind).toBe('usage')
     expect(parseSimulationCommand('unknown')).toMatchObject({ kind: 'usage', reason: 'unknown subcommand "unknown"' })
     expect(parseSimulationCommand('')).toEqual({ kind: 'help' })
   })

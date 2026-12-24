@@ -196,6 +196,14 @@ export class SimulationProjectStore {
     return this.save({ projectId, rootPath: root, manifest: { entries, settings: {} }, updatedAt: Date.now() })
   }
 
+  /** Remove only the project manifest; imported source files stay untouched. */
+  async remove(projectId: string): Promise<void> {
+    await this.serialize(projectId, async () => {
+      await this.load(projectId)
+      await rm(this.path(projectId))
+    })
+  }
+
   async update(projectId: string, update: (project: SimProject) => SimProject): Promise<SimProject> {
     return this.serialize(projectId, async () => {
       const current = await this.load(projectId)
@@ -235,7 +243,7 @@ export class SimulationProjectStore {
   }
 
   /** Create one new source file, refusing every overwrite and traversal spelling. */
-  async newFile(projectId: string, requestedPath: string): Promise<{ project: SimProject, absolutePath: string }> {
+  async newFile(projectId: string, requestedPath: string, content?: string): Promise<{ project: SimProject, absolutePath: string }> {
     const project = await this.load(projectId)
     if (isAbsolute(requestedPath) || requestedPath.split(/[\\/]/).some(segment => segment === '..' || segment === '')) {
       throw new Error(`newfile requires a project-relative file path without "..": ${requestedPath}`)
@@ -245,15 +253,28 @@ export class SimulationProjectStore {
     const absolutePath = resolve(project.rootPath, ...requestedPath.split(/[\\/]/))
     if (!isPathInside(project.rootPath, absolutePath) || absolutePath === project.rootPath) throw new Error(`newfile escapes project root: ${requestedPath}`)
     const parent = join(absolutePath, '..')
-    await mkdir(parent, { recursive: true })
-    const [canonicalRoot, canonicalParent] = await Promise.all([realpath(project.rootPath), realpath(parent)])
-    if (!isPathInside(canonicalRoot, canonicalParent)) {
-      throw new Error(`newfile escapes project root through a symbolic link: ${requestedPath}`)
+    const canonicalRoot = await realpath(project.rootPath)
+    let current = project.rootPath
+    // A recursive mkdir can traverse an existing symlink and create deeper
+    // directories outside the project before realpath() gets a chance to reject
+    // them. Create/check one level at a time so no write happens below an
+    // already escaping parent.
+    for (const segment of relative(project.rootPath, parent).split(sep).filter(Boolean)) {
+      current = join(current, segment)
+      try {
+        await mkdir(current)
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      }
+      const canonicalCurrent = await realpath(current)
+      if (!isPathInside(canonicalRoot, canonicalCurrent)) {
+        throw new Error(`newfile escapes project root through a symbolic link: ${requestedPath}`)
+      }
     }
     let handle
     try {
       handle = await open(absolutePath, 'wx')
-      const initial = extension === '.cpp' ? '' : `module ${verilogModuleName(requestedPath)};\nendmodule\n`
+      const initial = content ?? (extension === '.cpp' ? '' : `module ${verilogModuleName(requestedPath)};\nendmodule\n`)
       await handle.writeFile(initial, 'utf8')
     } catch (error) {
       throw new Error(`cannot create ${absolutePath}; the file must not already exist`, { cause: error })

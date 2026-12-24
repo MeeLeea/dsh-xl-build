@@ -1,12 +1,13 @@
 /** Whole-file CodeMirror source preview with opt-in editing and version-guarded saves. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent, ReactNode } from 'react'
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import {
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
   IconEditOutlineRegular,
   IconEyeOutlineRegular,
+  IconPlusOutlineRegular,
   IconSaveOutlineRegular,
   IconSearchOutlineRegular,
   Tooltip,
@@ -15,6 +16,7 @@ import {
 import type { DraftEditorCallbacks } from '../viewer/draft-editor.ts'
 import sourceCss from '../viewer/source/SourceBody.module.css'
 import type { SimulationDocumentController } from './useSimulationDocument.ts'
+import { messageOf } from '../shared/message.ts'
 import simCss from './sim.module.css'
 import css from './source-document.module.css'
 
@@ -40,27 +42,37 @@ const COPY_LABEL = {
 } as const
 
 /**
- * Render one manifest source as a read-only CodeMirror document. The pencil
- * enters edit mode; the save icon or Mod-s writes with a sha256 version guard,
- * and the eye icon or Escape leaves edit mode, confirming before edits are lost.
+ * Render a manifest source or an unsaved new-file draft. Existing documents
+ * save with a sha256 version guard; a new draft asks for its path and format
+ * only when the save icon or Mod-s is invoked.
  */
-export function SourceDocumentEditor({ document, path, absolutePath, targetLine, actions, t }: {
+export function SourceDocumentEditor({ document, path, absolutePath, targetLine, actions, onNewFile, onCancelNew, onCreated, t }: {
   readonly document: SimulationDocumentController
   readonly path: string
   readonly absolutePath: string | undefined
   readonly targetLine: number | undefined
   /** Existing file actions (top/include/check), rendered before the editor tools. */
   readonly actions: ReactNode
+  readonly onNewFile: () => void
+  readonly onCancelNew: () => void
+  readonly onCreated: (path: string) => void | Promise<void>
   readonly t: PropsLocale<'xl-build'>['t']
 }): ReactNode {
   const { draft, status, error, dirty, saveStatus, saveError } = document
-  const [mode, setMode] = useState<'view' | 'edit'>('view')
+  const [mode, setMode] = useState<'view' | 'edit'>(document.isNew ? 'edit' : 'view')
   const [confirmation, setConfirmation] = useState<Confirmation | undefined>(undefined)
   const [copyStatus, setCopyStatus] = useState<keyof typeof COPY_LABEL>('copy')
   const [highlightFailed, setHighlightFailed] = useState(false)
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false)
+  const [newFilePath, setNewFilePath] = useState('src/untitled')
+  const [newFileFormat, setNewFileFormat] = useState<'.v' | '.sv' | '.cpp'>('.v')
+  const [newFileError, setNewFileError] = useState<string | undefined>(undefined)
+  const [saveDialogBusy, setSaveDialogBusy] = useState(false)
   const [Editor, setEditor] = useState<DraftEditorModule['DraftEditor'] | null>(null)
   const editor = useRef<DraftEditorInstance | null>(null)
+  const mounted = useRef(true)
   const scrolled = useRef('')
+  const saveRequest = useRef<() => void>(() => {})
 
   const phrases = useMemo(() => ({
     Find: t('simSourceFind'), next: t('simSourceNext'), previous: t('simSourcePrevious'),
@@ -73,9 +85,14 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
   latest.current = { document, mode, phrases, label, path }
   const callbacks = useMemo<DraftEditorCallbacks>(() => ({
     onChange: (text) => { latest.current.document.change(text) },
-    onSave: () => { latest.current.document.save() },
+    onSave: () => { saveRequest.current() },
     onHighlightFailure: () => { setHighlightFailed(true) },
   }), [])
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -120,6 +137,7 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
 
   const requestExit = (): void => {
     if (dirty) setConfirmation('exit')
+    else if (document.isNew) onCancelNew()
     else setMode('view')
   }
   const requestReload = (): void => {
@@ -129,8 +147,11 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
   const confirmDiscard = (): void => {
     setConfirmation(undefined)
     if (confirmation === 'exit') {
-      document.discard()
-      setMode('view')
+      if (document.isNew) onCancelNew()
+      else {
+        document.discard()
+        setMode('view')
+      }
     } else {
       document.reload()
     }
@@ -138,6 +159,7 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     // CodeMirror handles its own keys first: Mod-s, and Escape closing the search panel.
     if (event.defaultPrevented) return
+    if (saveDialogOpen) return
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyF') {
       event.preventDefault()
       event.stopPropagation()
@@ -147,6 +169,43 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
     if (event.key === 'Escape' && mode === 'edit') {
       event.preventDefault()
       requestExit()
+    }
+  }
+
+  const requestSave = (): void => {
+    if (document.isNew) {
+      if (saveStatus === 'saved' || saveDialogBusy) return
+      setNewFileError(undefined)
+      setSaveDialogOpen(true)
+    } else {
+      void document.save()
+    }
+  }
+  saveRequest.current = requestSave
+
+  const submitNewFile = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault()
+    if (saveStatus === 'saving' || saveStatus === 'saved' || saveDialogBusy) return
+    const input = newFilePath.trim().replace(/[\\/]+$/, '')
+    if (input === '') {
+      setNewFileError(t('simNewFilePathRequired'))
+      return
+    }
+    const extension = /\.(?:v|sv|cpp)$/i.exec(input)?.[0]
+    const stem = extension === undefined ? input : input.slice(0, -extension.length)
+    setNewFileError(undefined)
+    setSaveDialogBusy(true)
+    try {
+      const createdPath = await document.save(`${stem}${newFileFormat}`)
+      if (createdPath === undefined) return
+      // Keep the modal up through snapshot reconciliation so the old creation
+      // cannot race with editing or navigation behind an already-closed dialog.
+      await onCreated(createdPath)
+      if (mounted.current) setSaveDialogOpen(false)
+    } catch (reason: unknown) {
+      if (mounted.current) setNewFileError(messageOf(reason))
+    } finally {
+      if (mounted.current) setSaveDialogBusy(false)
     }
   }
 
@@ -163,7 +222,7 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
         ? (
             <>
               <span>{t('simSourceSaveFailed', { reason: saveError ?? '' })}</span>
-              <button type="button" data-source-action="retry" onClick={document.save}>{t('simRetry')}</button>
+              <button type="button" data-source-action="retry" onClick={requestSave}>{t('simRetry')}</button>
             </>
           )
         : dirty
@@ -173,7 +232,7 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
   return (
     <div className={css.document} data-source-document={mode} data-dirty={dirty || undefined} onKeyDown={onKeyDown}>
       <div className={simCss.sourceToolbar}>
-        <span className={simCss.fileTitle} title={absolutePath}>{draft?.path ?? path}{dirty ? ' •' : ''}</span>
+        <span className={simCss.fileTitle} title={absolutePath}>{document.isNew ? t('simNewFileUntitled') : draft?.path ?? path}{dirty ? ' •' : ''}</span>
         <div className={simCss.actionRow}>
           {actions}
           <Tooltip label={t('simSourceSearch')} side="bottom" portal>
@@ -202,6 +261,18 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
               {copyStatus === 'copied' ? <IconCheckOutlineRegular size={18} /> : <IconCopyOutlineRegular size={18} />}
             </button>
           </Tooltip>
+          <Tooltip label={t('simNewFile')} side="bottom" portal>
+            <button
+              type="button"
+              className={sourceCss.action}
+              aria-label={t('simNewFile')}
+              data-source-tool="new"
+              disabled={saveStatus === 'saving' || (document.isNew && saveStatus === 'saved')}
+              onClick={onNewFile}
+            >
+              <IconPlusOutlineRegular size={18} />
+            </button>
+          </Tooltip>
           {mode === 'view' ? (
             <Tooltip label={t('simSourceEdit')} side="bottom" portal>
               <button
@@ -224,8 +295,8 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
                   aria-label={t('simSourceSave')}
                   aria-keyshortcuts="Control+S Meta+S"
                   data-source-tool="save"
-                  disabled={!dirty || saveStatus === 'saving' || saveStatus === 'stale'}
-                  onClick={document.save}
+                  disabled={(!dirty && !document.isNew) || saveStatus === 'saving' || saveStatus === 'stale' || (document.isNew && saveStatus === 'saved')}
+                  onClick={requestSave}
                 >
                   <IconSaveOutlineRegular size={18} />
                 </button>
@@ -268,6 +339,80 @@ export function SourceDocumentEditor({ document, path, absolutePath, targetLine,
         <div className={css.editorFrame}>
           <div ref={mount} className={sourceCss.editor} data-source-editor={Editor === null ? 'loading' : 'ready'} />
         </div>
+      ) : null}
+      {document.isNew && saveDialogOpen ? (
+        <dialog
+          ref={(dialog) => {
+            if (dialog === null || dialog.open) return
+            if (typeof dialog.showModal === 'function') dialog.showModal()
+            else dialog.setAttribute('open', '')
+          }}
+          className={simCss.runDialog}
+          aria-labelledby="sim-new-file-dialog-title"
+          onCancel={(event) => {
+            // Outside of an in-flight save let the native cancel close the
+            // dialog; that also restores focus to the invoking control.
+            if (saveStatus === 'saving' || saveDialogBusy) event.preventDefault()
+          }}
+          onClose={() => { setSaveDialogOpen(false) }}
+        >
+          <form className={simCss.runDialogForm} noValidate onSubmit={(event) => { void submitNewFile(event) }}>
+            <div className={simCss.runDialogHead}>
+              <h2 id="sim-new-file-dialog-title">{t('simNewFileDialogTitle')}</h2>
+              <p>{t('simNewFileDialogDescription')}</p>
+            </div>
+            <div className={simCss.runField}>
+              <label htmlFor="sim-new-file-path">{t('simNewFilePath')}</label>
+              <input
+                id="sim-new-file-path"
+                autoFocus
+                type="text"
+                value={newFilePath}
+                placeholder={t('simNewFilePlaceholder')}
+                aria-describedby="sim-new-file-path-hint"
+                disabled={saveStatus === 'saving' || saveDialogBusy}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setNewFilePath(value)
+                  const extension = /\.(v|sv|cpp)$/i.exec(value.trim())?.[1]?.toLowerCase()
+                  if (extension !== undefined) setNewFileFormat(`.${extension}` as '.v' | '.sv' | '.cpp')
+                }}
+              />
+              <small id="sim-new-file-path-hint">{t('simNewFilePathHint')}</small>
+            </div>
+            <div className={simCss.runField}>
+              <label htmlFor="sim-new-file-format">{t('simNewFileFormat')}</label>
+              <select
+                id="sim-new-file-format"
+                value={newFileFormat}
+                disabled={saveStatus === 'saving' || saveDialogBusy}
+                onChange={(event) => { setNewFileFormat(event.target.value as '.v' | '.sv' | '.cpp') }}
+              >
+                <option value=".v">Verilog (.v)</option>
+                <option value=".sv">SystemVerilog (.sv)</option>
+                <option value=".cpp">C++ (.cpp)</option>
+              </select>
+            </div>
+            {newFileError !== undefined ? <p className={simCss.error} role="alert">{newFileError}</p> : null}
+            {saveStatus === 'failed' && saveError !== undefined ? (
+              <p className={simCss.error} role="alert">{t('simSourceSaveFailed', { reason: saveError })}</p>
+            ) : null}
+            <div className={simCss.runDialogActions}>
+              <button
+                type="button"
+                disabled={saveStatus === 'saving' || saveDialogBusy}
+                onClick={(event) => {
+                  const dialog = event.currentTarget.closest('dialog')
+                  if (dialog !== null && typeof dialog.close === 'function') dialog.close()
+                  setSaveDialogOpen(false)
+                }}
+              >{t('simCancel')}</button>
+              <button type="submit" className={simCss.runPrimary} disabled={saveStatus === 'saving' || saveDialogBusy}>
+                {saveStatus === 'saving' || saveDialogBusy ? t('simSourceSaving') : t('simNewFileSave')}
+              </button>
+            </div>
+          </form>
+        </dialog>
       ) : null}
     </div>
   )

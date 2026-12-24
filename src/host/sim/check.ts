@@ -36,14 +36,15 @@ export interface StartSimulationCheckOptions {
 export async function startSimulationCheck(options: StartSimulationCheckOptions): Promise<SimulationCheckHandle> {
   const tool = options.entry.kind === 'cpp' || options.entry.kind === 'systemc' || options.entry.path.toLowerCase().endsWith('.h') ? 'cpp' : 'verilog'
   const startedAt = Date.now()
+  const checkDir = join(options.simDir, 'checks', createHash('sha256').update(`${options.project.projectId}\0${options.entry.path}`).digest('hex').slice(0, 24))
   const start: SimCheckStartPayload = {
     version: 1,
     projectId: options.project.projectId,
     path: options.entry.path,
+    logPath: join(checkDir, 'logs', 'check.log'),
     tool,
     startedAt,
   }
-  const checkDir = join(options.simDir, 'checks', createHash('sha256').update(`${options.project.projectId}\0${options.entry.path}`).digest('hex').slice(0, 24))
   await mkdir(checkDir, { recursive: true })
   await options.record(XL_EVENTS.simCheckStart, start)
   const controller = new AbortController()

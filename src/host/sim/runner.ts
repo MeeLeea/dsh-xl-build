@@ -224,6 +224,7 @@ export function simulationSettings(
 export const SimulationJobFileSchema = z.object({
   version: z.literal(1),
   jobId: z.string(),
+  name: z.string().min(1).optional(),
   /** Legacy ownership metadata is readable but never used for global authorization. */
   sessionId: z.string().min(1).optional(),
   projectId: z.string(),
@@ -252,6 +253,7 @@ export interface StartSimulationJobOptions {
   readonly simDir: string
   readonly project: SimProject
   readonly tool: SimTool
+  readonly name?: string
   readonly settings: SimProjectSettings
   readonly sandboxPolicy?: ShellExecRequest['sandboxPolicy']
   readonly record: SimulationRecord
@@ -286,6 +288,7 @@ export async function startSimulationJob(options: StartSimulationJobOptions): Pr
   const start: SimJobStartPayload = {
     version: 1,
     jobId,
+    ...options.name !== undefined ? { name: options.name } : {},
     projectId: options.project.projectId,
     tool: options.tool,
     rootPath: options.project.rootPath,

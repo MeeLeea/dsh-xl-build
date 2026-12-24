@@ -172,13 +172,17 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
   const [activeTab, setActiveTab] = useState<(typeof TAB_ORDER)[number]>(
     () => ((wire.view?.runs.length ?? 0) > 0 ? 'runs' : 'catalog'),
   )
+  const [filesVisited, setFilesVisited] = useState(activeTab === 'files')
+  useEffect(() => {
+    if (activeTab === 'files') setFilesVisited(true)
+  }, [activeTab])
   const [selectedRunId, setSelectedRunId] = useState<string | undefined>(undefined)
   const [selectedNodeId, setSelectedNodeId] = useState<string | undefined>(undefined)
   const [selectedWorkflowId, setSelectedWorkflowId] = useState<string | undefined>(undefined)
   const [selectedSimProjectId, setSelectedSimProjectId] = useState<string | undefined>(undefined)
   const [simFileTarget, setSimFileTarget] = useState<SimFileTarget | undefined>(undefined)
   // Every page block height and card split is a layout preference, not run
-  // state: the store survives tab switches (each page unmounts) and shares
+  // state: the store survives tab switches (non-retained pages unmount) and shares
   // the topology block between the catalog preview and the runs page.
   const blockLayout = useBlockLayoutStore()
   // The graph zoom is a view preference like the window height, so it is
@@ -385,32 +389,38 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
               >{t(tab.labelKey)}</button>
             ))}
           </div>
-          {legacyPage && view === undefined
-            ? (
-              <div
-                className={projectionStalled ? css.stateMessage : `${css.stateMessage} ${css.stateLoading}`}
-                role="status"
-              >
-                {projectionStalled ? t('emptyNoProjection') : t('loadingProjection')}
-              </div>
-            )
-            : empty
-              ? <EmptyState>{t('emptyNoWorkflows')}</EmptyState>
-              : active !== undefined && (
-                <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
-                  <BlockLayoutProvider store={blockLayout}>
-                    {activeTab === 'files' && (
-                      <FilesPage
-                        simulation={simulation}
-                        t={t}
-                        remote={props.remote}
-                        renderFactorySlot={props.renderFactorySlot}
-                        selectedProjectId={simProject?.projectId}
-                        onSelectProject={setSelectedSimProjectId}
-                        target={simFileTarget !== undefined && simFileTarget.projectId === simProject?.projectId ? simFileTarget : undefined}
-                        onOpenFile={setSimFileTarget}
-                      />
-                    )}
+          <BlockLayoutProvider store={blockLayout}>
+            {filesVisited && <div
+              className={`${css.tabPage} ${css.retainedTabPage}`}
+              hidden={activeTab !== 'files'}
+              role="tabpanel"
+              id="xl-build-panel-files"
+              aria-labelledby="xl-build-tab-files"
+            >
+              <FilesPage
+                simulation={simulation}
+                t={t}
+                remote={props.remote}
+                renderFactorySlot={props.renderFactorySlot}
+                selectedProjectId={simProject?.projectId}
+                onSelectProject={setSelectedSimProjectId}
+                target={simFileTarget !== undefined && simFileTarget.projectId === simProject?.projectId ? simFileTarget : undefined}
+                onOpenFile={setSimFileTarget}
+              />
+            </div>}
+            {activeTab !== 'files' && (legacyPage && view === undefined
+              ? (
+                <div
+                  className={projectionStalled ? css.stateMessage : `${css.stateMessage} ${css.stateLoading}`}
+                  role="status"
+                >
+                  {projectionStalled ? t('emptyNoProjection') : t('loadingProjection')}
+                </div>
+              )
+              : empty
+                ? <EmptyState>{t('emptyNoWorkflows')}</EmptyState>
+                : active !== undefined && (
+                  <div className={css.tabPage} role="tabpanel" id={active.panelId} aria-labelledby={active.tabId}>
                     {activeTab === 'sim' && (
                       <SimPage
                          simulation={simulation}
@@ -457,9 +467,9 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                           onDeleteRun={deleteRun}
                         />
                         ))}
-                  </BlockLayoutProvider>
-                </div>
-              )}
+                  </div>
+                ))}
+          </BlockLayoutProvider>
         </div>
         {chatSessionId !== undefined && (
           <>

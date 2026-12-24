@@ -909,6 +909,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       simulation.readSourceDocument(projectId, path, signal),
     writeSourceDocument: (projectId: string, path: string, text: string, version: string, signal: AbortSignal) =>
       simulation.writeSourceDocument(projectId, path, text, version, signal),
+    createSourceDocument: (projectId: string, path: string, text: string, signal: AbortSignal) =>
+      simulation.createSourceDocument(projectId, path, text, signal),
   })
 
   // A user-authored message in a session with pending xl-build asks is

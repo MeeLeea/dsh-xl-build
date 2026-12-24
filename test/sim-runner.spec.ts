@@ -131,7 +131,7 @@ describe('simulation runner', () => {
     await mkdir(root, { recursive: true })
     const shell = new FakeShell()
     const events: Array<{ type: string, data: unknown }> = []
-    const handle = await startSimulationJob(runOptions(shell, root, events))
+    const handle = await startSimulationJob({ ...runOptions(shell, root, events), name: 'ALU smoke test' })
     const settled = await handle.completion
     expect(settled.status).toBe('passed')
     const run = shell.requests.find(request => splitSimulationCommand(request.command).includes('run'))!
@@ -139,10 +139,13 @@ describe('simulation runner', () => {
     expect(run.env?.PYTHONPATH).toContain(root)
     expect(run.stdoutMaxBytes).toBe(1024 * 1024)
     expect(events.map(event => event.type)).toEqual([XL_EVENTS.simJobStart, XL_EVENTS.simJobEnd])
+    expect(events[0]?.data).toMatchObject({ name: 'ALU smoke test' })
     const stored = JSON.parse(await readFile(join(handle.jobDir, 'result.json'), 'utf8'))
     expect(stored.artifacts.some((artifact: { kind: string }) => artifact.kind === 'json')).toBe(true)
     const jobFile = JSON.parse(await readFile(join(handle.jobDir, 'job.json'), 'utf8'))
     expect(jobFile.status).toBe('passed')
+    expect(jobFile.name).toBe('ALU smoke test')
+    expect((await loadSimulationJob(join(root, '.sim'), handle.jobId)).name).toBe('ALU smoke test')
     expect(jobFile).not.toHaveProperty('sessionId')
     expect(stored.artifacts.every((artifact: { ref: { path: string } }) => !artifact.ref.path.startsWith('dsh-resource:'))).toBe(true)
   })
@@ -254,9 +257,12 @@ describe('simulation runner', () => {
     })
     const settled = await handle.completion
     expect(settled.ok).toBe(true)
+    expect(settled.logPath?.endsWith(join('logs', 'check.log'))).toBe(true)
     expect(settled.diagnostics[0]?.message).toBe('  padded  ')
     expect(shell.requests.at(-1)?.workdir).toContain(join('.sim', 'checks'))
     expect(events.map(event => event.type)).toEqual([XL_EVENTS.simCheckStart, XL_EVENTS.simCheckDone])
+    expect(events[0]?.data).toMatchObject({ logPath: settled.logPath })
+    expect(events[1]?.data).toMatchObject({ logPath: settled.logPath })
     shell.runResultOverrides = { timedOut: true, timeoutMs: 123 }
     const timedOut = await startSimulationCheck({
       shell, config: config(root), project: project(root), entry: project(root).manifest.entries[0]!, simDir: join(root, '.sim'),

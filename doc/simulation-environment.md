@@ -96,7 +96,13 @@ simGtkWaveCommand: gtkwave
 
 ### 3.4 运行完整仿真
 
-Sim 页按 `verilog` / `cpp` / `systemc` 三个工具分别提供运行/取消按钮；命令行等价于 `/sim run <projectId> [verilog|cpp|systemc]`。不指定工具时按工程内容选择：含 SystemC 条目用 `systemc`，否则含 C++ 条目用 `cpp`，否则 `verilog`。
+Sim 页按 `verilog` / `cpp` / `systemc` 三个工具分别提供运行/取消按钮。点击运行会先打开「仿真任务」弹窗，确认后才创建任务；取消或按 Esc 不会启动仿真。弹窗可设置：
+
+- **任务名**：可选，显示在任务列表和详情中，并随任务持久化；重新运行时沿用。留空则显示任务 ID。
+- **仿真时间**：单位为 ms，支持小数，Host 按 `1 ms = 1,000,000 ns` 转为 `durationNs`；留空则不限制仿真时长。
+- **顶层模块**：仅 Verilog 弹窗显示；留空时沿用自动推断规则。
+
+弹窗同时显示当前工具和默认源文件数量；参与文件仍在 Files 页统一调整。命令行等价于 `/sim run <projectId> [verilog|cpp|systemc] [--name <任务名>] [--duration-ns <n>] [--top <module>]`。不指定工具时按工程内容选择：含 SystemC 条目用 `systemc`，否则含 C++ 条目用 `cpp`，否则 `verilog`。
 
 **Verilog**（`py/xl_sim/verilog.py`）：
 
@@ -123,7 +129,7 @@ Sim 页按 `verilog` / `cpp` / `systemc` 三个工具分别提供运行/取消�
 
 ```text
 /sim import <dir>
-/sim run <projectId> [verilog|cpp|systemc]
+/sim run <projectId> [verilog|cpp|systemc] [--name <任务名>] [--duration-ns <n>] [--top <module>]
 /sim rerun <jobId>
 /sim cancel <jobId>                       # 支持不歧义的 jobId 前缀
 /sim top <projectId> [module]
@@ -159,7 +165,7 @@ Sim 页按 `verilog` / `cpp` / `systemc` 三个工具分别提供运行/取消�
 │       └── logs/check.log      # 单文件语法检查日志（哈希=sha256(projectId+'\0'+文件路径) 前24位）
 ├── job-<id>/                   # 每次完整仿真一个独立任务目录
 │   ├── settings.json           # Host 生成的运行参数（tool/project/top/files/工具命令等）
-│   ├── job.json                # 任务元数据与状态：jobId、projectId、tool、settings、startedAt、status、endedAt
+│   ├── job.json                # 任务元数据与状态：jobId、可选 name、projectId、tool、settings、startedAt、status、endedAt
 │   ├── run_plan.json           # Python 端解析后的实际命令计划，排障时先看它
 │   ├── run_state.json          # queued/compiling/simulating 等进度、pid、updatedAt
 │   ├── result.json             # 任务终态：status、phases、diagnostics、summary、artifacts

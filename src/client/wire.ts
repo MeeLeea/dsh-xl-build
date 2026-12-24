@@ -233,6 +233,7 @@ const SimArtifactViewSchema = z.object({
 
 const SimJobViewSchema = z.object({
   jobId: z.string(),
+  name: z.string().min(1).optional(),
   projectId: z.string(),
   tool: z.string(),
   status: z.enum(['running', 'passed', 'failed', 'error', 'aborted']),
@@ -253,8 +254,11 @@ const SimJobViewSchema = z.object({
 const SimCheckViewSchema = z.object({
   projectId: z.string(),
   path: z.string().optional(),
+  logPath: z.string().optional(),
   tool: z.string(),
   status: z.enum(['pending', 'done']).optional(),
+  startedAt: z.number().int().nonnegative().optional(),
+  finishedAt: z.number().int().nonnegative().optional(),
   ok: z.boolean().optional(),
   error: z.string().optional(),
   diagnostics: SimDiagnosticsViewSchema,

@@ -43,11 +43,14 @@ export interface SimulationSourceRange {
 export interface SimulationService {
   snapshot(signal?: AbortSignal): Promise<XlBuildSimView>
   importProject(rootPath: string): Promise<SimProject>
+  removeProject(projectId: string): Promise<void>
   settings(projectId: string, patch: SimProjectSettings): Promise<SimProject>
   top(projectId: string, top?: string): Promise<SimProject>
   included(projectId: string, paths: readonly string[], included: boolean): Promise<SimProject>
   newFile(projectId: string, path: string): Promise<{ project: SimProject, absolutePath: string }>
-  run(projectId: string, patch?: SimProjectSettings, tool?: SimTool): Promise<{ jobId: string }>
+  /** Create a manifest source and its complete contents in one save action. */
+  createSourceDocument(projectId: string, path: string, text: string, signal?: AbortSignal): Promise<SimulationDocumentWrite>
+  run(projectId: string, patch?: SimProjectSettings, tool?: SimTool, name?: string): Promise<{ jobId: string }>
   rerun(jobId: string): Promise<{ jobId: string }>
   check(projectId: string, path: string): Promise<{ path: string }>
   cancel(jobId: string): { jobId: string }
@@ -176,7 +179,7 @@ export function createSimulationService(ctx: Context, config: Config): Simulatio
     }
   }
 
-  const run = async (projectId: string, patch: SimProjectSettings = {}, requestedTool?: SimTool): Promise<{ jobId: string }> => {
+  const run = async (projectId: string, patch: SimProjectSettings = {}, requestedTool?: SimTool, name?: string): Promise<{ jobId: string }> => {
     await snapshots.ready
     active()
     const project = await projectStore.load(projectId)
@@ -191,6 +194,7 @@ export function createSimulationService(ctx: Context, config: Config): Simulatio
       simDir,
       project,
       tool,
+      ...name !== undefined ? { name } : {},
       settings,
       record: (event, payload) => snapshots.record(event, payload),
       warn,
@@ -303,7 +307,14 @@ export function createSimulationService(ctx: Context, config: Config): Simulatio
         return { path: resolve(artifact.path), container: jobDir, entry: undefined }
       }
     }
-    throw new Error(`path ${requestedPath} is not a manifest source or registered artifact of project ${projectId}`)
+    const check = Object.values(view.checks).find(candidate => candidate.projectId === projectId
+      && candidate.logPath !== undefined
+      && normalizedPath(candidate.logPath) === normalizedPath(requestedPath))
+    const checksRoot = resolve(simDir, 'checks')
+    if (check?.logPath !== undefined && isPathInside(checksRoot, resolve(check.logPath))) {
+      return { path: resolve(check.logPath), container: checksRoot, entry: undefined }
+    }
+    throw new Error(`path ${requestedPath} is not a manifest source or registered artifact/check log of project ${projectId}`)
   }
 
   const failure = (code: SimulationDocumentErrorCode, message: string): SimulationDocumentFailure => ({ ok: false, code, message })
@@ -340,6 +351,13 @@ export function createSimulationService(ctx: Context, config: Config): Simulatio
       return publish(await projectStore.import(resolve(cwd, rootPath)))
     },
 
+    removeProject: async projectId => {
+      await snapshots.ready
+      active()
+      await projectStore.remove(projectId)
+      await snapshots.record(XL_EVENTS.simProjectRemoved, { version: 1, projectId })
+    },
+
     settings: async (projectId, patch) => {
       await snapshots.ready
       active()
@@ -365,6 +383,34 @@ export function createSimulationService(ctx: Context, config: Config): Simulatio
       return { ...created, project: await publish(created.project) }
     },
 
+    createSourceDocument: async (projectId, path, text, signal) => {
+      throwIfAborted(signal)
+      await snapshots.ready
+      active()
+      const bytes = Buffer.from(text, 'utf8')
+      if (bytes.byteLength > MAX_SOURCE_BYTES) {
+        return failure('too_large', `source exceeds the ${MAX_SOURCE_BYTES}-byte limit: ${path}`)
+      }
+      try {
+        const created = await projectStore.newFile(projectId, path, text)
+        // Creation may already have reached disk and the manifest. Like the
+        // command endpoint, publish and return that applied mutation even if
+        // the caller disconnected while it was in flight.
+        const project = await publish(created.project)
+        const entry = project.manifest.entries.find(candidate => candidate.absolutePath === created.absolutePath)
+        if (entry === undefined) return failure('write_failed', `created source is missing from the project manifest: ${path}`)
+        return {
+          ok: true,
+          path: entry.path,
+          version: createHash('sha256').update(bytes).digest('hex'),
+          size: bytes.byteLength,
+        }
+      } catch (error) {
+        if (signal?.aborted === true) throw error
+        return failure('write_failed', describe(error))
+      }
+    },
+
     run,
 
     rerun: async jobId => {
@@ -375,7 +421,7 @@ export function createSimulationService(ctx: Context, config: Config): Simulatio
       if (project.rootPath !== previous.rootPath) {
         throw new Error(`job ${jobId} belongs to ${previous.rootPath}, but project ${project.projectId} now points to ${project.rootPath}; import a fresh project instead`)
       }
-      return run(project.projectId, previous.settings, previous.tool)
+      return run(project.projectId, previous.settings, previous.tool, previous.name)
     },
 
     check: async (projectId, path) => {

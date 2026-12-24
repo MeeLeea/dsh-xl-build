@@ -16,7 +16,7 @@ function diagnostic(message: string): SimDiagnostic {
 }
 
 function start(jobId: string, seq: number): XlBuildRecordEvent {
-  return event(XL_EVENTS.simJobStart, seq, { version: 1, jobId, projectId: 'p1', tool: 'verilog', rootPath: '/work', settings: {}, startedAt: seq })
+  return event(XL_EVENTS.simJobStart, seq, { version: 1, jobId, name: `Task ${jobId}`, projectId: 'p1', tool: 'verilog', rootPath: '/work', settings: {}, startedAt: seq })
 }
 
 function end(jobId: string, seq: number, messages: string[] = []): XlBuildRecordEvent {
@@ -45,6 +45,7 @@ describe('simulation projection', () => {
     expect(state.sim.jobs).toHaveLength(4)
     const view = buildXlBuildView(state, options)
     expect(view.sim?.jobs.map(job => job.jobId)).toEqual(['active', 'j3'])
+    expect(view.sim?.jobs.map(job => job.name)).toEqual(['Task active', 'Task j3'])
   })
 
   it('truncates diagnostics only at the wire boundary and keeps the truncation marker', () => {
@@ -63,10 +64,12 @@ describe('simulation projection', () => {
       state = applyXlBuildRecord(state, event(XL_EVENTS.simCheckDone, index + 1, {
         version: 1, projectId, path: 'same.v', tool: 'verilog', startedAt: index + 1,
         finishedAt: index + 2, ok: true, diagnostics: [], diagnosticsTruncated: false,
+        logPath: `/work/${projectId}/check.log`,
       }))
     }
     const view = buildXlBuildView(state, { ...options, simMaxChecks: 2, simMaxProjects: 2 })
     expect(Object.keys(view.sim?.checks ?? {})).toEqual(['p1:same.v', 'p2:same.v'])
+    expect(view.sim?.checks['p1:same.v']?.logPath).toBe('/work/p1/check.log')
   })
 
   it('keys checks by project and path, then caps projects/checks only in the view', () => {
@@ -85,6 +88,17 @@ describe('simulation projection', () => {
     const view = buildXlBuildView(state, options)
     expect(view.sim?.projects.map(project => project.projectId)).toEqual(['p2'])
     expect(Object.values(view.sim?.checks ?? {}).map(check => check.projectId)).toEqual(['p2'])
+  })
+
+  it('removes a project from the fold and ignores malformed removal records', () => {
+    let state = applyXlBuildRecord(emptyXlBuildProjection(), event(XL_EVENTS.simProjectUpdated, 1, {
+      version: 1, projectId: 'p1', rootPath: '/work/p1', updatedAt: 1,
+      manifest: { entries: [], settings: {} },
+    }))
+    const unchanged = applyXlBuildRecord(state, event(XL_EVENTS.simProjectRemoved, 2, { version: 1 }))
+    expect(unchanged).toBe(state)
+    state = applyXlBuildRecord(state, event(XL_EVENTS.simProjectRemoved, 3, { version: 1, projectId: 'p1' }))
+    expect(state.sim.projects).toEqual([])
   })
 
   it('applies durable pruning and ignores malformed or foreign records', () => {

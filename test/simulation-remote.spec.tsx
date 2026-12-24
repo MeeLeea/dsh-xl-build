@@ -44,6 +44,10 @@ function remoteOf(snapshots: () => Promise<unknown>): SimulationPanelRemote {
         ok: true as const,
         value: { ok: true as const, path: 'src/top.v', version: 'v2', size: 0 },
       })),
+      createSourceDocument: vi.fn(async () => ({
+        ok: true as const,
+        value: { ok: true as const, path: 'src/new.v', version: 'v2', size: 0 },
+      })),
     },
     directoryPicker: { pick: vi.fn(async () => ({ ok: true as const, value: null })) },
   }

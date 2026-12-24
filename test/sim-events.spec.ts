@@ -9,10 +9,11 @@ const SIM_EVENTS = [
   'plugin:xl-build/sim-jobs-pruned',
   'plugin:xl-build/sim-phase',
   'plugin:xl-build/sim-project-updated',
+  'plugin:xl-build/sim-project-removed',
 ] as const
 
 describe('simulation durable records', () => {
-  it('declares exactly seven versioned simulation record names', () => {
+  it('declares exactly eight versioned simulation record names', () => {
     const names = Object.values(XL_EVENTS).filter(name => name.includes('/sim-'))
     expect(names.sort()).toEqual([...SIM_EVENTS].sort())
     for (const name of SIM_EVENTS) {

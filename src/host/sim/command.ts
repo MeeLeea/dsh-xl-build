@@ -5,13 +5,14 @@ import type { SimProjectSettings, SimTool } from '../events.ts'
 import type { SimulationService } from './service.ts'
 
 export const SIM_COMMAND_NAME = 'sim'
-export const SIM_USAGE = 'usage: /sim import <dir> | run <projectId> [--top <module>] [--duration-ns <n>] [--tool verilog|cpp|systemc] [files...] '
-  + '| rerun <jobId> | cancel <jobId> | top <projectId> [module] | include|exclude <projectId> <files...> '
+export const SIM_USAGE = 'usage: /sim import <dir> | run <projectId> [--name <task>] [--top <module>] [--duration-ns <n>] [--tool verilog|cpp|systemc] [files...] '
+  + '| remove <projectId> | rerun <jobId> | cancel <jobId> | top <projectId> [module] | include|exclude <projectId> <files...> '
   + '| newfile <projectId> <path> | check <projectId> <path> | wave <jobId> | prune'
 
 export type SimulationCommand =
   | { readonly kind: 'import', readonly rootPath: string }
-  | { readonly kind: 'run', readonly projectId: string, readonly settings: SimProjectSettings, readonly tool?: SimTool }
+  | { readonly kind: 'remove', readonly projectId: string }
+  | { readonly kind: 'run', readonly projectId: string, readonly settings: SimProjectSettings, readonly tool?: SimTool, readonly name?: string }
   | { readonly kind: 'rerun' | 'cancel', readonly jobId: string }
   | { readonly kind: 'wave', readonly jobId: string, readonly path?: string }
   | { readonly kind: 'top', readonly projectId: string, readonly top?: string }
@@ -63,9 +64,15 @@ function parseRun(tokens: readonly string[]): SimulationCommand {
   const settings: { top?: string, files?: string[], durationNs?: number } = {}
   const files: string[] = []
   let tool: SimTool | undefined
+  let name: string | undefined
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index]!
-    if (token === '--top') {
+    if (token === '--name') {
+      const value = rest[index + 1]?.trim()
+      if (value === undefined || value.length === 0) return { kind: 'usage', reason: '--name requires a non-empty task name' }
+      name = value
+      index += 1
+    } else if (token === '--top') {
       const top = rest[index + 1]
       if (top === undefined) return { kind: 'usage', reason: '--top requires a module name' }
       settings.top = top
@@ -91,7 +98,7 @@ function parseRun(tokens: readonly string[]): SimulationCommand {
     }
   }
   if (files.length > 0) settings.files = files
-  return { kind: 'run', projectId, settings, ...tool !== undefined ? { tool } : {} }
+  return { kind: 'run', projectId, settings, ...tool !== undefined ? { tool } : {}, ...name !== undefined ? { name } : {} }
 }
 
 /** Parse without touching the filesystem or a Host service. */
@@ -105,6 +112,10 @@ export function parseSimulationCommand(rawInput: string): SimulationCommand {
     case 'import': {
       const [rootPath, ...extra] = tokens
       return rootPath === undefined || extra.length > 0 ? { kind: 'usage', reason: 'import expects exactly one directory' } : { kind: 'import', rootPath }
+    }
+    case 'remove': {
+      const [projectId, ...extra] = tokens
+      return projectId === undefined || extra.length > 0 ? { kind: 'usage', reason: 'remove expects exactly one project id' } : { kind: 'remove', projectId }
     }
     case 'run': return parseRun(tokens)
     case 'rerun': return one('rerun', tokens)
@@ -153,8 +164,12 @@ export async function runSimulationCommand(rawInput: string, service: Simulation
         const project = await service.importProject(command.rootPath)
         return { kind: 'success', text: `imported ${project.projectId}: ${project.rootPath} (${project.manifest.entries.length} files)` }
       }
+      case 'remove': {
+        await service.removeProject(command.projectId)
+        return { kind: 'success', text: `removed ${command.projectId} from the project list; source files were not deleted` }
+      }
       case 'run': {
-        const result = await service.run(command.projectId, command.settings, command.tool)
+        const result = await service.run(command.projectId, command.settings, command.tool, command.name)
         return { kind: 'success', text: `started simulation job ${result.jobId}; status and logs will update in the simulation panel` }
       }
       case 'rerun': {
@@ -179,7 +194,7 @@ export async function runSimulationCommand(rawInput: string, service: Simulation
       }
       case 'check': {
         const result = await service.check(command.projectId, command.path)
-        return { kind: 'success', text: `started check for ${result.path}; diagnostics will update in the simulation panel` }
+        return { kind: 'success', text: `started check for ${result.path}; the source console will show its log and diagnostics will also update in the simulation panel` }
       }
       case 'wave': {
         const result = await service.wave(command.jobId, command.path)
@@ -199,7 +214,7 @@ export function createSimulationCommand(service: SimulationService): CommandDefi
   return {
     name: SIM_COMMAND_NAME,
     description: 'Import, run, check, cancel, rerun, or view waveforms for workspace simulation projects.',
-    input: { hint: 'import | run | rerun | cancel | top | include | exclude | newfile | check | wave | prune | --help' },
+    input: { hint: 'import | remove | run | rerun | cancel | top | include | exclude | newfile | check | wave | prune | --help' },
     handler: invocation => runSimulationCommand(invocation.rawInput, service, invocation.agent),
   }
 }

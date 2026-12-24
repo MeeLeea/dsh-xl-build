@@ -589,6 +589,21 @@
   overflow-y: auto;
 }
 
+/* Files retains its local draft/new-file controller while another tab is
+   active. Keeping it mounted but hidden avoids losing unsaved work on a tab
+   round-trip without retaining every other, potentially expensive page. */
+.retainedTabPage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.retainedTabPage[hidden] {
+  display: none;
+}
+
 /* Table heads: a sticky band in the page background with a hairline rule
    painted just under the labels. The rule is a background gradient placed
    inside the band's reserved overlap (see each head's padding note), so it

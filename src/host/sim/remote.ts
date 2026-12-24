@@ -15,6 +15,7 @@ export interface SimulationRemoteBackend {
   readSource(projectId: string, path: string, range: { offset: number; limit: number }, signal: AbortSignal): Promise<string>
   readSourceDocument(projectId: string, path: string, signal: AbortSignal): Promise<SimulationDocumentRead>
   writeSourceDocument(projectId: string, path: string, text: string, version: string, signal: AbortSignal): Promise<SimulationDocumentWrite>
+  createSourceDocument(projectId: string, path: string, text: string, signal: AbortSignal): Promise<SimulationDocumentWrite>
 }
 
 /** The Client mirrors this shape and validates it with its own wire schema. */
@@ -67,6 +68,12 @@ export class SimulationRemote extends TypertRemoteService {
     signal: AbortSignal,
   ): Promise<SimulationDocumentWrite> {
     return this.backend.writeSourceDocument(projectId, path, text, version, signal)
+  }
+
+  /** Create a new manifest source with the exact contents from the save dialog. */
+  @Remote('createSourceDocument')
+  async createSourceDocument(projectId: string, path: string, text: string, signal: AbortSignal): Promise<SimulationDocumentWrite> {
+    return this.backend.createSourceDocument(projectId, path, text, signal)
   }
 }
 

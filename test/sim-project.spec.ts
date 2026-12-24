@@ -1,5 +1,5 @@
-import { mkdir, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
@@ -35,6 +35,16 @@ describe('SimulationProjectStore', () => {
     const reloaded = new SimulationProjectStore({ simDir: join(root, '.sim') })
     expect((await reloaded.load(imported.projectId)).projectId).toBe(imported.projectId)
     expect((await reloaded.list())[0]?.manifest.settings.durationNs).toBe(500)
+  })
+
+  it('removes only the project manifest and preserves imported source files', async () => {
+    const root = await sourceProject()
+    const store = new SimulationProjectStore({ simDir: join(root, '.sim') })
+    const project = await store.import(root)
+    await store.remove(project.projectId)
+    await expect(readFile(join(root, '.sim', 'projects', `${project.projectId}.json`), 'utf8')).rejects.toThrow()
+    expect(await readFile(join(root, 'rtl', 'top.v'), 'utf8')).toBe('module top; endmodule\n')
+    expect(await store.list()).toEqual([])
   })
 
   it('filters entries per tool and makes include/exclude idempotent', async () => {
@@ -91,6 +101,9 @@ describe('SimulationProjectStore', () => {
     const project = await store.import(root)
     await expect(store.newFile(project.projectId, 'rtl/linked/escape.v')).rejects.toThrow(/escapes project root through a symbolic link/)
     await expect(readFile(join(outside, 'escape.v'), 'utf8')).rejects.toThrow()
+    await expect(store.newFile(project.projectId, 'rtl/linked/newdir/escape.v')).rejects.toThrow(/escapes project root through a symbolic link/)
+    await expect(stat(join(outside, 'newdir'))).rejects.toThrow()
+    await expect(readFile(join(outside, 'newdir', 'escape.v'), 'utf8')).rejects.toThrow()
   })
 })
 
@@ -150,6 +163,24 @@ describe('simulation process ownership', () => {
   beforeEach(() => vi.clearAllMocks())
   afterEach(() => vi.restoreAllMocks())
 
+  it('persists a task name and carries it into a rerun', async () => {
+    const root = await sourceProject()
+    const { service, shell } = serviceFixture(root)
+    const project = await service.importProject('.')
+    const { jobId } = await service.run(project.projectId, {}, 'verilog', 'ALU smoke test')
+    await waitForRun(shell)
+    service.cancel(jobId)
+    while ((await service.snapshot()).jobs.find(job => job.jobId === jobId)?.status === 'running') {
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    const rerun = await service.rerun(jobId)
+    expect(rerun.jobId).not.toBe(jobId)
+    expect(JSON.parse(await readFile(join(root, '.sim', jobId, 'job.json'), 'utf8')).name).toBe('ALU smoke test')
+    expect(JSON.parse(await readFile(join(root, '.sim', rerun.jobId, 'job.json'), 'utf8')).name).toBe('ALU smoke test')
+    service.cancel(rerun.jobId)
+    await service.dispose()
+  })
+
   it('manual prune cancels and settles every running process before retention', async () => {
     const root = await sourceProject()
     const { service, shell } = serviceFixture(root)
@@ -202,6 +233,21 @@ describe('simulation process ownership', () => {
     const snapshot = await second.service.snapshot()
     expect(snapshot.projects.some(candidate => candidate.projectId === project.projectId)).toBe(true)
     expect(snapshot.checks[`${project.projectId}:rtl/top.v`]).toBeDefined()
+    await second.service.dispose()
+  })
+
+  it('keeps a removed project out of snapshots after a Host reload', async () => {
+    const root = await sourceProject()
+    const first = serviceFixture(root)
+    const project = await first.service.importProject('.')
+    await first.service.removeProject(project.projectId)
+    expect((await first.service.snapshot()).projects).toEqual([])
+    expect(await readFile(join(root, 'rtl', 'top.v'), 'utf8')).toBe('module top; endmodule\n')
+    await first.service.dispose()
+    vi.restoreAllMocks()
+
+    const second = serviceFixture(root)
+    expect((await second.service.snapshot()).projects).toEqual([])
     await second.service.dispose()
   })
 
@@ -357,6 +403,24 @@ describe('simulation process ownership', () => {
     await service.dispose()
   })
 
+  it('reads a registered check log but never exposes it through another project', async () => {
+    const root = await sourceProject()
+    const { service, shell } = serviceFixture(root)
+    const project = await service.importProject('.')
+    await service.check(project.projectId, 'rtl/top.v')
+    await waitForRun(shell)
+    const check = (await service.snapshot()).checks[`${project.projectId}:rtl/top.v`]
+    expect(check?.logPath).toBeDefined()
+    const logPath = check!.logPath!
+    await mkdir(dirname(logPath), { recursive: true })
+    await writeFile(logPath, 'compiler one\ncompiler two\n', 'utf8')
+    await expect(service.readSource(project.projectId, logPath, { offset: 1, limit: 1 })).resolves.toBe('compiler two')
+
+    const other = await service.importProject(await sourceProject())
+    await expect(service.readSource(other.projectId, logPath)).rejects.toThrow(/not a manifest source or registered artifact/)
+    await service.dispose()
+  })
+
   it('readSourceDocument returns the whole file with a sha256 version and reports missing paths', async () => {
     const root = await sourceProject()
     const { service } = serviceFixture(root)
@@ -388,6 +452,24 @@ describe('simulation process ownership', () => {
     expect(await readFile(join(root, 'rtl', 'top.v'), 'utf8')).toBe('module top; endmodule // v2\n')
     const files = await import('node:fs/promises').then(fs => fs.readdir(join(root, 'rtl')))
     expect(files.filter(name => name.endsWith('.tmp'))).toEqual([])
+    await service.dispose()
+  })
+
+  it('createSourceDocument saves exact draft contents, registers the source, and refuses overwrites', async () => {
+    const root = await sourceProject()
+    const { service } = serviceFixture(root)
+    const project = await service.importProject('.')
+    const text = 'module created;\nendmodule // draft\n'
+    const created = await service.createSourceDocument(project.projectId, 'rtl/created.sv', text)
+    expect(created).toMatchObject({ ok: true, path: 'rtl/created.sv', size: Buffer.byteLength(text) })
+    if (created.ok) expect(created.version).toMatch(/^[0-9a-f]{64}$/)
+    expect(await readFile(join(root, 'rtl', 'created.sv'), 'utf8')).toBe(text)
+    expect((await service.snapshot()).projects[0]?.manifest.entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: 'rtl/created.sv', kind: 'verilog', included: true }),
+    ]))
+    await expect(service.createSourceDocument(project.projectId, 'rtl/created.sv', 'replacement'))
+      .resolves.toMatchObject({ ok: false, code: 'write_failed' })
+    expect(await readFile(join(root, 'rtl', 'created.sv'), 'utf8')).toBe(text)
     await service.dispose()
   })
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import type { CSSProperties, FormEvent, ReactNode } from 'react'
 import { CodeBlock } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { XlBuildKey } from '../locales.ts'
@@ -16,6 +16,12 @@ import css from './sim.module.css'
 
 const DEFAULT_LOG_PAGE_LINES = 500
 const TOOLS = ['verilog', 'cpp', 'systemc'] as const
+type SimRunDraft = {
+  readonly tool: (typeof TOOLS)[number]
+  readonly name: string
+  readonly durationMs: string
+  readonly top: string
+}
 const JOB_STATUS_KEYS = {
   running: 'simJobStatus.running',
   passed: 'simJobStatus.passed',
@@ -75,6 +81,9 @@ export function SimPage({ simulation, t, remote, selectedProjectId, onSelectProj
     return outcomes
   }, [jobs])
   const [selectedJobId, setSelectedJobId] = useState<string | undefined>(undefined)
+  const [runDraft, setRunDraft] = useState<SimRunDraft | undefined>(undefined)
+  const [runError, setRunError] = useState<string | undefined>(undefined)
+  const runSubmission = useRef(false)
   const job = jobs.find((item) => item.jobId === selectedJobId) ?? jobs[0]
   const [logPath, setLogPath] = useState<string | undefined>(undefined)
   const [logOffset, setLogOffset] = useState(1)
@@ -134,9 +143,48 @@ export function SimPage({ simulation, t, remote, selectedProjectId, onSelectProj
     return rows
   }, [job, checks])
 
-  const run = (tool: (typeof TOOLS)[number]): void => {
+  const openRunDialog = (tool: (typeof TOOLS)[number]): void => {
     if (project === undefined) return
-    void execute(`run-${tool}`, simCommand('run', [project.projectId, tool]))
+    setRunError(undefined)
+    setRunDraft({
+      tool,
+      name: '',
+      durationMs: project.manifest.settings.durationNs === undefined ? '' : String(Number(project.manifest.settings.durationNs) / 1_000_000),
+      top: project.manifest.settings.top ?? '',
+    })
+  }
+  const closeRunDialog = (): void => {
+    if (pending?.startsWith('run-') === true) return
+    setRunDraft(undefined)
+    setRunError(undefined)
+  }
+  const submitRun = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+    event.preventDefault()
+    if (project === undefined || runDraft === undefined || runSubmission.current) return
+    const durationText = runDraft.durationMs.trim()
+    let durationNs: number | undefined
+    if (durationText.length > 0) {
+      const milliseconds = Number(durationText)
+      durationNs = Math.round(milliseconds * 1_000_000)
+      if (!Number.isFinite(milliseconds) || milliseconds <= 0 || !Number.isSafeInteger(durationNs) || durationNs <= 0) {
+        setRunError(t('simRunInvalidDuration'))
+        return
+      }
+    }
+    const name = runDraft.name.trim()
+    const top = runDraft.top.trim()
+    const args = [project.projectId, runDraft.tool]
+    if (name.length > 0) args.push('--name', name)
+    if (durationNs !== undefined) args.push('--duration-ns', String(durationNs))
+    if (top.length > 0 && runDraft.tool === 'verilog') args.push('--top', top)
+    setRunError(undefined)
+    runSubmission.current = true
+    try {
+      const accepted = await execute(`run-${runDraft.tool}`, simCommand('run', args))
+      if (accepted) setRunDraft(undefined)
+    } finally {
+      runSubmission.current = false
+    }
   }
   const cancel = (jobId: string): void => {
     void execute('cancel', simCommand('cancel', [jobId]))
@@ -187,7 +235,7 @@ export function SimPage({ simulation, t, remote, selectedProjectId, onSelectProj
                 return (
                   <div className={css.toolAction} key={tool}>
                     <button type="button" disabled={pending !== undefined}
-                      onClick={() => { running === undefined ? run(tool) : cancel(running.jobId) }}>
+                      onClick={() => { running === undefined ? openRunDialog(tool) : cancel(running.jobId) }}>
                       {running === undefined ? t('simRunTool', { tool }) : t('simCancel')}
                     </button>
                     {outcome === undefined ? null : (
@@ -200,15 +248,18 @@ export function SimPage({ simulation, t, remote, selectedProjectId, onSelectProj
             </div>
           </section>
 
-          <section className={css.simCard} aria-label={t('simJobs')}>
+          <section className={`${css.simCard} ${css.simJobsCard}`} aria-label={t('simJobs')}>
             <div className={css.cardHead}><strong>{t('simJobs')}</strong></div>
             {jobs.length === 0 ? <p className={css.muted}>{t('simNoJobs')}</p> : (
               <div className={css.jobLayout}>
-                                <div className={css.jobList} role="list">
+                <div className={css.jobList} role="list" aria-label={t('simJobs')} tabIndex={0}>
                   {jobs.map((item) => (
                     <div key={item.jobId} className={item.jobId === job?.jobId ? css.jobRowActive : css.jobRow} role="listitem">
                       <button type="button" className={css.jobSelect} onClick={() => { setSelectedJobId(item.jobId) }} title={item.jobId}>
-                        <span>{item.jobId}</span><small>{item.tool} · {t(JOB_STATUS_KEYS[item.status])}</small>
+                        <span>{item.name ?? item.jobId}</span><small>{item.tool} · {t(JOB_STATUS_KEYS[item.status])}</small>
+                        {item.startedAt === undefined ? null : (
+                          <small><time dateTime={new Date(item.startedAt).toISOString()}>{t('simJobCreatedAt', { time: new Date(item.startedAt).toLocaleString() })}</time></small>
+                        )}
                       </button>
                     </div>
                   ))}
@@ -216,10 +267,13 @@ export function SimPage({ simulation, t, remote, selectedProjectId, onSelectProj
                 {job !== undefined ? (
                   <div className={css.jobDetail}>
                     <div className={css.jobTitle}>
-                      <strong title={job.jobId}>{job.jobId}</strong>
+                      <strong title={job.jobId}>{job.name ?? job.jobId}</strong>
                       <span className={css[`jobStatus${job.status[0]?.toUpperCase()}${job.status.slice(1)}`] ?? ''}>{t(JOB_STATUS_KEYS[job.status])}</span>
                     </div>
                     <p className={css.muted}>{job.tool}{simPhaseName(job) === undefined ? '' : ` · ${simPhaseName(job)}`}{job.durationMs === undefined ? '' : ` · ${t('simDurationMs', { ms: job.durationMs })}`}</p>
+                    {job.startedAt === undefined ? null : (
+                      <p className={css.muted}><time dateTime={new Date(job.startedAt).toISOString()}>{t('simJobCreatedAt', { time: new Date(job.startedAt).toLocaleString() })}</time></p>
+                    )}
                     <div className={css.actionRow}>
                       {job.status === 'running' ? (
                         <button type="button" disabled={pending !== undefined} onClick={() => { cancel(job.jobId) }}>{t('simCancel')}</button>
@@ -336,6 +390,83 @@ export function SimPage({ simulation, t, remote, selectedProjectId, onSelectProj
           </section>
         </>
       )}
+      {project !== undefined && runDraft !== undefined ? (
+        <dialog
+          ref={(dialog) => {
+            if (dialog === null || dialog.open) return
+            if (typeof dialog.showModal === 'function') dialog.showModal()
+            else dialog.setAttribute('open', '')
+          }}
+          className={css.runDialog}
+          aria-labelledby="sim-run-dialog-title"
+          onCancel={(event) => {
+            event.preventDefault()
+            closeRunDialog()
+          }}
+        >
+          <form className={css.runDialogForm} noValidate onSubmit={(event) => { void submitRun(event) }}>
+            <div className={css.runDialogHead}>
+              <h2 id="sim-run-dialog-title">{t('simJobs')}</h2>
+              <p>{t('simRunDialogDescription')}</p>
+            </div>
+            <div className={css.runField}>
+              <label htmlFor="sim-run-name">{t('simTaskName')}</label>
+              <input
+                id="sim-run-name"
+                autoFocus
+                aria-describedby="sim-run-name-hint"
+                type="text"
+                maxLength={120}
+                value={runDraft.name}
+                placeholder={t('simTaskNamePlaceholder')}
+                disabled={pending !== undefined}
+                onChange={(event) => { setRunDraft({ ...runDraft, name: event.target.value }) }}
+              />
+              <small id="sim-run-name-hint">{t('simTaskNameHint')}</small>
+            </div>
+            <div className={css.runField}>
+              <label htmlFor="sim-run-duration">{t('simDurationMsInput')}</label>
+              <input
+                id="sim-run-duration"
+                aria-describedby="sim-run-duration-hint"
+                type="number"
+                min="0.000001"
+                step="0.000001"
+                inputMode="decimal"
+                value={runDraft.durationMs}
+                placeholder={t('simDurationPlaceholder')}
+                disabled={pending !== undefined}
+                onChange={(event) => { setRunDraft({ ...runDraft, durationMs: event.target.value }) }}
+              />
+              <small id="sim-run-duration-hint">{t('simDurationMsHint')}</small>
+            </div>
+            {runDraft.tool === 'verilog' ? (
+              <div className={css.runField}>
+                <label htmlFor="sim-run-top">{t('simTop')}</label>
+                <input
+                  id="sim-run-top"
+                  aria-describedby="sim-run-top-hint"
+                  type="text"
+                  value={runDraft.top}
+                  placeholder={t('simTopAutoPlaceholder')}
+                  disabled={pending !== undefined}
+                  onChange={(event) => { setRunDraft({ ...runDraft, top: event.target.value }) }}
+                />
+                <small id="sim-run-top-hint">{t('simTopAutoHint')}</small>
+              </div>
+            ) : null}
+            <div className={css.runSummary}>
+              <span>{t('simRunToolSummary', { tool: runDraft.tool })}</span>
+              <span>{t('simRunFilesSummary', { count: included })}</span>
+            </div>
+            {runError !== undefined ? <p className={css.error} role="alert">{runError}</p> : null}
+            <div className={css.runDialogActions}>
+              <button type="button" disabled={pending !== undefined} onClick={closeRunDialog}>{t('simCancel')}</button>
+              <button type="submit" className={css.runPrimary} disabled={pending !== undefined}>{t('simStart')}</button>
+            </div>
+          </form>
+        </dialog>
+      ) : null}
     </div>
   )
 }

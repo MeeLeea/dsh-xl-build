@@ -180,13 +180,20 @@
   padding: 10px 0 10px 12px;
 }
 
-/* The shared card rule hands each card's last child a scroller. Here the
-   panes own their height instead, so only the tree and the code scroll and
-   the toolbar, forms, and page bar stay put. */
+/* The tree and code normally own scrolling. The source pane is the fallback
+   scroller for short viewports, where its editor minimum and the expanded
+   check console can exceed the available height. */
 .filesSplit > :first-child > .filesSidebar,
 .filesSplit > :last-child > .sourcePane {
   min-height: 0;
-  overflow: hidden;
+}
+
+.filesSplit > :first-child > .filesSidebar {
+  overflow: visible;
+}
+
+.filesSplit > :last-child > .sourcePane {
+  overflow: auto;
 }
 
 /* The seam normally rides a short grab pill inside the gap, because the card
@@ -205,18 +212,17 @@
   border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 
-/* One project row: the picker (or the plain group title) on the left and the
-   native directory picker on the right. The row never wraps; the select gives
-   up width instead of pushing the button onto a second line. */
+/* The project directory menu owns the full remaining row width. */
 .projectBar {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  position: relative;
 }
 
-.projectBar > strong {
+.projectBar > .projectLabel {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -224,25 +230,131 @@
   white-space: nowrap;
 }
 
-.projectBar .projectPicker {
+.projectDirectory {
+  position: relative;
   flex: 1 1 auto;
-  flex-wrap: nowrap;
-  width: auto;
-}
-
-.projectBar .projectPicker > span {
-  flex: none;
-}
-
-.projectBar .projectPicker select {
-  flex: 1 1 auto;
-  width: auto;
   min-width: 0;
 }
 
-.projectBar button {
+.projectBar .projectDirectoryTrigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  margin: 0;
+  text-align: left;
+}
+
+.projectDirectoryValue {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+}
+
+.projectDirectoryMenu {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 4px);
+  left: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 4px;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--sim-radius);
+  box-shadow: var(--dsw-shadow-lg, 0 8px 24px rgb(0 0 0 / 18%));
+}
+
+.projectDirectoryHint {
   flex: none;
-  margin-inline-start: auto;
+  margin: 0;
+  padding: 3px 6px 7px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.projectDirectoryList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.projectDirectoryFooter {
+  flex: none;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.projectDirectoryRow {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.projectBar .projectDirectorySelect,
+.projectBar .projectDirectoryRemove,
+.projectBar .projectDirectoryAdd {
+  margin: 0;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.projectBar .projectDirectorySelect {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  min-width: 0;
+  text-align: left;
+}
+
+.projectDirectoryCheck {
+  flex: none;
+  width: 14px;
+  color: var(--sim-accent);
+}
+
+.projectDirectoryPath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projectBar .projectDirectoryRemove {
+  flex: none;
+  width: 34px;
+  min-height: 34px;
+  margin-left: 2px;
+  padding: 2px;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.projectBar .projectDirectoryRemove:hover:not(:disabled) {
+  color: var(--dsw-alias-state-error-primary);
+  background: var(--sim-hover);
+}
+
+.projectBar .projectDirectoryAdd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  text-align: left;
 }
 
 .simCard {
@@ -309,6 +421,79 @@
 .filesSplit .sourceToolbar,
 .filesSplit .pageBar {
   flex: 0 0 auto;
+}
+
+.checkConsole {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  max-height: min(280px, 45%);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--sim-radius);
+}
+
+.checkConsoleHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.checkConsoleHeader:hover {
+  background: var(--sim-hover);
+}
+
+.checkConsoleBody {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 8px;
+  overflow: auto;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+}
+
+.checkConsoleBody > p {
+  flex: 0 0 auto;
+}
+
+.checkConsoleOutput {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 72px;
+  max-height: 190px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border-radius: var(--sim-radius);
+  font-family: var(--dsw-font-family-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 2;
+  white-space: pre;
+}
+
+/* Preserve a usable editing/preview surface and let the pane scroll instead
+   of allowing the auto-expanded console to collapse it to zero height. */
+.filesSplit .sourcePane > [data-source-document],
+.filesSplit .sourcePane > .sourceContent {
+  min-height: 120px;
 }
 
 @media (max-width: 720px) {
@@ -401,6 +586,12 @@
   padding: 10px 12px;
 }
 
+.simJobsCard {
+  box-sizing: border-box;
+  flex: 0 0 340px;
+  height: 340px;
+}
+
 .cardHead > span {
   flex: 1 1 auto;
   min-width: 0;
@@ -437,9 +628,12 @@
 
 .jobLayout {
   display: grid;
+  flex: 1 1 auto;
   grid-template-columns: minmax(180px, .8fr) minmax(0, 2fr);
   gap: 12px;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .jobList {
@@ -447,8 +641,10 @@
   flex-direction: column;
   gap: 3px;
   min-width: 0;
-  max-height: 280px;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .jobRow,
@@ -499,6 +695,9 @@
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .jobTitle > strong {
@@ -674,9 +873,128 @@
   cursor: pointer;
 }
 
+.runDialog {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  padding: 0;
+  overflow: auto;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: calc(var(--sim-radius) * 2);
+  box-shadow: 0 18px 60px rgb(0 0 0 / 28%);
+}
+
+.runDialog::backdrop {
+  background: rgb(0 0 0 / 38%);
+}
+
+.runDialogForm {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+}
+
+.runDialogHead h2 {
+  margin: 0;
+  font-size: var(--dsw-font-lg-16-font-size, 16px);
+}
+
+.runDialogHead p {
+  margin: 6px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xs-13-font-size, 13px);
+}
+
+.runField {
+  display: grid;
+  gap: 6px;
+}
+
+.runField > label {
+  font-size: var(--dsw-font-xs-13-font-size, 13px);
+  font-weight: 510;
+}
+
+.runField input,
+.runField select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 9px;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--sim-radius);
+}
+
+.runField input:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--sim-accent));
+  outline-offset: 1px;
+}
+
+.runField select:focus-visible {
+  outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--sim-accent));
+  outline-offset: 1px;
+}
+
+.runField small,
+.runSummary {
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--dsw-font-xxs-12-font-size, 12px);
+  line-height: 1.5;
+}
+
+.runSummary {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  background: var(--sim-hover);
+  border-radius: var(--sim-radius);
+}
+
+.runDialogActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.runDialogActions button {
+  min-height: 30px;
+  padding: 4px 12px;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  background: var(--dsw-alias-bg-layer-2);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--sim-radius);
+  cursor: pointer;
+}
+
+.runDialogActions .runPrimary {
+  color: var(--dsw-alias-label-inversed-primary, inherit);
+  background: var(--sim-accent);
+  border-color: var(--sim-accent);
+}
+
+.runDialogActions button:disabled,
+.runField input:disabled,
+.runField select:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 @media (max-width: 800px) {
+  .simJobsCard {
+    flex-basis: 420px;
+    height: 420px;
+  }
+
   .jobLayout {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
   }
 
   .treeBody {

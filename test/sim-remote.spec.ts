@@ -14,14 +14,25 @@ function fixture() {
   const writeSourceDocument = vi.fn(async (_projectId: string, _path: string, _text: string, _version: string, _signal: AbortSignal) => (
     { ok: true as const, path: 'rtl/top.v', version: 'v2', size: 7 }
   ))
-  const simulation: SimulationRemoteBackend = { snapshot, executeCommand, readSource, readSourceDocument, writeSourceDocument }
-  return { ctx, snapshot, executeCommand, readSource, readSourceDocument, writeSourceDocument, remote: new SimulationRemote(ctx, simulation) }
+  const createSourceDocument = vi.fn(async (_projectId: string, _path: string, _text: string, _signal: AbortSignal) => (
+    { ok: true as const, path: 'rtl/new.sv', version: 'v3', size: 8 }
+  ))
+  const simulation: SimulationRemoteBackend = { snapshot, executeCommand, readSource, readSourceDocument, writeSourceDocument, createSourceDocument }
+  return { ctx, snapshot, executeCommand, readSource, readSourceDocument, writeSourceDocument, createSourceDocument, remote: new SimulationRemote(ctx, simulation) }
 }
 
 describe('SimulationRemote', () => {
-  it('exposes exactly the five direct Remote methods', async () => {
+  it('exposes exactly the six direct Remote methods', async () => {
     const { ctx, remote } = fixture()
-    expect(remoteMethods(remote).map(marker => marker.method)).toEqual(['snapshot', 'execute', 'readSource', 'readSourceDocument', 'writeSourceDocument'])
+    expect(remoteMethods(remote).map(marker => marker.method)).toEqual(['snapshot', 'execute', 'readSource', 'readSourceDocument', 'writeSourceDocument', 'createSourceDocument'])
+    await ctx.fiber.dispose()
+  })
+
+  it('forwards complete new-document saves', async () => {
+    const { ctx, remote, createSourceDocument } = fixture()
+    const controller = new AbortController()
+    await expect(remote.createSourceDocument('project', 'rtl/new.sv', 'module new; endmodule', controller.signal)).resolves.toMatchObject({ ok: true, version: 'v3' })
+    expect(createSourceDocument).toHaveBeenCalledWith('project', 'rtl/new.sv', 'module new; endmodule', controller.signal)
     await ctx.fiber.dispose()
   })
 

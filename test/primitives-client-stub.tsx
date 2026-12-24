@@ -21,6 +21,7 @@ export const IconEyeOutlineRegular = Icon
 export const IconNowrapFillRegular = Icon
 export const IconPauseOutlineRegular = Icon
 export const IconPlayOutlineRegular = Icon
+export const IconPlusOutlineRegular = Icon
 export const IconRefreshOutlineRegular = Icon
 export const IconSaveOutlineRegular = Icon
 export const IconSearchOutlineRegular = Icon
