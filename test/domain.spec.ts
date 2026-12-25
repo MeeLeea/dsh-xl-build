@@ -41,7 +41,7 @@ describe('workflow node union', () => {
       { id: 'e1', from: 'start', to: 'start', kind: 'flow' },
     ]))
     expect(edge.edges[0]?.format).toBe('text')
-    expect(edge.defaults).toEqual({ nodeTimeoutMs: 600_000, maxAttempts: 2, edgeMaxBytes: 64_000 })
+    expect(edge.defaults).toEqual({ nodeTimeoutMs: 600_000, maxAttempts: 2, maxOutputContinuations: 2, edgeMaxBytes: 64_000 })
   })
 
   it('rejects a field belonging to another kind', () => {

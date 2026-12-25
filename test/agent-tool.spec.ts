@@ -136,6 +136,45 @@ describe('unknown agent diagnostics', () => {
 })
 
 describe('agent runner', () => {
+  it('resumes through the port with fresh options and per-activation progress', async () => {
+    const calls: { parent: string, targetId: string, content: unknown, options: unknown }[] = []
+    const port: SubagentStartPort<string> = {
+      startActivation: async () => ({
+        childId: 'child-1',
+        result: Promise.resolve({ output: [], stopReason: 'max-tokens' }),
+        dispose: async () => {},
+      }),
+      resumeActivation: async (parent, targetId, content, options) => {
+        calls.push({ parent, targetId, content, options })
+        return {
+          childId: targetId,
+          result: Promise.resolve({ output: [{ type: 'text', text: 'done' }], stopReason: 'completed' }),
+          dispose: async () => {},
+        }
+      },
+    }
+    const progress = [
+      { runId: 'run-1', toolCalls: 1, assistantMessages: 0, settled: true },
+      { runId: 'run-2', toolCalls: 0, assistantMessages: 1, settled: true },
+    ]
+    let progressIndex = 0
+    const runner = createAgentRunner(port, createActivationGate(1), { progressFor: () => progress[progressIndex++] })
+    const spec = AgentSpecSchema.parse({ ...SPEC, model: 'deepseek-chat', maxTokens: 4096 })
+    const started = await runner.start({ spec, task: 'task', parent: 'p', signal: new AbortController().signal, delivery: 'caller' })
+    const resumed = await started.resume?.('continue', { maxTokens: 1024 })
+
+    expect(resumed?.childId).toBe('child-1')
+    await expect(resumed?.result).resolves.toMatchObject({ stopReason: 'completed' })
+    expect(resumed?.progress).toBe(progress[1])
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      parent: 'p',
+      targetId: 'child-1',
+      content: [{ type: 'text', text: 'continue' }],
+      options: { agentOptions: { model: 'deepseek-chat', maxTokens: 1024 } },
+    })
+  })
+
   it('uses parent delivery and returns the child id without awaiting the result', async () => {
     const { port, specs } = stubPort()
     const runner = createAgentRunner(port, createActivationGate(4))

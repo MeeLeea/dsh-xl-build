@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentResult } from '@deepseek-ai/dsh-subagent'
-import type { AgentRunInput, AgentRunner } from '../src/host/agents/run.ts'
+import type { AgentExecution, AgentRunInput, AgentRunner } from '../src/host/agents/run.ts'
 import { AgentSpecSchema } from '../src/host/agents/spec.ts'
 import { parseWorkflowDocument } from '../src/host/workflow/domain.ts'
 import type { WorkflowDocument } from '../src/host/workflow/domain.ts'
@@ -19,11 +19,21 @@ import { createRunArtifactStore } from '../src/host/workflow/artifact-store.ts'
 import type { RunArtifactStore, WorkflowRecordSink, WorkflowRunLimits, WorkflowRunServices, WorkflowResumeSeed } from '../src/host/workflow/contracts.ts'
 import { runNoticeText } from '../src/host/workflow/notice.ts'
 import { startWorkflowRun } from '../src/host/workflow/run.ts'
-import { XL_EVENTS, type HandoffFile, type XlEventType } from '../src/host/events.ts'
+import { XL_EVENTS, type HandoffFile, type NodeUsage, type XlEventType } from '../src/host/events.ts'
 
 /** The completed result a stub child ends with. */
 function completedResult(text: string): SubagentResult {
   return { output: [{ type: 'text', text }], stopReason: 'completed' }
+}
+
+/** A truncated turn whose partial text must not be treated as the node output. */
+function maxTokensResult(text: string): SubagentResult {
+  return { output: [{ type: 'text', text }], stopReason: 'max-tokens' }
+}
+
+/** Complete cumulative usage returned by the host's node-usage projection. */
+function outputUsage(outputTokens: number): NodeUsage {
+  return { uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens }
 }
 
 /** One-shot runner: every activation resolves with the given result. */
@@ -54,6 +64,31 @@ const CHAIN = parseWorkflowDocument({
     { id: 'e2', from: 'research', to: 'done', kind: 'flow' },
   ],
 })
+
+/** The standard chain with selected defaults overridden. */
+function chainWithDefaults(defaults: Partial<WorkflowDocument['defaults']>): WorkflowDocument {
+  return parseWorkflowDocument({
+    schemaVersion: 1,
+    id: CHAIN.id,
+    name: CHAIN.name,
+    entry: CHAIN.entry,
+    nodes: CHAIN.nodes,
+    edges: CHAIN.edges,
+    outputs: CHAIN.outputs,
+    defaults: { ...CHAIN.defaults, ...defaults },
+  })
+}
+
+/** A valid stub agent, optionally with model or structured-output settings. */
+function agentSpec(id: string, overrides: Record<string, unknown> = {}) {
+  return AgentSpecSchema.parse({
+    id,
+    name: id,
+    description: `stub ${id} agent`,
+    prompt: 'You are a stub.',
+    ...overrides,
+  })
+}
 
 const LIMITS: WorkflowRunLimits = {
   maxConcurrentNodes: 2,
@@ -173,12 +208,7 @@ function testHarness(
     initiatorParent: { id: SessionId('initiator'), followup: () => {} } as Agent,
     runRootSessionId: 'run-root-session',
     initiatorSessionId: 'initiator-session',
-    resolveAgent: (id) => AgentSpecSchema.parse({
-      id,
-      name: id,
-      description: `stub ${id} agent`,
-      prompt: 'You are a stub.',
-    }),
+    resolveAgent: (id) => agentSpec(id),
     record,
     artifacts,
     artifactsFor,
@@ -568,6 +598,358 @@ describe('startWorkflowRun', () => {
     expect(notice).toContain('failed')
     expect(notice).toContain('research')
     expect(notice).not.toContain('Output:')
+  })
+
+  it('continues a max-tokens activation in the same child session', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-continue'
+    const document = chainWithDefaults({ maxOutputTokens: 150 })
+    const results = [maxTokensResult('partial'), completedResult('finished')]
+    const resumes: Array<{ prompt: string, maxTokens: number | undefined }> = []
+    let starts = 0
+    const executionAt = (index: number): AgentExecution => ({
+      childId: 'child-1',
+      result: Promise.resolve(results[index] ?? completedResult('unexpected extra continuation')),
+      dispose: async () => {},
+      progress: { runId: `activation-${index}`, toolCalls: 1, assistantMessages: 0, settled: true },
+      resume: async (prompt, options) => {
+        resumes.push({ prompt, maxTokens: options?.maxTokens })
+        return executionAt(index + 1)
+      },
+    })
+    const runner: AgentRunner<Agent> = {
+      start: async () => { starts += 1; return executionAt(0) },
+      disposeAll: async () => {},
+    }
+    const harness = testHarness(runner, runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      resolveAgent: (id) => agentSpec(id, { maxTokens: 120 }),
+      readNodeUsage: (childId) => childId === 'child-1' ? outputUsage(100) : undefined,
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    expect(summary.outputs.result).toBe('finished')
+    expect(starts).toBe(1)
+    expect(resumes).toHaveLength(1)
+    expect(resumes[0]?.prompt).toContain('same task in this session and workspace')
+    expect(resumes[0]?.maxTokens).toBe(50)
+    expect(harness.records.filter((record) => record.name === XL_EVENTS.nodeError)).toHaveLength(0)
+    const end = harness.records.find((record) => record.name === XL_EVENTS.nodeEnd
+      && (record.payload as { nodeId?: string }).nodeId === 'research')
+    expect(end?.payload).toMatchObject({ status: 'completed', attempt: 1 })
+  })
+
+  it('fails deterministically after the same-session continuation budget is exhausted', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-exhausted'
+    const document = chainWithDefaults({ maxOutputTokens: 1000 })
+    let starts = 0
+    let resumes = 0
+    const continuationLimits: Array<number | undefined> = []
+    const executionAt = (index: number): AgentExecution => ({
+      childId: 'child-1',
+      result: Promise.resolve(maxTokensResult(`partial-${index}`)),
+      dispose: async () => {},
+      progress: { runId: `activation-${index}`, toolCalls: 1, assistantMessages: 0, settled: true },
+      resume: async (_prompt, options) => {
+        resumes += 1
+        continuationLimits.push(options?.maxTokens)
+        return executionAt(index + 1)
+      },
+    })
+    const runner: AgentRunner<Agent> = {
+      start: async () => { starts += 1; return executionAt(0) },
+      disposeAll: async () => {},
+    }
+    const harness = testHarness(runner, runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      readNodeUsage: (childId) => childId === 'child-1' ? outputUsage(100 * (resumes + 1)) : undefined,
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(starts).toBe(1)
+    expect(resumes).toBe(2)
+    expect(continuationLimits).toEqual([900, 800])
+    const errors = harness.records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.payload).toMatchObject({ class: 'deterministic', attempt: 1, refusal: 'not-retryable-class' })
+    expect((errors[0]?.payload as { message: string }).message).toContain('exhausted 2')
+  })
+
+  it('refuses an output-token continuation when the truncated turn made no progress', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-no-progress'
+    const document = chainWithDefaults({ maxOutputTokens: 1000 })
+    let resumes = 0
+    const runner: AgentRunner<Agent> = {
+      start: async () => ({
+        childId: 'child-1',
+        result: Promise.resolve(maxTokensResult('')),
+        dispose: async () => {},
+        progress: { runId: 'activation-0', toolCalls: 0, assistantMessages: 0, settled: true },
+        resume: async () => { resumes += 1; throw new Error('must not resume') },
+      }),
+      disposeAll: async () => {},
+    }
+    const harness = testHarness(runner, runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      readNodeUsage: (childId) => childId === 'child-1' ? outputUsage(10) : undefined,
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(resumes).toBe(0)
+    const errors = harness.records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.payload).toMatchObject({ class: 'deterministic', attempt: 1 })
+    expect((errors[0]?.payload as { message: string }).message).toContain('without observable progress')
+  })
+
+  it('stops continuing when text-only max-tokens rounds repeat the same output', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-repeated-text'
+    const document = chainWithDefaults({ maxOutputTokens: 1000 })
+    let starts = 0
+    let resumes = 0
+    const executionAt = (index: number): AgentExecution => ({
+      childId: 'child-1',
+      result: Promise.resolve(maxTokensResult('unchanged partial')),
+      dispose: async () => {},
+      progress: { runId: `activation-${index}`, toolCalls: 0, assistantMessages: 1, settled: true },
+      resume: async () => { resumes += 1; return executionAt(index + 1) },
+    })
+    const runner: AgentRunner<Agent> = {
+      start: async () => { starts += 1; return executionAt(0) },
+      disposeAll: async () => {},
+    }
+    const harness = testHarness(runner, runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      readNodeUsage: (childId) => childId === 'child-1' ? outputUsage(10 * (resumes + 1)) : undefined,
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(starts).toBe(1)
+    expect(resumes).toBe(1)
+    const errors = harness.records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.payload).toMatchObject({ class: 'deterministic', attempt: 1, refusal: 'not-retryable-class' })
+    expect((errors[0]?.payload as { message: string }).message).toContain('without observable progress')
+  })
+
+  it('keeps the legacy fresh-session retry when output continuations are disabled', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-legacy'
+    const document = chainWithDefaults({ maxOutputContinuations: 0, maxOutputTokens: 1000 })
+    let starts = 0
+    let resumes = 0
+    const runner: AgentRunner<Agent> = {
+      start: async () => {
+        starts += 1
+        return {
+          childId: `child-${starts}`,
+          result: Promise.resolve(maxTokensResult('partial')),
+          dispose: async () => {},
+          progress: { runId: `activation-${starts}`, toolCalls: 1, assistantMessages: 0, settled: true },
+          resume: async () => { resumes += 1; throw new Error('must not resume') },
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const { services, records } = testHarness(runner, runId, runsDir)
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(starts).toBe(2)
+    expect(resumes).toBe(0)
+    const errors = records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(2)
+    expect(errors.map((record) => (record.payload as { class: string }).class)).toEqual(['transient', 'transient'])
+  })
+
+  it('keeps fresh max-attempt retries for structured output instead of resuming', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-structured'
+    const document = chainWithDefaults({ maxOutputTokens: 1000 })
+    let starts = 0
+    let resumes = 0
+    const runner: AgentRunner<Agent> = {
+      start: async () => {
+        starts += 1
+        return {
+          childId: `child-${starts}`,
+          result: Promise.resolve(maxTokensResult('partial')),
+          dispose: async () => {},
+          progress: { runId: `activation-${starts}`, toolCalls: 1, assistantMessages: 0, settled: true },
+          resume: async () => { resumes += 1; throw new Error('must not resume') },
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const harness = testHarness(runner, runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      resolveAgent: (id) => agentSpec(id, { outputSchema: { type: 'object', additionalProperties: true } }),
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(starts).toBe(2)
+    expect(resumes).toBe(0)
+    const errors = harness.records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(2)
+    expect(errors.map((record) => (record.payload as { attempt: number }).attempt)).toEqual([1, 2])
+    expect(errors.map((record) => (record.payload as { class: string }).class)).toEqual(['transient', 'transient'])
+  })
+
+  it('uses spec maxTokens as the default cumulative output budget', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-default-budget'
+    let starts = 0
+    let resumes = 0
+    const runner: AgentRunner<Agent> = {
+      start: async () => {
+        starts += 1
+        return {
+          childId: 'child-1',
+          result: Promise.resolve(maxTokensResult('partial')),
+          dispose: async () => {},
+          progress: { runId: 'activation-0', toolCalls: 1, assistantMessages: 0, settled: true },
+          resume: async () => { resumes += 1; throw new Error('must not resume') },
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const harness = testHarness(runner, runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      resolveAgent: (id) => agentSpec(id, { maxTokens: 100 }),
+      readNodeUsage: (childId) => childId === 'child-1' ? outputUsage(100) : undefined,
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document: CHAIN, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(starts).toBe(1)
+    expect(resumes).toBe(0)
+    const errors = harness.records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.payload).toMatchObject({ class: 'deterministic', attempt: 1 })
+    expect((errors[0]?.payload as { message: string }).message).toContain('exhausted its cumulative output-token budget (100/100)')
+  })
+
+  it('refuses an unmetered continuation when cumulative usage is missing', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-unmetered'
+    const document = chainWithDefaults({ maxOutputTokens: 150 })
+    const usageReads: string[] = []
+    let starts = 0
+    let resumes = 0
+    const runner: AgentRunner<Agent> = {
+      start: async () => {
+        starts += 1
+        return {
+          childId: 'child-1',
+          result: Promise.resolve(maxTokensResult('partial')),
+          dispose: async () => {},
+          progress: { runId: 'activation-0', toolCalls: 1, assistantMessages: 0, settled: true },
+          resume: async () => { resumes += 1; throw new Error('must not resume') },
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const harness = testHarness(runner, runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      readNodeUsage: (childId) => { usageReads.push(childId); return undefined },
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(starts).toBe(1)
+    expect(resumes).toBe(0)
+    expect(usageReads[0]).toBe('child-1')
+    const errors = harness.records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.payload).toMatchObject({ class: 'deterministic', attempt: 1 })
+    expect((errors[0]?.payload as { message: string }).message).toContain('unmetered continuation')
+  })
+
+  it('keeps fresh max-attempt retries when the cumulative output budget is unknown', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = 'run-max-tokens-unknown-budget'
+    let starts = 0
+    let resumes = 0
+    const runner: AgentRunner<Agent> = {
+      start: async () => {
+        starts += 1
+        return {
+          childId: `child-${starts}`,
+          result: Promise.resolve(maxTokensResult('partial')),
+          dispose: async () => {},
+          progress: { runId: `activation-${starts}`, toolCalls: 1, assistantMessages: 0, settled: true },
+          resume: async () => { resumes += 1; throw new Error('must not resume') },
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const { services, records } = testHarness(runner, runId, runsDir)
+    const summary = await startWorkflowRun<Agent>({
+      document: CHAIN, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('failed')
+    expect(starts).toBe(2)
+    expect(resumes).toBe(0)
+    const errors = records.filter((record) => record.name === XL_EVENTS.nodeError)
+    expect(errors).toHaveLength(2)
+    expect(errors.map((record) => (record.payload as { attempt: number }).attempt)).toEqual([1, 2])
+    expect(errors.map((record) => (record.payload as { class: string }).class)).toEqual(['transient', 'transient'])
+  })
+
+  it.each([
+    { originalMaxTokens: 120 },
+    { originalMaxTokens: undefined },
+  ])('caps the initial request to the cumulative output budget (original: $originalMaxTokens)', async ({ originalMaxTokens }) => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-runs-'))
+    const runId = `run-max-tokens-initial-cap-${originalMaxTokens ?? 'unset'}`
+    const document = chainWithDefaults({ maxOutputTokens: 50 })
+    const started: AgentRunInput<Agent>[] = []
+    const harness = testHarness(stubRunner(completedResult('capped'), started), runId, runsDir)
+    const services: WorkflowRunServices<Agent> = {
+      ...harness.services,
+      resolveAgent: (id) => agentSpec(id, originalMaxTokens === undefined ? {} : { maxTokens: originalMaxTokens }),
+    }
+    const summary = await startWorkflowRun<Agent>({
+      document, inputs: { topic: 'k8s' }, runId, limits: LIMITS, services,
+    }).outcome
+
+    expect(summary.outcome).toBe('completed')
+    expect(summary.outputs.result).toBe('capped')
+    expect(started).toHaveLength(1)
+    expect(started[0]?.spec.maxTokens).toBe(50)
+    expect(harness.records.filter((record) => record.name === XL_EVENTS.nodeError)).toHaveLength(0)
   })
 
   it('aborts a hung agent activation and settles the run as cancelled', async () => {

@@ -11,6 +11,9 @@ description: >-
   提到 ≥900000（Vivado 批处理 3-10 分钟，默认 120000 会提前杀掉），runTimeoutMs 提到 ≥5400000（多轮 agent + 仿真），
   并在工作区根（即 dsh 进程工作目录）启动。
 entry: start
+defaults:
+  # 单轮上限与节点累计上限分开：续跑只能使用本预算的剩余额度。
+  maxOutputTokens: 65536
 nodes:
   - id: start
     kind: input

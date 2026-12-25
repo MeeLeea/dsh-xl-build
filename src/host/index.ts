@@ -20,6 +20,7 @@ import type { ShellExecRequest } from '@deepseek-ai/dsh-shell'
 import { createActivationGate } from './agents/gate.ts'
 import { createMentionStepHandler } from './agents/mention-step.ts'
 import { createPresetReconciler } from './agents/presets.ts'
+import { createAgentProgressTracker } from './agents/progress.ts'
 import { createAgentRegistry, resolveBuiltInAgentsDir, type AgentRegistry } from './agents/registry.ts'
 import { createAgentRunner, type AgentRunner } from './agents/run.ts'
 import { createAgentListTool, createAgentRunTool } from './agents/tool.ts'
@@ -813,9 +814,14 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     builtInAgentsDir !== undefined ? { dir: builtInAgentsDir } : undefined,
     (message) => ctx.logger.error(message),
   )
+  const progress = createAgentProgressTracker()
+  ctx.on('subagent/start', progress.onSubagentStart)
+  ctx.on('subagent/end', progress.onSubagentEnd)
+  ctx.on('session/event', progress.onSessionEvent)
   const runner = createAgentRunner<Agent>(
     ctx.subagents,
     createActivationGate(config.maxConcurrentAgentTools),
+    { progressFor: progress.forChild },
   )
   const workflowsDir = resolve(process.cwd(), config.workflowsDir)
   // The shipped workflow directory is a packaging surface: one broken file

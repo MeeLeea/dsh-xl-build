@@ -262,6 +262,10 @@ export type WorkflowNode = z.infer<typeof WorkflowNodeSchema>
 export const WorkflowDefaultsSchema = z.strictObject({
   nodeTimeoutMs: z.number().int().positive().default(600_000),
   maxAttempts: z.number().int().min(1).default(2),
+  /** Same-session continuations after max-tokens; zero preserves the legacy fresh-retry path. */
+  maxOutputContinuations: z.number().int().min(0).max(16).default(2),
+  /** Cumulative output-token ceiling for the initial activation and its continuations. */
+  maxOutputTokens: z.number().int().positive().optional(),
   edgeMaxBytes: z.number().int().positive().default(64_000),
 })
 export type WorkflowDefaults = z.infer<typeof WorkflowDefaultsSchema>

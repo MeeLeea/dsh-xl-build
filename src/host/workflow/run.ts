@@ -1039,8 +1039,14 @@ class WorkflowRun<P> {
     askCapable: boolean,
     usageSink: NodeUsageSink,
   ): Promise<unknown> {
-    const execution = await this.options.services.runner.start({
-      spec,
+    const outputTokenBudget = this.options.document.defaults.maxOutputTokens ?? spec.maxTokens
+    // The hard ceiling covers the initial request too, including an agent that
+    // otherwise inherits an unknown provider default larger than the budget.
+    const activationSpec = outputTokenBudget === undefined
+      ? spec
+      : { ...spec, maxTokens: Math.min(spec.maxTokens ?? outputTokenBudget, outputTokenBudget) }
+    let execution = await this.options.services.runner.start({
+      spec: activationSpec,
       task,
       parent: selfNode ? this.options.services.initiatorParent : this.options.services.parent,
       signal: this.controller.signal,
@@ -1086,7 +1092,84 @@ class WorkflowRun<P> {
     }, this.options.limits.progressIntervalMs ?? NODE_PROGRESS_INTERVAL_MS)
     timer?.unref()
     try {
-      const result = await execution.result
+      let executionForContinuation = execution
+      let result = await executionForContinuation.result
+      let continuations = 0
+      let previousTruncatedText = ''
+      const maxContinuations = this.options.document.defaults.maxOutputContinuations
+      for (;;) {
+        const resume = executionForContinuation.resume
+        // Structured delivery has additional validation and cold-restore
+        // requirements. Keep it, older hosts, and an explicit zero budget on
+        // the established transient-retry path.
+        if (
+          result.stopReason !== 'max-tokens'
+          || spec.outputSchema !== undefined
+          || resume === undefined
+          || maxContinuations === 0
+          || outputTokenBudget === undefined
+        ) break
+        let outputTokens: number | undefined
+        try {
+          outputTokens = readUsage?.(executionForContinuation.childId)?.outputTokens
+        } catch {
+          // A missing usage projection must not turn into an unmetered continuation.
+        }
+        if (outputTokens === undefined) {
+          throw new NodeExecutionError(
+            'deterministic',
+            `agent ${JSON.stringify(node.agent)} reached max-tokens but cumulative output usage is unavailable; refusing an unmetered continuation`,
+          )
+        }
+        const remainingOutputTokens = outputTokenBudget - outputTokens
+        if (remainingOutputTokens <= 0) {
+          throw new NodeExecutionError(
+            'deterministic',
+            `agent ${JSON.stringify(node.agent)} exhausted its cumulative output-token budget (${outputTokens}/${outputTokenBudget})`,
+          )
+        }
+        const truncatedText = textOfBlocks(result.output)
+        const progress = executionForContinuation.progress
+        const repeatedText = continuations > 0
+          && truncatedText.length > 0
+          && truncatedText === previousTruncatedText
+        // A tool call is concrete evidence even when the final text repeats.
+        // Without one, either an empty activation or the same truncated text
+        // twice means another identical turn is unlikely to make progress.
+        const noObservableProgress = (progress?.toolCalls ?? 0) === 0 && (
+          repeatedText || (progress !== undefined && progress.assistantMessages === 0)
+        )
+        if (continuations >= maxContinuations) {
+          throw new NodeExecutionError(
+            'deterministic',
+            `agent ${JSON.stringify(node.agent)} exhausted ${maxContinuations} same-session output-token continuation(s)`,
+          )
+        }
+        if (noObservableProgress) {
+          throw new NodeExecutionError(
+            'deterministic',
+            `agent ${JSON.stringify(node.agent)} reached max-tokens without observable progress; refusing an unproductive continuation`,
+          )
+        }
+        const continuationMaxTokens = Math.min(activationSpec.maxTokens ?? remainingOutputTokens, remainingOutputTokens)
+        const resumed = await resume([
+          'The previous turn stopped at the model output-token limit.',
+          'Continue the same task in this session and workspace. Review existing work, preserve useful changes, and do not repeat completed side effects or already confirmed checks.',
+          'Resume from the furthest confirmed point, finish the remaining deliverables and required verification, then return the final result.',
+        ].join(' '), { maxTokens: continuationMaxTokens })
+        if (this.controller.signal.aborted) {
+          await resumed.dispose()
+          throw new NodeExecutionError('timeout', 'agent output-token continuation aborted')
+        }
+        executionForContinuation = resumed
+        // The abort listener and progress/usage readers must follow the new
+        // activation. Its child id is unchanged, so usage is still folded once.
+        execution = resumed
+        continuations += 1
+        previousTruncatedText = truncatedText
+        emitSnapshot(`Output token limit reached; continuing the same session (${continuations}/${maxContinuations}, ${remainingOutputTokens} output tokens remaining).`, false)
+        result = await executionForContinuation.result
+      }
       if (result.stopReason !== 'completed') {
         throw new NodeExecutionError(
           this.controller.signal.aborted ? 'timeout' : 'transient',

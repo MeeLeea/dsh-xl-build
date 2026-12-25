@@ -9,12 +9,14 @@
  */
 import type { AgentOptions } from '@deepseek-ai/dsh-agent'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SubagentActivationSpec as HostSubagentActivationSpec, SubagentResult, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { ActivationGate, GatedActivation } from './gate.ts'
 import type { AgentSpec } from './spec.ts'
 import { stripAgentConventionPlaceholders } from './convention.ts'
+import type { AgentRunProgress } from './progress.ts'
 
 /** Read-only declaration prefixed to a child's prompt. */
 export const READ_ONLY_PREFIX = 'Read-only mode: report findings and do not modify files, '
@@ -38,6 +40,17 @@ export type SubagentActivationSpec<P> = Omit<HostSubagentActivationSpec, 'parent
 /** The subagent start face the runner consumes: the host runtime's flattened activation spec. */
 export interface SubagentStartPort<P> {
   startActivation(spec: SubagentActivationSpec<P>): Promise<GatedActivation<SubagentResult>>
+  /** Added to DSH after rc.4; the structural optional face keeps older hosts loadable. */
+  resumeActivation?(
+    parent: P,
+    targetId: SessionId,
+    content: SubagentStartRequest['prompt'],
+    options: {
+      readonly signal: AbortSignal
+      readonly agentOptions?: AgentOptions
+      readonly outputSchema?: ObjectJsonSchema
+    },
+  ): Promise<GatedActivation<SubagentResult>>
 }
 
 /** Inputs naming one agent execution. */
@@ -76,6 +89,20 @@ export interface AgentExecution {
    * itself is hung. Idempotent and safe after the result has settled.
    */
   readonly dispose: () => Promise<void>
+  /** Tool/message evidence for this activation only. */
+  readonly progress?: AgentRunProgress
+  /** Resume the same durable child after settlement; absent on older DSH hosts. */
+  readonly resume?: (prompt: string, options?: AgentResumeOptions) => Promise<AgentExecution>
+}
+
+export interface AgentResumeOptions {
+  /** Per-turn output cap, normally the remaining cumulative node budget. */
+  readonly maxTokens?: number
+}
+
+/** Optional observability supplied by the composition root. */
+export interface AgentRunnerOptions {
+  readonly progressFor?: (childId: string) => AgentRunProgress | undefined
 }
 
 /** The only entry point that starts an agent activation. */
@@ -167,37 +194,65 @@ export function buildActivationRequest<P>(
  * @param gate - conversation-level admission control.
  * @returns the runner used by the tools and the workflow engine.
  */
-export function createAgentRunner<P>(port: SubagentStartPort<P>, gate: ActivationGate): AgentRunner<P> {
+export function createAgentRunner<P>(
+  port: SubagentStartPort<P>,
+  gate: ActivationGate,
+  options: AgentRunnerOptions = {},
+): AgentRunner<P> {
   const live = new Set<GatedActivation<SubagentResult>>()
+  const activate = async (
+    input: AgentRunInput<P>,
+    request: SubagentActivationRequest<P>,
+    launch: () => Promise<GatedActivation<SubagentResult>>,
+  ): Promise<AgentExecution> => {
+    const activation = await gate.start(input.signal, async (release) => {
+      const started = await launch()
+      live.add(started)
+      void started.result.then(release, release)
+      return started
+    })
+    // Each continuation is a fresh activation with its own timeout and gate slot.
+    const timer = setTimeout(() => { void activation.dispose() }, input.spec.timeoutMs)
+    timer.unref()
+    void activation.result.then(
+      () => { clearTimeout(timer); live.delete(activation) },
+      () => { clearTimeout(timer); live.delete(activation) },
+    )
+    const progress = options.progressFor?.(activation.childId)
+    return {
+      childId: activation.childId,
+      result: activation.result,
+      dispose: () => activation.dispose(),
+      ...progress !== undefined ? { progress } : {},
+      ...port.resumeActivation === undefined ? {} : {
+        resume: async (prompt: string, resumeOptions: AgentResumeOptions = {}) => {
+          const agentOptions = request.agentOptions !== undefined || resumeOptions.maxTokens !== undefined
+            ? { ...request.agentOptions, ...resumeOptions.maxTokens !== undefined ? { maxTokens: resumeOptions.maxTokens } : {} }
+            : undefined
+          return activate(input, request, () => port.resumeActivation!(
+            input.parent,
+            SessionId(activation.childId),
+            [{ type: 'text', text: prompt }],
+            {
+              signal: input.signal,
+              ...agentOptions !== undefined ? { agentOptions } : {},
+              ...request.outputSchema !== undefined ? { outputSchema: request.outputSchema } : {},
+            },
+          ))
+        },
+      },
+    }
+  }
   return {
     async start(input) {
       const request = buildActivationRequest(input.spec, input.task, input.parent, input.cwd, input.route)
-      const activation = await gate.start(input.signal, async (release) => {
-        const started = await port.startActivation({
-          provider: input.spec.provider,
-          label: input.spec.name,
-          ...request,
-          signal: input.signal,
-          delivery: input.delivery,
-        })
-        live.add(started)
-        void started.result.then(release, release)
-        return started
-      })
-      // Plugin-owned timeout: dispose the exact activation; its result settles as aborted.
-      const timer = setTimeout(() => { void activation.dispose() }, input.spec.timeoutMs)
-      timer.unref()
-      void activation.result.then(
-        () => {
-          clearTimeout(timer)
-          live.delete(activation)
-        },
-        () => {
-          clearTimeout(timer)
-          live.delete(activation)
-        },
-      )
-      return { childId: activation.childId, result: activation.result, dispose: () => activation.dispose() }
+      return activate(input, request, () => port.startActivation({
+        provider: input.spec.provider,
+        label: input.spec.name,
+        ...request,
+        signal: input.signal,
+        delivery: input.delivery,
+      }))
     },
     async disposeAll() {
       const pending = [...live]

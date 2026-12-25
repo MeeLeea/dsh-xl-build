@@ -31,7 +31,7 @@
 - **`nodes`**（数组，必填）—— 至少 1 个，上限 200（V14）。
 - **`edges`**（数组，必填）—— 可为空数组，上限 800（V14）；单节点出边上限 32。
 - **`description`**（string，可选）—— 纯说明。
-- **`defaults`**（对象，可选）—— 文档级默认：`nodeTimeoutMs`（默认 `600000`，未接线）、`maxAttempts`（默认 `2`，生效）、`edgeMaxBytes`（默认 `64000`，生效）。
+- **`defaults`**（对象，可选）—— 文档级默认：`nodeTimeoutMs`（默认 `600000`，未接线）、`maxAttempts`（默认 `2`，生效）、`maxOutputContinuations`（默认 `2`，`0` 关闭同会话续跑）、`maxOutputTokens`（可选，初始激活与续跑共享的累计输出 token 硬上限；缺省时使用 agent 的 `maxTokens`）、`edgeMaxBytes`（默认 `64000`，生效）。
 - **`outputs`**（对象，可选）—— `{ 名字: 模板 }`，Run 结束时按最终 frame 渲染，进 Run summary，并作为 `subworkflow` 调用方的返回值。
 - **`tools`**（字符串数组，可选）—— 文档声明允许 `tool` 节点调用的宿主工具名：只能收窄 `allowedTools`，不能放宽；声明后每个 `tool` 节点的 `tool` 必须在此列表内（V18）。
 
@@ -272,6 +272,7 @@ JSON 与 YAML 等价，同一文档两种写法都会被接受。
 - Run 级预算：`runTimeoutMs`（默认 3600000 ms）与 `maxSteps`（默认 200，跨帧累计）。
 - `agent` / `script` 节点可声明 `artifacts`（见「节点字段」）：节点完成后在 Run 工作目录扫描命中文件（仅统计该节点新增或改写的文件，往次 Run 的遗留不混入），作为节点产物进入 journal 与 Run summary；侧栏节点详情给出可点开的 `dsh-resource://` 文件链接（完成通知不枚举产物清单，以 run 卡片为准）。`artifactHandoff` 非 `off` 时同步写交接 manifest 与索引，且 `node-end` 携带 `handoff` / `round` / `attempt` 字段（见「产物交接与运行目录」）。
 - 重试：仅 `transient`/`timeout` 类失败可重试，上限 `defaults.maxAttempts`；`deterministic` 与 `auth` 永不重试；工具失败的分类已在执行器边界按 `retryableToolErrors` 落定（白名单外的错误码记为 `deterministic`，默认空即全部不重试）。节点以 failed 收尾时，`node-error` 带 `refusal`（该类别不重试 / 次数用尽），侧栏节点详情显示「未重试」原因。
+- 输出截断续跑：非结构化 agent 节点以 `max-tokens` 结束时，优先在同一个子会话里续跑，保留已有上下文与工作区修改；单节点最多自动续跑 `defaults.maxOutputContinuations` 次。累计预算取 `defaults.maxOutputTokens`，缺省取 agent `maxTokens`；两者都未配置时不做无法核算额度的自动续跑。初始请求也会被总预算 capped，之后每轮实际 `maxTokens = min(agent 单轮上限, 累计预算剩余额度)`；预算耗尽或无法读取累计用量时按 `deterministic` 失败，不转入新会话重试。续跑仍受 agent `timeoutMs` 与 Run 预算约束；没有可观察进展或续跑次数耗尽也同样确定性失败。设为 `0`、宿主不支持续跑或节点声明 `outputSchema` 时沿用原来的 transient 新会话重试。若希望允许多轮续跑，应把 `maxOutputTokens` 显式设为大于单轮 `maxTokens` 的总预算。
 - 断点重试（Run 级）：`/workflow retry <runId>`（run id 可用唯一前缀）。仅 `failed` / `cancelled` 且没有 ask 轮在等答复的已结算 Run 可重试。引擎从该 Run 的 journal 播种：已完成且 `outputs/<nodeId>.json` 摘要匹配的节点直接复用（`run-retried` 记录带 `reusedNodeIds`，复用节点不重跑；时间线卡片对可重试的失败 Run 显示「重试」按钮与「· 可重试」角标，重试后显示「已重试 · 复用 N 个已完成节点」）；已答复的 ask 轮直接回放不再提问；其余节点重执行，`inputs` 复用 journal 记录值（v1 不支持 `--input` 覆盖）。重试沿用同一 runId，journal 在原段之后追加新段（`run-retried` 为段边界，孤儿恢复按最后一段判活）。workflow 定义变更（hash 不匹配）拒绝重试；旧 Run 缺 outputs 文件时对应节点降级重执行；`persistRuns: false` 无 journal，本来就无恢复语义。
 - 长期记忆：Run 启动时读入 `<memoryDir>/<workflowId>.md`（默认 `.dsh/xl-build/memory/`），只经 `{{memory}}` 与 `context: { "from": "memory" }` 进入模型；Run 结算后由 `memoryCurator`（默认内置 `memory-curator`）策展一次并写回。`memoryEnabled: false` 时整条链路跳过。
 

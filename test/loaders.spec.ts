@@ -111,7 +111,7 @@ testPython("loads the .py fixture through the python loader", () => {
   const document = loadPythonWorkflowFile(FIXTURE)
   expect(document.id).toBe("py-chain")
   expect(document.description).toBe("Compiled from the py/xl_build example")
-  expect(document.defaults).toEqual({ nodeTimeoutMs: 600000, maxAttempts: 2, edgeMaxBytes: 64000 })
+  expect(document.defaults).toEqual({ nodeTimeoutMs: 600000, maxAttempts: 2, maxOutputContinuations: 2, edgeMaxBytes: 64000 })
   expect(document.nodes[1]).toMatchObject({
     id: "research",
     kind: "agent",
