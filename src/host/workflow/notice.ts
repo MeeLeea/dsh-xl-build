@@ -42,3 +42,29 @@ export function runNoticeText(summary: RunSummary, runsDir: string): string {
   lines.push(NOTICE_INSTRUCTION)
   return lines.join('\n')
 }
+
+/** Closing line every start notice carries: reply with nothing, do no work. */
+const START_NOTICE_INSTRUCTION = [
+  'Automated notification: no reply is needed. End your turn now without sending any message to the user.',
+  "Do not investigate the workspace, call tools, or start the run's work yourself; progress is on the run card in the panel and /workflow list,",
+  'and the outcome arrives as a separate notification when the run settles.',
+].join(' ')
+
+/**
+ * The start notice the host delivers to the initiating session when a run
+ * launches. Its turn exists for the session, not for the model: DSH treats a
+ * session as a blank placeholder until its first turn, hides the placeholder's
+ * title behind the "new session" label, and hands the placeholder to the next
+ * "new session" action. One cheap turn makes the session visibly occupied by
+ * the run, so the text asks for no reply and forbids any work.
+ * @param workflowId - the id of the workflow document that is running.
+ * @param runId - the run that just launched.
+ * @param resumed - whether the run continues an earlier attempt (retry).
+ * @returns the notice body.
+ */
+export function runStartNoticeText(workflowId: string, runId: string, resumed: boolean): string {
+  return [
+    `xl-build run ${runId} ${resumed ? 'resumed' : 'started'} — workflow ${workflowId}.`,
+    START_NOTICE_INSTRUCTION,
+  ].join('\n')
+}

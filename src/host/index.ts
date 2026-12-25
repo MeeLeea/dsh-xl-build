@@ -44,7 +44,7 @@ import { NodeExecutionError } from './workflow/contracts.ts'
 import { digestOf } from './workflow/journal.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
 import { loadRetryPlan } from './workflow/retry-loader.ts'
-import { runNoticeText } from './workflow/notice.ts'
+import { runNoticeText, runStartNoticeText } from './workflow/notice.ts'
 import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleOrphanedRun } from './workflow/recovery.ts'
 import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
 import { startWorkflowRun } from './workflow/run.ts'
@@ -627,6 +627,20 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         runId,
         (message) => ctx.logger.warn(message),
       )
+      // The start notice wakes a turn in the initiating session on purpose.
+      // DSH treats a session as a blank placeholder until its first turn: the
+      // placeholder's title is hidden behind the "new session" label and the
+      // next "new session" action reuses it. One cheap turn makes the session
+      // visibly occupied by this run; the text asks the model for no reply.
+      try {
+        initiator.followup(createUserMessage({
+          content: [{ type: 'text', text: runStartNoticeText(request.document.id, runId, request.resume !== undefined) }],
+          source: { kind: 'xl-build', form: 'notice', summary: `xl-build run ${runId} started` },
+        }))
+      } catch (error) {
+        // A failed notice must not fail the launch: the run is already live.
+        ctx.logger.warn(`xl-build run ${runId}: start notice failed: ${describe(error)}`)
+      }
       // One contained continuation owns notice delivery and curation.
       // `Agent.followup` is synchronous and can throw on a disposed session
       // and `handle.outcome` can reject: each is contained here so nothing
