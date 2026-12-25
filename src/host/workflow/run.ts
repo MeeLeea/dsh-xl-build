@@ -527,6 +527,13 @@ class WorkflowRun<P> {
   private async runGraph(scope: GraphScope): Promise<void> {
     this.markLoopBodiesSkipped(scope)
     for (;;) {
+      if (this.controller.signal.aborted) {
+        // A cancelled node is not a successful loop round. Drain activations
+        // already running in this scope, then propagate the real abort reason
+        // instead of planning another node, round, or failure route.
+        await Promise.all([...scope.active.values()])
+        throw this.cancellationError()
+      }
       const step = planRunStep({
         document: scope.document,
         statuses: scope.statuses,
@@ -585,6 +592,15 @@ class WorkflowRun<P> {
       }
       if (scope.active.size > 0) await Promise.race([...scope.active.values()])
     }
+  }
+
+  /** The engine-level cancellation that stops every enclosing graph and loop. */
+  private cancellationError(): NodeExecutionError {
+    const reason: unknown = this.controller.signal.reason
+    const message = reason instanceof Error
+      ? reason.message
+      : typeof reason === 'string' && reason !== '' ? reason : 'run cancelled'
+    return new NodeExecutionError('timeout', message)
   }
 
   /** Whether one join's strategy is satisfied by its current arrivals. */
@@ -1328,9 +1344,9 @@ class WorkflowRun<P> {
    * Drive one loop node's body rounds inside their own frames.
    *
    * Each round's scope chains to the enclosing one, so the body reads the
-   * nodes that settled before the loop; when the loop ends, the final round's
-   * values fold back (see `mergeRoundValues`), so the nodes after the loop
-   * read the body's results as plain `nodes.<id>` values.
+   * nodes that settled before the loop. Successful values accumulate locally
+   * in round order and fold back only when the loop settles, so a cancelled
+   * later round cannot erase an earlier round's output.
    */
   private async runLoopNode(scope: GraphScope, node: WorkflowNode & { kind: 'loop' }, loopIn: string): Promise<unknown> {
     const document = scope.document
@@ -1340,78 +1356,88 @@ class WorkflowRun<P> {
     // the round document to record the payload the next round carries.
     const bodyEdges = document.edges.filter((edge) => bodyIds.has(edge.from) && (bodyIds.has(edge.to) || edge.kind === 'loop-back'))
     const carryIds = node.carry ?? bodyEdges.filter((edge) => edge.kind === 'loop-back').map((edge) => edge.id)
+    const settledValues: Pick<GraphScope, 'outputs' | 'edgePayloads'> = {
+      outputs: new Map(),
+      edgePayloads: new Map(),
+    }
     let carryTexts: string[] = []
-    for (let iteration = 1; ; iteration += 1) {
-      const roundIn = iteration === 1 ? loopIn : carryTexts.join('\n\n')
-      const roundScope: GraphScope = {
-        document: { ...document, nodes: bodyNodes, edges: bodyEdges },
-        frame: { id: randomUUID(), loopId: node.id, iteration },
-        parent: scope,
-        statuses: new Map(),
-        outputs: new Map(),
-        edgePayloads: new Map(),
-        inbound: new Map(),
-        active: new Map(),
-        selections: new Map(),
+    try {
+      for (let iteration = 1; ; iteration += 1) {
+        const roundIn = iteration === 1 ? loopIn : carryTexts.join('\n\n')
+        const roundScope: GraphScope = {
+          document: { ...document, nodes: bodyNodes, edges: bodyEdges },
+          frame: { id: randomUUID(), loopId: node.id, iteration },
+          parent: scope,
+          statuses: new Map(),
+          outputs: new Map(),
+          edgePayloads: new Map(),
+          inbound: new Map(),
+          active: new Map(),
+          selections: new Map(),
+        }
+        roundScope.inbound.set(node.body, [{
+          edgeId: 'loop.in',
+          from: node.id,
+          to: node.body,
+          format: 'text',
+          value: roundIn,
+          maxBytes: document.defaults.edgeMaxBytes,
+        }])
+        try {
+          await this.runGraph(roundScope)
+        } finally {
+          // A cancelled graph throws after its active nodes settle; retain the
+          // nodes from this round that did complete before the cancellation.
+          this.mergeRoundValues(settledValues, roundScope)
+        }
+        if (roundScope.firstFailure !== undefined) {
+          throw new NodeExecutionError(
+            roundScope.firstFailure.errorClass,
+            `loop "${node.id}" body failed: ${roundScope.firstFailure.message}`,
+          )
+        }
+        carryTexts = carryIds.map((edgeId) => serializeEdgeValue(
+          roundScope.edgePayloads.get(edgeId) ?? null,
+          edgeIn(document, edgeId).format,
+        ))
+        const decision = decideLoopRound(node, iteration, this.frameOf(roundScope))
+        if (decision.kind === 'fail') throw new NodeExecutionError('deterministic', decision.reason)
+        // `onMaxIters: 'continue'` keeps the run going once the cap is reached;
+        // the loop itself stops iterating and converges on its carry payload.
+        if (decision.kind === 'stop' || (decision.kind === 'continue' && iteration >= node.maxIters)) {
+          return node.emit !== undefined && node.emit.length > 0
+            ? node.emit
+              .map((edgeId) => {
+                const payload = roundScope.edgePayloads.get(edgeId)
+                return payload === undefined ? null : serializeEdgeValue(payload, edgeIn(document, edgeId).format)
+              })
+              .filter((text): text is string => text !== null)
+              .join('\n\n')
+            : carryTexts.join('\n\n')
+        }
       }
-      roundScope.inbound.set(node.body, [{
-        edgeId: 'loop.in',
-        from: node.id,
-        to: node.body,
-        format: 'text',
-        value: roundIn,
-        maxBytes: document.defaults.edgeMaxBytes,
-      }])
-      await this.runGraph(roundScope)
-      if (roundScope.firstFailure !== undefined) {
-        // The partial values the round did settle belong in the enclosing
-        // scope before the failure propagates; error handlers read them.
-        this.mergeRoundValues(scope, roundScope)
-        throw new NodeExecutionError(
-          roundScope.firstFailure.errorClass,
-          `loop "${node.id}" body failed: ${roundScope.firstFailure.message}`,
-        )
-      }
-      carryTexts = carryIds.map((edgeId) => serializeEdgeValue(
-        roundScope.edgePayloads.get(edgeId) ?? null,
-        edgeIn(document, edgeId).format,
-      ))
-      const decision = decideLoopRound(node, iteration, this.frameOf(roundScope))
-      if (decision.kind === 'fail') {
-        this.mergeRoundValues(scope, roundScope)
-        throw new NodeExecutionError('deterministic', decision.reason)
-      }
-      // `onMaxIters: 'continue'` keeps the run going once the cap is reached;
-      // the loop itself stops iterating and converges on its carry payload.
-      if (decision.kind === 'stop' || (decision.kind === 'continue' && iteration >= node.maxIters)) {
-        this.mergeRoundValues(scope, roundScope)
-        return node.emit !== undefined && node.emit.length > 0
-          ? node.emit
-            .map((edgeId) => {
-              const payload = roundScope.edgePayloads.get(edgeId)
-              return payload === undefined ? null : serializeEdgeValue(payload, edgeIn(document, edgeId).format)
-            })
-            .filter((text): text is string => text !== null)
-            .join('\n\n')
-          : carryTexts.join('\n\n')
-      }
+    } finally {
+      // Failure and cancellation also fold back every value that actually
+      // completed. The parent never sees half-settled state between rounds.
+      this.mergeRoundValues(scope, settledValues)
     }
   }
 
   /**
    * Fold one settled round's values into the scope that owns the loop.
    *
-   * The body's final outputs and edge payloads become part of the enclosing
-   * scope, so nodes after the loop read `nodes.<bodyNode>` like any other
-   * result — `nodes.builder.status` resolves at the router level. Only the
-   * last round folds back: earlier rounds' values were superseded, and
-   * mid-loop folds would expose half-settled state to siblings running in
-   * parallel. Statuses stay untouched — the enclosing scope already booked
-   * the body as loop-local, and each round is recorded under its own frame.
+   * The body's outputs and edge payloads merge in iteration order, so the
+   * latest successful value for each node wins. A node absent from a failed
+   * or cancelled round keeps its earlier value. Statuses stay untouched —
+   * the enclosing scope already booked the body as loop-local, and each round
+   * is recorded under its own frame.
    */
-  private mergeRoundValues(scope: GraphScope, roundScope: GraphScope): void {
-    for (const [id, value] of roundScope.outputs) scope.outputs.set(id, value)
-    for (const [id, value] of roundScope.edgePayloads) scope.edgePayloads.set(id, value)
+  private mergeRoundValues(
+    target: Pick<GraphScope, 'outputs' | 'edgePayloads'>,
+    source: Pick<GraphScope, 'outputs' | 'edgePayloads'>,
+  ): void {
+    for (const [id, value] of source.outputs) target.outputs.set(id, value)
+    for (const [id, value] of source.edgePayloads) target.edgePayloads.set(id, value)
   }
 
   /**

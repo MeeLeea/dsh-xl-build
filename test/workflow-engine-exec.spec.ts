@@ -1567,6 +1567,116 @@ describe('workflow engine execution', () => {
     expect(allRun.summary.outputs.result).toBe('')
   })
 
+  it('preserves completed loop outputs and stops downstream loops when a later round aborts', async () => {
+    const document = parseWorkflowDocument({
+      schemaVersion: 1,
+      id: 'loop-abort-visibility',
+      name: 'Loop abort visibility',
+      entry: 'start',
+      nodes: [
+        { kind: 'input', id: 'start', params: [] },
+        {
+          kind: 'loop',
+          id: 'arch-fix-loop',
+          body: 'preface',
+          until: { expr: '{"==":[{"var":"nodes.architect.status"},"done"]}' },
+          maxIters: 2,
+          onMaxIters: 'stop',
+        },
+        { kind: 'agent', id: 'preface', agent: 'preface', task: 'prepare' },
+        { kind: 'agent', id: 'architect', agent: 'architect', task: 'design' },
+        {
+          kind: 'loop',
+          id: 'fix-loop',
+          body: 'designer',
+          until: { expr: '{"==":[{"var":"nodes.designer.status"},"done"]}' },
+          maxIters: 3,
+          onMaxIters: 'stop',
+        },
+        { kind: 'agent', id: 'designer', agent: 'designer', task: 'implement {{nodes.architect.facts.project}}' },
+        { kind: 'output', id: 'report-fail', value: '仿真未通过，已达最大修正轮次' },
+      ],
+      edges: [
+        { id: 'e1', from: 'start', to: 'arch-fix-loop', kind: 'flow' },
+        { id: 'e2', from: 'arch-fix-loop', to: 'preface', kind: 'flow' },
+        { id: 'e2b', from: 'preface', to: 'architect', kind: 'flow' },
+        { id: 'arch-feedback', from: 'architect', to: 'arch-fix-loop', kind: 'loop-back' },
+        { id: 'e4', from: 'arch-fix-loop', to: 'fix-loop', kind: 'flow' },
+        { id: 'e5', from: 'fix-loop', to: 'designer', kind: 'flow' },
+        { id: 'designer-feedback', from: 'designer', to: 'fix-loop', kind: 'loop-back' },
+        { id: 'e7', from: 'fix-loop', to: 'report-fail', kind: 'flow' },
+      ],
+      outputs: {
+        project: '{{nodes.architect.facts.project}}',
+        currentRound: '{{nodes.preface}}',
+        report: '{{nodes.report-fail}}',
+      },
+    })
+    let prefaceActivations = 0
+    let architectActivations = 0
+    let markSecondArchitectStarted: () => void = () => {}
+    const secondArchitectStarted = new Promise<void>((resolve) => { markSecondArchitectStarted = resolve })
+    const runner: AgentRunner<Agent> = {
+      start: async (input) => {
+        if (input.spec.id === 'preface') {
+          prefaceActivations += 1
+          return { childId: `child-preface-${prefaceActivations}`, result: Promise.resolve(completedResult(`preface-${prefaceActivations}`)) }
+        }
+        if (input.spec.id !== 'architect') {
+          return { childId: `child-${input.spec.id}`, result: Promise.resolve(completedResult('unexpected downstream execution')) }
+        }
+        architectActivations += 1
+        if (architectActivations === 1) {
+          return {
+            childId: 'child-architect-1',
+            result: Promise.resolve({
+              output: [],
+              stopReason: 'completed',
+              structured: { status: 'retry', facts: { project: 'apb_spi_master_slave' } },
+            }),
+          }
+        }
+        let settleResult: (result: SubagentResult) => void = () => {}
+        const result = new Promise<SubagentResult>((resolve) => { settleResult = resolve })
+        markSecondArchitectStarted()
+        return {
+          childId: 'child-architect-2',
+          result,
+          dispose: async () => {
+            settleResult({ output: [], stopReason: 'aborted', diagnostic: 'run timeout after 3600000ms' })
+          },
+        }
+      },
+      disposeAll: async () => {},
+    }
+    const { services, records } = harness(runner, undefined, undefined, undefined, ['architect', 'designer'])
+    const external = new AbortController()
+    const handle = startWorkflowRun<Agent>({
+      document,
+      inputs: {},
+      runId: 'loop-abort-visibility',
+      limits: LIMITS,
+      services,
+      signal: external.signal,
+    })
+
+    await secondArchitectStarted
+    external.abort(new Error('run timeout after 3600000ms'))
+    const summary = await handle.outcome
+
+    expect(summary.outcome).toBe('cancelled')
+    expect(summary.outputs.project).toBe('apb_spi_master_slave')
+    expect(summary.outputs.currentRound).toBe('preface-2')
+    expect(summary.outputs.report).toBe('')
+    expect(summary.failures.some((failure) => failure.message.includes('run timeout after 3600000ms'))).toBe(true)
+    const started = startedNodes(records)
+    expect(started.filter((id) => id === 'preface')).toHaveLength(2)
+    expect(started.filter((id) => id === 'architect')).toHaveLength(2)
+    expect(started).not.toContain('fix-loop')
+    expect(started).not.toContain('designer')
+    expect(started).not.toContain('report-fail')
+  })
+
   it('aborts a child subworkflow when the parent run aborts', async () => {
     const child = parseWorkflowDocument({
       schemaVersion: 1,
