@@ -23,6 +23,7 @@ import { createPresetReconciler } from './agents/presets.ts'
 import { createAgentProgressTracker } from './agents/progress.ts'
 import { createAgentRegistry, resolveBuiltInAgentsDir, type AgentRegistry } from './agents/registry.ts'
 import { createAgentRunner, type AgentRunner } from './agents/run.ts'
+import { createPlaceholderStepHandler, occupyBlankSession } from './agents/session-placeholder.ts'
 import { createAgentListTool, createAgentRunTool } from './agents/tool.ts'
 import type { AgentSpec } from './agents/spec.ts'
 import { createCatalogPublisher, createCatalogSeeder, type CatalogPublisher } from './catalog.ts'
@@ -45,7 +46,7 @@ import { NodeExecutionError } from './workflow/contracts.ts'
 import { digestOf } from './workflow/journal.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
 import { loadRetryPlan } from './workflow/retry-loader.ts'
-import { runNoticeText, runStartNoticeText } from './workflow/notice.ts'
+import { runNoticeText } from './workflow/notice.ts'
 import { mirrorToSession, recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleOrphanedRun } from './workflow/recovery.ts'
 import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
 import { startWorkflowRun } from './workflow/run.ts'
@@ -622,6 +623,10 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           },
         } : {}),
       }
+      // A blank initiating session is occupied before the run appends its own
+      // records, so they follow the placeholder turn at the conversation's top
+      // level rather than landing inside a turn's folded tool activity.
+      await occupyBlankSession(initiator, request.document.id, runId, (message) => ctx.logger.warn(message))
       const handle = startWorkflowRun<Agent>({
         document: request.document,
         inputs: request.inputs,
@@ -642,20 +647,6 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         runId,
         (message) => ctx.logger.warn(message),
       )
-      // The start notice wakes a turn in the initiating session on purpose.
-      // DSH treats a session as a blank placeholder until its first turn: the
-      // placeholder's title is hidden behind the "new session" label and the
-      // next "new session" action reuses it. One cheap turn makes the session
-      // visibly occupied by this run; the text asks the model for no reply.
-      try {
-        initiator.followup(createUserMessage({
-          content: [{ type: 'text', text: runStartNoticeText(request.document.id, runId, request.resume !== undefined) }],
-          source: { kind: 'xl-build', form: 'notice', summary: `xl-build run ${runId} started` },
-        }))
-      } catch (error) {
-        // A failed notice must not fail the launch: the run is already live.
-        ctx.logger.warn(`xl-build run ${runId}: start notice failed: ${describe(error)}`)
-      }
       // One contained continuation owns notice delivery and curation.
       // `Agent.followup` is synchronous and can throw on a disposed session
       // and `handle.outcome` can reject: each is contained here so nothing
@@ -1004,6 +995,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       unresolved: (payload) => { appendPluginRecord(agent.session, XL_EVENTS.mentionUnresolved, payload) },
     }),
   })))
+  // The placeholder's step is rejected before any listener adds context to it.
+  ctx.effect(() => ctx.on('agent/pre-step', createPlaceholderStepHandler()))
   ctx.effect(() => () => runner.disposeAll())
 
   // The file viewer's edit mode saves through one version-guarded Host route.

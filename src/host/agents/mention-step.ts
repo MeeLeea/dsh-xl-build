@@ -19,8 +19,8 @@ import type { MentionAgent } from './mention.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
-    /** The mention directive this plugin assembles at step start. */
-    'xl-build': { kind: 'xl-build' } & ContextFormed
+    /** The mention directive and the notices this plugin contributes; `placeholder` marks the session placeholder. */
+    'xl-build': { kind: 'xl-build' } & ContextFormed & { readonly placeholder?: true }
   }
 }
 
