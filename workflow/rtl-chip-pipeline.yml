@@ -4,7 +4,8 @@ name: RTL chip pipeline
 description: >-
   architect 命名项目并在工作区新建工程目录 <工作区>/<项目名>/（工作区即 dsh 进程工作目录），产出架构规格（影响下游实现的
   关键决策点经 ask.questions 向发起会话的用户提问，答复编回该节点重跑并落入定稿规格；无 ask 通道或多轮未获答复时
-  不再单独中止，规格缺失时下游可能失败，需人工核对）→ reviewer 只读评审 →
+  不再单独中止，规格缺失时下游可能失败，需人工核对）→ 循环 [architect → reviewer 只读评审]，reviewer 在回复末行
+  输出 REVIEW_VERDICT 标记，存在阻塞级缺陷则把评审意见回带 architect 修订规格，最多 2 轮 →
   循环 [rtl-designer → rtl-verification → Vivado 仿真]，仿真未通过则回到 rtl-designer 修正，最多 3 轮。
   全部产物统一写在工程目录 <工作区>/<项目名>/ 下：artifacts 以 */ 前缀通配工程目录（项目名运行期才确定，无法写死），
   script 节点按最新的 scripts/start.tcl 自动发现工程目录。运行前请在 profile 的 cordis.yml 中把 scriptTimeoutMs
@@ -33,9 +34,22 @@ nodes:
       工程先例只能作推荐默认值，不得替代提问；未决项不得只写进规格文档，只有全部确定后才输出
       status: "done" 并写入定稿规格；任务尾部出现「用户已答复上一轮 ask 的提问」块时逐题采用答复写入
       规格文档对应章节并输出 status: "done"，不要重复提问。
+      任务尾部出现【架构评审意见】块时为修正轮：逐条处理其中阻塞与重要级缺陷，更新
+      <工作区>/<项目名>/doc/arch_spec.md 对应章节，正文说明本轮修订；建议级意见酌情采纳，
+      已通过的部分不要重做。
       项目需求：{{input.requirement}}
     context: { from: memory }
     artifacts: ['*/doc/arch_spec.md']
+
+  - id: arch-fix-loop
+    kind: loop
+    body: architect
+    until:
+      expr: '{"in": ["REVIEW_VERDICT: PASS", {"var": "nodes.reviewer"}]}'
+    maxIters: 2
+    onMaxIters: stop
+    carry: [arch-review-feedback]
+    emit: [arch-review-feedback]
 
   - id: reviewer
     kind: agent
@@ -47,6 +61,8 @@ nodes:
       架构规格文件 <工作区>/<项目名>/doc/arch_spec.md（<项目名> 以文件索引中的实际路径为准；规格正文请读取文件，
       不再随消息传递全文）：
       {{artifacts.architect}}
+      评审完成后，在回复最后一行单独输出结论标记：存在阻塞级缺陷 → REVIEW_VERDICT: REVISE；
+      否则 → REVIEW_VERDICT: PASS。
 
   - id: fix-loop
     kind: loop
@@ -167,11 +183,8 @@ nodes:
     kind: output
     value: |
       # RTL 芯片交付结果（仿真通过）
-      ## 架构规格
-      规格文件索引（规格正文见 <工作区>/<项目名>/doc/arch_spec.md）：
-      {{artifacts.architect}}
-      ## 架构评审
-      {{nodes.reviewer}}
+      ## 架构评审（含规格文件索引；规格正文见 <工作区>/<项目名>/doc/arch_spec.md）
+      {{nodes.arch-fix-loop}}
       ## 最终仿真结论
       {{nodes.fix-loop}}
 
@@ -182,12 +195,13 @@ nodes:
       {{nodes.fix-loop}}
       请查看 <工作区>/<项目名>/reports/*_simulate.log 与 <工作区>/<项目名>/logs/vivado_batch.log 定位失败原因，再人工介入或重新运行。
 edges:
-  - { id: start-to-architect, from: start, to: architect, kind: flow }
+  - { id: start-to-arch-loop, from: start, to: arch-fix-loop, kind: flow }
+  - { id: arch-loop-to-architect, from: arch-fix-loop, to: architect, kind: flow }
   - { id: architect-to-reviewer, from: architect, to: reviewer, kind: flow }
-  - id: reviewer-to-loop
+  - id: arch-review-feedback
     from: reviewer
-    to: fix-loop
-    kind: flow
+    to: arch-fix-loop
+    kind: loop-back
     template: |
       【架构评审意见】
       {{nodes.reviewer}}
@@ -195,6 +209,7 @@ edges:
       【架构规格】
       规格文件索引（规格正文请读取 <工作区>/<项目名>/doc/arch_spec.md，以索引实际路径为准）：
       {{artifacts.architect}}
+  - { id: arch-loop-to-fix-loop, from: arch-fix-loop, to: fix-loop, kind: flow }
   - { id: loop-to-designer, from: fix-loop, to: rtl-designer, kind: flow }
   - { id: designer-to-verification, from: rtl-designer, to: rtl-verification, kind: flow }
   - { id: verification-to-sim, from: rtl-verification, to: sim-run, kind: flow }

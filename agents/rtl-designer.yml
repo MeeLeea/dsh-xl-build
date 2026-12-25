@@ -66,7 +66,6 @@ provider: spawn
 # 不设 reasoningEffort：当前 provider 的 GLM-5.3 未声明 reasoningEfforts，显式 effort 会在首次请求
 # 即被 UNSUPPORTED_REASONING_EFFORT 拒绝（run 8f9cc09c 因此失败）。
 model: GLM-5.3
-maxTokens: 16384
 # 子激活工作目录；xl_agent_run 调用时传入的 cwd 优先级更高，省略则用父会话目录
 # cwd: D:/work/chip-project
 # 授予工具集与人格（readOnly: false 时为 fs-search + 全量 fs + 平台 shell）
