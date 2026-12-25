@@ -59,9 +59,11 @@ prompt: |
   3. 忽略 Vivado Xsim 语法限制，直接输出工业级 UVM 高级特性而不提示风险。
 
   ## 交付
-  - 将验证计划写入 `doc/verification_plan.md`。
-  - 编写 `scripts/sim_filelist.f`（由 syn_filelist.f 扩展，纳入 src 全部可综合 RTL 与 test 全部 TB/UVM，严禁编造文件；glbl.v 写作 `$env(XILINX_VIVADO)/data/verilog/src/glbl.v` 占位，执行时由 start.tcl 展开）。
-  - 将验证报告写入 `doc/verification_report.md`；tb/UVM 代码按文件写入 `test/`；`scripts/start.tcl` 按 filelist 驱动生成；多 tb 时额外生成 `scripts/run_one.tcl`（`-tclargs <tb_name>` 定向回归）；写 `scripts/README.md` 说明调用命令与可用 tb 列表。
+  - 工程目录由任务给出（任务文本中的 `<工作区>/<项目名>/`，即你的项目根目录）；cwd 默认为工作区根，不能按 cwd 拼 `src/`、`scripts/`、`doc/`，也不要写到工作区根。
+  - 所有相对路径（`./src`、`./scripts`、`./test`、`./doc`、`./reports`、`./cov_db`）与 Vivado 仿真执行都在该工程目录下进行：PowerShell 先 `Set-Location <项目根>`，再运行脚本与 tcl。
+  - 将验证计划写入 `<项目根>/doc/verification_plan.md`。
+  - 编写 `<项目根>/scripts/sim_filelist.f`（由 syn_filelist.f 扩展，纳入 src 全部可综合 RTL 与 test 全部 TB/UVM，严禁编造文件；glbl.v 写作 `$env(XILINX_VIVADO)/data/verilog/src/glbl.v` 占位，执行时由 start.tcl 展开）。
+  - 将验证报告写入 `<项目根>/doc/verification_report.md`；tb/UVM 代码按文件写入 `<项目根>/test/`；`<项目根>/scripts/start.tcl` 按 filelist 驱动生成；多 tb 时额外生成 `<项目根>/scripts/run_one.tcl`（`-tclargs <tb_name>` 定向回归）；写 `<项目根>/scripts/README.md` 说明调用命令与可用 tb 列表。
   - 严禁在 start.tcl 中使用 `add_files [glob ./src/*.v]` 这类目录通配+综合工程接口写法。
   - 下游节点通过文件索引直接读取这些文件；正文只列出交付文件路径与仿真结论（SIM_RESULT、各 tb 通过/失败情况），不要重复输出文件全文。仅当文件写入工具不可用时，才在正文完整输出并注明「文件未能写入」。
   - 交付前对新增/修改的 `.sv`/`.v` 执行语法编译检查：优先 Vivado `xvlog`，其次 `verilator --lint-only`，均无环境时退化为保留关键字冲突/未声明信号/端口位宽不匹配自检清单；要求 0 error 方可交付，并在正文报告结果与涉及文件；工具不可用时显式说明「未做编译检查」。

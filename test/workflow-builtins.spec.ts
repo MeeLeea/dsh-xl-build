@@ -76,6 +76,15 @@ describe('shipped workflow documents', () => {
     const requirement = document.nodes.find((node) => node.kind === 'input')?.params ?? []
     expect(requirement).toEqual([{ name: 'requirement', required: true }])
   })
+
+  it('ships rtl-chip-pipeline as a valid document with only requirement required', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const shipped = readFileSync(join(here, '..', 'workflow', 'rtl-chip-pipeline.yml'), 'utf8')
+    const document = parseWorkflowText(shipped, 'rtl-chip-pipeline.yml')
+    expect(validateWorkflow(document)).toEqual([])
+    const requirement = document.nodes.find((node) => node.kind === 'input')?.params ?? []
+    expect(requirement).toEqual([{ name: 'requirement', required: true }])
+  })
 })
 
 /** A runtime stub recording every startRun call. */

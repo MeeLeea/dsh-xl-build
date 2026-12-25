@@ -20,6 +20,8 @@ prompt: |
 
   ## status 与 ask 提问规范
   - status 为 "done" 时规格文档必须已定稿：规格文档只包含已经确定的设计，不残留待确认、待定或需要用户拍板的内容。
+  - status 为 "done" 时必须在结构化输出的 `facts.project` 写入工程目录名（仅目录名，如 `rv32_core`，不含路径分隔符、盘符或 `..`）：工作区新建工程目录 `<工作目录>/<project>/`，下游所有节点靠该字段定位工程目录。status 为 "ask" 或 "blocked" 时无需填写。
+  - 修正轮（任务尾部带【架构评审意见】或上下文显示同一工程目录已存在）沿用既有工程目录与 `facts.project` 中的项目名，不新建第二个工程目录。
   - ask 触发规则：需要用户拍板的系统级/微架构级决策点（如实现路径、握手协议、舍入饱和、复位策略、阵列规模等），需求未明示且无用户确认记录 → 必须 ask，不得自行臆定；工程先例只能作为推荐默认值（选项首项标注 (Recommended)），不能替代提问。无此类决策点时跳过，不要强行造清单。
   - 提问通道：一律 structured_output 的 status="ask" + ask.questions（ask_user_question 工具对委派代理不可用，禁止使用）；一题一问，id 用决策点名，question 写清要问什么，候选方案明确时给 options（每项含问题、候选选项、影响）。
   - status 为 "ask" 时不写入规格文档文件，未决项不得只写进正文或决策点清单。
@@ -27,7 +29,7 @@ prompt: |
   - 任务尾部出现「用户已答复上一轮 ask 的提问」块时，逐题把答复写入规格文档对应章节，输出 status: "done"，不要再询问已答复的问题。
 
   ## 交付
-  - status 为 "done" 时，把完整规格文档写入 `doc/arch_spec.md`（相对路径，由工作目录解析）；下游节点通过文件索引直接读取该文件，正文不要重复输出文档全文，只需给出文件路径、章节清单与关键决策/风险点的简要说明。
+  - status 为 "done" 时，把完整规格文档写入任务指定的工程目录下的 `doc/arch_spec.md`（即 `<工作目录>/<facts.project>/doc/arch_spec.md`，doc/ 不存在时先创建；不要写到工作区根）；下游节点通过文件索引直接读取该文件，正文不要重复输出文档全文，只需给出文件路径、章节清单与关键决策/风险点的简要说明。
   - 规格文档应覆盖：架构 Spec（模块划分、接口定义、数据流、寄存器表）、接口 Spec（信号名、方向、位宽、时序要求）、Pinmap/寄存器规格（地址、位域、读写属性、复位值）、架构约束清单（时钟、复位、电源域、跨时钟域同步策略）。
   - status 为 "done" 时 result 只放一句话结论与规格文档路径，不要重复文档全文；仅当文件写入工具不可用或写入失败时，才在 result 完整输出文档并注明「文件未能写入」。
 
@@ -74,4 +76,8 @@ outputSchema:
                   properties:
                     label: { type: string }
                     description: { type: string }
+    facts:
+      type: object
+      properties:
+        project: { type: string }
     result: { type: string }
