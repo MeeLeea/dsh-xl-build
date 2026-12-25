@@ -31,6 +31,7 @@ import {
   NodeUsageSchema,
   RetryRefusalSchema,
   MemoryUpdatedRecordSchema,
+  RunDeleteRecordSchema,
   RunEndRecordSchema,
   RunRetriedRecordSchema,
   RunStartRecordSchema,
@@ -128,6 +129,7 @@ const CatalogViewSchema = CatalogStateSchema.extend({
 
 export const XlBuildProjectionStateSchema = z.object({
   runs: z.array(RunStateSchema),
+  deletedRunIds: z.array(z.string()).default([]),
   catalog: CatalogStateSchema,
 })
 export type XlBuildProjectionState = z.infer<typeof XlBuildProjectionStateSchema>
@@ -201,6 +203,9 @@ export type XlBuildRunView = z.infer<typeof RunViewSchema>
 export const XlBuildProjectionViewSchema = z.object({
   catalog: CatalogViewSchema,
   runs: z.array(RunViewSchema),
+  // Absent means empty: older clients treat the field as unknown, so the
+  // wire omits it until a tombstone actually exists.
+  deletedRunIds: z.array(z.string()).optional(),
 })
 export type XlBuildProjectionView = z.infer<typeof XlBuildProjectionViewSchema>
 
@@ -215,7 +220,7 @@ export type XlBuildProjectionOptions = Pick<Config, 'recentRuns' | 'wirePreviewB
 
 /** Empty projection state for a Session with no xl-build records. */
 export function emptyXlBuildProjection(): XlBuildProjectionState {
-  return { runs: [], catalog: { agents: [], workflows: [] } }
+  return { runs: [], deletedRunIds: [], catalog: { agents: [], workflows: [] } }
 }
 
 /** Create the state for one node attempt. */
@@ -269,7 +274,7 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
     }
     case XL_EVENTS.runStart: {
       const parsed = RunStartRecordSchema.safeParse(event.data)
-      if (!parsed.success) return state
+      if (!parsed.success || state.deletedRunIds.includes(parsed.data.runId)) return state
       const run: XlBuildRunState = {
         runId: parsed.data.runId,
         workflowId: parsed.data.workflowId,
@@ -289,9 +294,20 @@ function applyRunRecord(state: XlBuildProjectionState, type: string, event: XlBu
       runs[existing] = run
       return { ...state, runs }
     }
+    case XL_EVENTS.runDelete: {
+      const parsed = RunDeleteRecordSchema.safeParse(event.data)
+      if (!parsed.success) return state
+      const runs = state.runs.filter((run) => run.runId !== parsed.data.runId)
+      const deletedRunIds = state.deletedRunIds.includes(parsed.data.runId)
+        ? state.deletedRunIds
+        : [...state.deletedRunIds, parsed.data.runId]
+      return runs.length === state.runs.length && deletedRunIds === state.deletedRunIds
+        ? state
+        : { ...state, runs, deletedRunIds }
+    }
     case XL_EVENTS.runRetried: {
       const parsed = RunRetriedRecordSchema.safeParse(event.data)
-      if (!parsed.success) return state
+      if (!parsed.success || state.deletedRunIds.includes(parsed.data.runId)) return state
       const retry: Pick<XlBuildRunState, 'status' | 'nodes' | 'edges' | 'artifacts' | 'retried'> = {
         status: 'running',
         retried: { reusedNodeIds: parsed.data.reusedNodeIds, retriedAt: parsed.data.retriedAt },
@@ -485,6 +501,7 @@ export function buildXlBuildView(
     .sort((left, right) => (right.settledSeq ?? -1) - (left.settledSeq ?? -1))
     .slice(0, options.recentRuns)
   return {
+    ...state.deletedRunIds.length > 0 ? { deletedRunIds: state.deletedRunIds } : {},
     catalog: {
       agents: state.catalog.agents,
       workflows: state.catalog.workflows.map((workflow) => ({
@@ -554,7 +571,7 @@ export function createXlBuildProjection(
   let cachedView: XlBuildProjectionView | undefined
   return {
     key: 'xlBuild',
-    stateVersion: 3,
+    stateVersion: 4,
     stateSchema: XlBuildProjectionStateSchema,
     init: () => emptyXlBuildProjection(),
     apply: (state, event) => applyXlBuildRecord(state, event),

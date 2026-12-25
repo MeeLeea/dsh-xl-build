@@ -114,7 +114,29 @@ const RUN_END = (runId: string, seq: number): TestRecord => ({
   data: { version: 1, runId, outcome: 'completed', totalDurationMs: 900, artifacts: [] },
 })
 
+const RUN_DELETE = (runId: string, seq: number): TestRecord => ({
+  type: XL_EVENTS.runDelete,
+  seq,
+  data: { version: 1, runId },
+})
+
 describe('xlBuild projection fold', () => {
+  it('keeps deletion tombstones and never rebuilds a deleted run from later mirrors', () => {
+    const deleted = fold([RUN_START('r1', 1), RUN_END('r1', 2), RUN_DELETE('r1', 3)])
+    expect(deleted.runs).toEqual([])
+    expect(deleted.deletedRunIds).toEqual(['r1'])
+    expect(buildXlBuildView(deleted, OPTIONS)).toMatchObject({ runs: [], deletedRunIds: ['r1'] })
+    expect(applyXlBuildRecord(deleted, RUN_START('r1', 4))).toBe(deleted)
+    expect(applyXlBuildRecord(deleted, {
+      type: XL_EVENTS.runRetried,
+      seq: 5,
+      data: { version: 1, runId: 'r1', workflowId: 'release', workflowHash: 'abc123', inputs: {} },
+    })).toBe(deleted)
+    const unrelated = fold([RUN_START('other', 1), RUN_DELETE('r1', 2)])
+    expect(unrelated.runs.map((run) => run.runId)).toEqual(['other'])
+    expect(unrelated.deletedRunIds).toEqual(['r1'])
+  })
+
   it('carries node token usage into state and view and omits it for legacy records', () => {
     const usage = { uncachedInputTokens: 1200, cacheReadTokens: 340, cacheWriteTokens: 50, outputTokens: 560 }
     const state = fold([
@@ -402,7 +424,7 @@ describe('xlBuild projection unit', () => {
   it('starts empty and declares its key', () => {
     const definition = createXlBuildProjection(OPTIONS)
     expect(definition.key).toBe('xlBuild')
-    expect(definition.stateVersion).toBe(3)
+    expect(definition.stateVersion).toBe(4)
     const state = definition.init({} as never, 0)
     expect(buildXlBuildView(state, OPTIONS)).toEqual({ catalog: { agents: [], workflows: [] }, runs: [] })
   })

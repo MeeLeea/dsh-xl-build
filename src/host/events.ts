@@ -368,6 +368,13 @@ export const RunEndRecordSchema = z.object({
 })
 export type RunEndPayload = z.infer<typeof RunEndRecordSchema>
 
+/** Tombstone marking one settled run as permanently deleted from the run board. */
+export const RunDeleteRecordSchema = z.object({
+  version: z.literal(1),
+  runId: z.string(),
+})
+export type RunDeletePayload = z.infer<typeof RunDeleteRecordSchema>
+
 /**
  * A settled run re-opened by `/workflow retry`: the engine seeded itself from
  * the run's journal — completed node outputs and answered ask rounds — and
@@ -449,6 +456,7 @@ export const XL_EVENTS = {
   askWaiting: 'plugin:xl-build/ask-waiting',
   askSettled: 'plugin:xl-build/ask-settled',
   runEnd: 'plugin:xl-build/run-end',
+  runDelete: 'plugin:xl-build/run-delete',
   runRetried: 'plugin:xl-build/run-retried',
   memoryUpdated: 'plugin:xl-build/memory-updated',
 } as const
@@ -471,6 +479,7 @@ declare module '@deepseek-ai/dsh-session/types' {
     'plugin:xl-build/ask-waiting': AskWaitingPayload
     'plugin:xl-build/ask-settled': AskSettledPayload
     'plugin:xl-build/run-end': RunEndPayload
+    'plugin:xl-build/run-delete': RunDeletePayload
     'plugin:xl-build/run-retried': RunRetriedPayload
     'plugin:xl-build/memory-updated': MemoryUpdatedPayload
   }
@@ -495,6 +504,7 @@ export const XL_VERSIONED = {
   askWaiting: true,
   askSettled: true,
   runEnd: true,
+  runDelete: true,
   runRetried: true,
   memoryUpdated: true,
 } satisfies {

@@ -127,6 +127,9 @@ function digestJournal(lines: readonly string[]): JournalDigest | undefined {
     }
     const { name, payload } = record
     if (typeof name !== 'string' || typeof payload !== 'object' || payload === null) continue
+    // A deletion tombstone fails closed: even a partially removed directory
+    // must never be recovered back onto the run board.
+    if (name === XL_EVENTS.runDelete) return undefined
     if (name === XL_EVENTS.runStart || name === XL_EVENTS.runRetried) {
       openSegment(payload as Record<string, unknown>)
     } else if (name === XL_EVENTS.runEnd) {
@@ -154,6 +157,19 @@ function digestJournal(lines: readonly string[]): JournalDigest | undefined {
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(initiatorSessionId !== undefined ? { initiatorSessionId } : {}),
   }
+}
+
+/** Whether any parseable journal line permanently deletes this run. */
+function hasRunDelete(lines: readonly string[]): boolean {
+  for (const line of lines) {
+    if (line.trim() === '') continue
+    try {
+      if ((JSON.parse(line) as { name?: unknown }).name === XL_EVENTS.runDelete) return true
+    } catch {
+      // digestJournal owns torn-line tolerance; an unreadable line is not a tombstone.
+    }
+  }
+  return false
 }
 
 /** Read one journal and digest it; undefined when it is missing or has no open segment. */
@@ -204,7 +220,16 @@ export async function scanOrphanedRuns(
     // children are never settled out from under it.
     if (options?.isLive?.(topLevelRunId) === true) continue
     const topJournalPath = join(runsDir, topLevelRunId, JOURNAL_FILE)
-    const digest = await digestJournalFile(topJournalPath)
+    let topLines: string[]
+    try {
+      topLines = (await readFile(topJournalPath, 'utf8')).split('\n')
+    } catch {
+      // A missing/unreadable parent must fail closed: its deleted or partial
+      // directory must not be resurrected through a surviving child journal.
+      continue
+    }
+    if (hasRunDelete(topLines)) continue
+    const digest = digestJournal(topLines)
     if (digest !== undefined) push(topJournalPath, digest)
     // Nested runs root at subworkflows/<nodeId>/<childRunId>/journal.jsonl;
     // only the two nesting levels this engine writes are scanned.
@@ -277,7 +302,7 @@ function toSessionEvent(name: XlEventType, payload: XlRecordPayload, seq: number
  * contained by the caller; the journal remains the durable truth when this
  * pass cannot run.
  */
-async function mirrorToSession(
+export async function mirrorToSession(
   sessionId: string,
   records: readonly { name: XlEventType, payload: XlRecordPayload }[],
   sessions: SessionPersistenceFace,

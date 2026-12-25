@@ -150,6 +150,20 @@ describe('scanOrphanedRuns', () => {
     return journalPath
   }
 
+  it('never resurrects children when a parent is tombstoned or its journal was already removed', async () => {
+    const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
+    const deletedJournal = writeJournal(runsDir, 'deleted-parent', { settled: true })
+    writeFileSync(deletedJournal, journalLine(XL_EVENTS.runDelete, { version: 1, runId: 'deleted-parent' }), { flag: 'a' })
+    writeChildJournal(runsDir, 'deleted-parent', 'delegate', 'deleted-child')
+    mkdirSync(join(runsDir, 'partial-parent'), { recursive: true })
+    writeChildJournal(runsDir, 'partial-parent', 'delegate', 'partial-child')
+    writeJournal(runsDir, 'healthy-parent', { settled: true })
+    writeChildJournal(runsDir, 'healthy-parent', 'delegate', 'healthy-child')
+
+    const orphans = await scanOrphanedRuns(runsDir)
+    expect(orphans.map((orphan) => orphan.runId)).toEqual(['healthy-child'])
+  })
+
   it('scans nested subworkflow journals and settles an orphaned child as cancelled', async () => {
     const runsDir = mkdtempSync(join(tmpdir(), 'dsh-xl-build-recovery-'))
     // The parent settled; its child crashed. The child is still an orphan even

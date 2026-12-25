@@ -38,6 +38,7 @@ import { createRunArtifactStore } from './workflow/artifact-store.ts'
 import type { AgentAskAnswer } from './workflow/ask-protocol.ts'
 import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workflow/ask-protocol.ts'
 import { createBuiltInWorkflowCatalog, loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, type BuiltInWorkflowCatalog } from './workflow/builtins.ts'
+import { deleteRunRecord } from './workflow/deletion.ts'
 import type { WorkflowDocument } from './workflow/domain.ts'
 import type { AskRoundRequest, RunArtifactStore, WorkflowAnswerResult, WorkflowRecordSink, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
 import { NodeExecutionError } from './workflow/contracts.ts'
@@ -45,7 +46,7 @@ import { digestOf } from './workflow/journal.ts'
 import { createMemoryCurator, readMemory, runDigestText, type MemoryCurator } from './workflow/memory.ts'
 import { loadRetryPlan } from './workflow/retry-loader.ts'
 import { runNoticeText, runStartNoticeText } from './workflow/notice.ts'
-import { recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleOrphanedRun } from './workflow/recovery.ts'
+import { mirrorToSession, recoverOrphanedRuns as settleAllOrphanedRuns, scanOrphanedRuns, settleOrphanedRun } from './workflow/recovery.ts'
 import type { OrphanedRun, ProjectionCacheFace, SessionPersistenceFace } from './workflow/recovery.ts'
 import { startWorkflowRun } from './workflow/run.ts'
 import { createShellScriptExecutor } from './workflow/script-exec.ts'
@@ -207,6 +208,14 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
   // later orphan recovery, and a host restart starts the registry empty —
   // recovery then owns whatever the previous process left behind.
   const liveRuns = new Map<string, { readonly handle: WorkflowRunHandle, readonly runRootSessionId: string }>()
+  // Retry and deletion both change one run's durable identity. Serialize
+  // them so a retry cannot re-open a run between deletion's live check and rm.
+  let mutationTail: Promise<void> = Promise.resolve()
+  const serializeMutation = <T>(operation: () => Promise<T>): Promise<T> => {
+    const result = mutationTail.then(operation, operation)
+    mutationTail = result.then(() => undefined, () => undefined)
+    return result
+  }
   // Pending-ask registry: one entry per live ask round currently waiting for
   // the run initiator's user. The ask port below registers each round while
   // the user-questions waterfall card waits, so a chat reply in the
@@ -699,7 +708,7 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         runId: randomUUID(),
       })
     },
-    retryRun: async ({ runId }, initiator): Promise<WorkflowRetryResult> => {
+    retryRun: ({ runId }, initiator) => serializeMutation(async (): Promise<WorkflowRetryResult> => {
       /** Resolve the addressed run: exact id, then a unique prefix across every journaled run. */
       const resolveRun = (): { readonly kind: 'resolved', readonly runId: string }
         | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
@@ -755,8 +764,8 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         resume: plan.seed,
       })
       return { kind: 'retried', runId: launched.runId, reusedNodeIds: [...plan.seed.completed.keys()] }
-    },
-    stopRun: async ({ runId }): Promise<WorkflowStopResult> => {
+    }),
+    stopRun: ({ runId }): Promise<WorkflowStopResult> => serializeMutation(async (): Promise<WorkflowStopResult> => {
       const target = await resolveStopTarget(runId)
       if (target.kind === 'live') {
         target.handle.abort(new Error('run stopped through /workflow stop'))
@@ -768,7 +777,36 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       }
       if (target.kind === 'ambiguous') return { kind: 'ambiguous', candidates: target.candidates }
       return { kind: 'missing' }
-    },
+    }),
+    deleteRun: ({ runId }, initiator) => serializeMutation(() => deleteRunRecord({
+      runsDir,
+      runId,
+      initiatorSessionId: initiator.session.id,
+      isLive,
+      mirror: async (sessionId, resolvedRunId) => {
+        const payload = { version: 1 as const, runId: resolvedRunId }
+        const live = ctx.sessions.get(SessionId(sessionId))
+        if (live !== undefined) {
+          appendPluginRecord(live, XL_EVENTS.runDelete, payload)
+          await ctx.sessions.flush(live)
+          return
+        }
+        if (sessionPersistence === undefined) throw new Error(`session ${sessionId} is neither live nor available through persistence`)
+        try {
+          await mirrorToSession(
+            sessionId,
+            [{ name: XL_EVENTS.runDelete, payload }],
+            sessionPersistence,
+            projectionCache,
+          )
+        } catch (error) {
+          // A session already erased by the user has no projection left to
+          // resurrect. Other failures keep the directory for a safe retry.
+          if (error instanceof Error && error.name === 'SessionPersistenceNotFoundError') return
+          throw error
+        }
+      },
+    })),
     stopSessionRuns: (sessionId: string): readonly string[] => {
       const aborted: string[] = []
       for (const [runId, entry] of liveRuns) {
@@ -812,13 +850,13 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       }
       return answered
     },
-    recoverOrphanedRuns: async (): Promise<readonly string[]> => {
+    recoverOrphanedRuns: (): Promise<readonly string[]> => serializeMutation(async (): Promise<readonly string[]> => {
       const settled = await settleAllOrphanedRuns(runsDir, { isLive, sessions: sessionPersistence, projections: projectionCache, warn })
       if (settled.length > 0) {
         ctx.logger.warn(`xl-build recovery: settled ${settled.length} orphaned run(s) as cancelled: ${settled.join(', ')}`)
       }
       return settled
-    },
+    }),
   }
 }
 

@@ -407,6 +407,8 @@ export interface WorkflowRunRuntime {
    */
   retryRun(input: { readonly runId: string }, initiator: Agent): Promise<WorkflowRetryResult>
   stopRun(input: { readonly runId: string }): Promise<WorkflowStopResult>
+  /** Permanently delete one settled run's private records, leaving workspace files untouched. */
+  deleteRun(input: { readonly runId: string }, initiator: Agent): Promise<WorkflowDeleteResult>
   /**
    * Abort every live run whose run root owns `sessionId`.
    * @param sessionId - the run-root session (the initiating conversation) being stopped or archived.
@@ -446,6 +448,13 @@ export interface WorkflowRunRuntime {
 export type WorkflowStopResult =
   | { readonly kind: 'aborted', readonly runId: string }
   | { readonly kind: 'recovered', readonly runId: string }
+  | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
+  | { readonly kind: 'missing' }
+
+/** What '/workflow delete' did to the addressed run. */
+export type WorkflowDeleteResult =
+  | { readonly kind: 'deleted', readonly runId: string }
+  | { readonly kind: 'rejected', readonly reason: string }
   | { readonly kind: 'ambiguous', readonly candidates: readonly string[] }
   | { readonly kind: 'missing' }
 

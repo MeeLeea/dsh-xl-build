@@ -31,7 +31,7 @@ import { digestOf } from './journal.ts'
 import { readNodeOutputFile } from './node-output.ts'
 
 /** One appended journal line: its record name and raw payload. */
-interface JournalLine {
+export interface JournalLine {
   readonly name: string
   readonly payload: unknown
 }
@@ -41,7 +41,7 @@ interface JournalLine {
  * line by line, so a crash mid-append leaves one truncated line that carries
  * no state. Returns undefined when the journal is missing or unreadable.
  */
-function readJournalLines(journalPath: string): readonly JournalLine[] | undefined {
+export function readJournalLines(journalPath: string): readonly JournalLine[] | undefined {
   if (!existsSync(journalPath)) return undefined
   let raw: string
   try {
@@ -92,6 +92,9 @@ function readNodeManifestSummary(runsDir: string, runId: string, nodeId: string)
 export function loadRetryPlan(options: { readonly runsDir: string, readonly runId: string }): RetryLoadResult {
   const lines = readJournalLines(join(options.runsDir, options.runId, 'journal.jsonl'))
   if (lines === undefined) return { kind: 'missing' }
+  if (lines.some((line) => line.name === XL_EVENTS.runDelete)) {
+    return { kind: 'rejected', reason: `run "${options.runId}" was permanently deleted` }
+  }
 
   let runStart: { readonly workflowId: string, readonly workflowHash: string, readonly inputs: Record<string, unknown> } | undefined
   let lastOutcome: 'completed' | 'failed' | 'cancelled' | undefined

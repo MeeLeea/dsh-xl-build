@@ -17,7 +17,7 @@ import { loadWorkflowFile } from '../workflow/loaders.ts'
 import { toMermaid } from '../workflow/mermaid.ts'
 import { validateWorkflow } from '../workflow/validate.ts'
 import type { ValidateOptions, ValidationIssue } from '../workflow/validate.ts'
-import type { WorkflowAnswerResult, WorkflowRetryResult, WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
+import type { WorkflowAnswerResult, WorkflowDeleteResult, WorkflowRetryResult, WorkflowRunRuntime, WorkflowStopResult } from '../workflow/contracts.ts'
 
 /** Command name registered on `ctx.commands`. */
 export const WORKFLOW_COMMAND_NAME = 'workflow'
@@ -25,10 +25,10 @@ export const WORKFLOW_COMMAND_NAME = 'workflow'
 /** Usage text returned for an unknown subcommand, a missing argument, or a bad flag. */
 export const WORKFLOW_USAGE = 'usage: /workflow run <id> ["<target>"] [--input k=v]... [--self <nodeId>] '
   + '| /workflow list | /workflow validate <file> | /workflow export <id> --mermaid | /workflow stop <runId> '
-  + '| /workflow retry <runId> | /workflow answer <runId> "<answer tokens>"'
+  + '| /workflow retry <runId> | /workflow delete <runId> | /workflow answer <runId> "<answer tokens>"'
 
 /** Grammar half of the advertised input hint; the saved ids are appended per registration. */
-const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | retry <runId> | answer <runId> "<answers>"'
+const WORKFLOW_INPUT_GRAMMAR = 'run <id> ["<target>"] [--input k=v] [--self <nodeId>] | list | validate <file> | export <id> --mermaid | stop <runId> | retry <runId> | delete <runId> | answer <runId> "<answers>"'
 
 /** One parsed `/workflow` invocation. */
 export type WorkflowCommand =
@@ -45,6 +45,7 @@ export type WorkflowCommand =
   | { readonly kind: 'export', readonly id: string, readonly format: 'mermaid' }
   | { readonly kind: 'stop', readonly runId: string }
   | { readonly kind: 'retry', readonly runId: string }
+  | { readonly kind: 'delete', readonly runId: string }
   | { readonly kind: 'answer', readonly runId: string, readonly answerTokens: readonly string[] }
   | { readonly kind: 'usage', readonly text: string }
 
@@ -150,6 +151,15 @@ function parseRetry(tokens: readonly string[]): WorkflowCommand {
   return { kind: 'retry', runId }
 }
 
+/** Parse permanent deletion: exactly one run id or unique prefix. */
+function parseDelete(tokens: readonly string[]): WorkflowCommand {
+  const [runId, ...extra] = tokens
+  if (runId === undefined || runId === '') return usage('delete requires a run id')
+  if (runId.startsWith('--')) return usage(`unknown option "${runId}" for delete`)
+  if (extra.length > 0) return usage('delete expects one run id only')
+  return { kind: 'delete', runId }
+}
+
 /**
  * Parse the `answer` subcommand: one run id (a unique prefix is fine) plus the
  * answer tokens. Answer tokens keep the raw tokenization (quotes already
@@ -198,6 +208,8 @@ export function parseCommand(rawInput: string): WorkflowCommand {
       return parseStop(rest)
     case 'retry':
       return parseRetry(rest)
+    case 'delete':
+      return parseDelete(rest)
     case 'answer':
       return parseAnswer(rest)
     case undefined:
@@ -510,6 +522,30 @@ export async function runWorkflowCommand(
       }
       return { kind: 'success', text: toMermaid(document) }
     }
+    case 'delete': {
+      if (options.runtime === undefined) {
+        return { kind: 'error', text: `/${WORKFLOW_COMMAND_NAME} delete is not available; the workflow runtime is missing.` }
+      }
+      if (initiator === undefined) {
+        return { kind: 'error', text: `/${WORKFLOW_COMMAND_NAME} delete needs the initiating session to mirror the deletion tombstone.` }
+      }
+      let result: WorkflowDeleteResult
+      try {
+        result = await options.runtime.deleteRun({ runId: command.runId }, initiator)
+      } catch (error) {
+        return { kind: 'error', text: `deleting run "${command.runId}" failed: ${(error as Error).message}` }
+      }
+      switch (result.kind) {
+        case 'deleted':
+          return { kind: 'success', text: `deleted run ${result.runId} private records; its session and workspace files were kept` }
+        case 'rejected':
+          return { kind: 'error', text: `cannot delete: ${result.reason}` }
+        case 'ambiguous':
+          return { kind: 'error', text: `run id prefix is ambiguous: ${result.candidates.join(', ')}` }
+        case 'missing':
+          return { kind: 'error', text: `no journaled run matches "${command.runId}"` }
+      }
+    }
     case 'stop': {
       if (options.runtime === undefined) {
         return {
@@ -548,7 +584,7 @@ export async function runWorkflowCommand(
 export function createWorkflowCommand(options: WorkflowCommandOptions): CommandDefinition {
   return {
     name: WORKFLOW_COMMAND_NAME,
-    description: 'List, validate, run, stop, retry, answer, or export saved xl-build workflows.',
+    description: 'List, validate, run, stop, retry, delete, answer, or export saved xl-build workflows.',
     input: { hint: workflowInputHint(options) },
     handler: async (invocation) => runWorkflowCommand(invocation.rawInput, options, invocation.agent),
   }
