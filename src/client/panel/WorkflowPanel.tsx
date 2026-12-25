@@ -109,8 +109,8 @@ export interface XlBuildInjected {
   readonly sessions: ISessions
   /** Workspaces face, when the host provides one; it scopes the column's session picker. */
   readonly workspaces: WorkspacesFace | undefined
-  /** Archives (deletes) one legacy run's separate run-root session, stopping its live work. */
-  readonly archiveRunSession: (sessionId: SessionId) => Promise<void>
+  /** Executes a workflow command in the session that owns the run. */
+  readonly runCommand: (sessionId: SessionId, line: string) => Promise<void>
 }
 
 /** Props the host passes to the panel component. */
@@ -231,15 +231,15 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
     setSelectedNodeId(undefined)
   }
 
-  // Deletion resolves the run's owner session through the wire's owner map
-  // — a legacy run's separate run-root, or the initiating conversation
-  // itself for a run rooted in it — and hands it to the injected archive
-  // command; refusal bubbles to the delete control's inline alert.
-  const deleteRun = async (runId: string): Promise<void> => {
+  // Stop and deletion are separate host commands. Neither archives the owner
+  // session, and deletion never implicitly stops active work.
+  const runCommand = async (runId: string, action: 'stop' | 'delete'): Promise<void> => {
     const owner = wire.runOwners?.get(runId)
-    if (owner === undefined) throw new Error(t('deleteRunNoOwner'))
-    await props.archiveRunSession(owner)
+    if (owner === undefined) throw new Error(t('runCommandNoOwner'))
+    await props.runCommand(owner, `/workflow ${action} ${runId}`)
   }
+  const stopRun = async (runId: string): Promise<void> => runCommand(runId, 'stop')
+  const deleteRun = async (runId: string): Promise<void> => runCommand(runId, 'delete')
 
   // An artifact link opens the file in the panel's artifact column. The
   // address names the Session whose workspace holds the file; an address
@@ -350,7 +350,7 @@ export function WorkflowPanel(props: WorkflowPanelProps): ReactNode {
                           graphZoom={graphZoom}
                           onGraphZoomChange={setGraphZoom}
                           openArtifact={openArtifact}
-                          runOwners={wire.runOwners}
+                          onStopRun={stopRun}
                           onDeleteRun={deleteRun}
                         />
                         ))}

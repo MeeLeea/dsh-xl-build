@@ -214,10 +214,14 @@ function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undef
       return mergeWire
     }
     const seen = new Set<string>()
+    const deletedRunIds = new Set(views.flatMap((view) => view.deletedRunIds ?? []))
     const runs: XlBuildView['runs'] = []
     const indexOf = new Map<string, number>()
     for (const view of views) {
       for (const run of view.runs) {
+        // One mirrored session may still be stale. A tombstone from any
+        // carrier wins over every copy instead of letting that mirror revive it.
+        if (deletedRunIds.has(run.runId)) continue
         if (seen.has(run.runId)) {
           // Between copies of one run, a settled fold outranks a running one.
           // The engine mirrors the record stream to the initiating
@@ -251,7 +255,14 @@ function createWireSource(ctx: ClientContext, workspaces: WorkspacesFace | undef
     if (catalogSource === undefined) return { view: undefined }
     mergeInputs = views
     mergeArchived = archived
-    mergeWire = { view: { catalog: catalogSource.catalog, runs }, runOwners: owners }
+    mergeWire = {
+      view: {
+        catalog: catalogSource.catalog,
+        runs,
+        ...deletedRunIds.size > 0 ? { deletedRunIds: [...deletedRunIds] } : {},
+      },
+      runOwners: owners,
+    }
     return mergeWire
   }
 
@@ -446,15 +457,16 @@ function registerUi(ctx: ClientContext): void {
       // scopes the picker to the bound session's workspace.
       sessions: ctx.sessions,
       workspaces,
-      // Deletion is archiving: the durable archive set hides the run's owner
-      // session (and the run itself through the wire's owner filter) while
-      // stopping any work it still has in flight — the owner is a legacy
-      // run's separate run-root or the conversation that roots the run.
-      archiveRunSession: (sessionId: SessionId) => {
-        if (workspaces?.archiveSession === undefined) {
-          return Promise.reject(new Error('xl-build: workspaces service is unavailable'))
-        }
-        return workspaces.archiveSession(sessionId, { stopActivity: true })
+      // The panel uses the owning session's real slash-command path, so stop
+      // and delete share the CLI semantics and never archive that session.
+      runCommand: async (sessionId: SessionId, line: string) => {
+        // The same retained binding the ask submitter rides: a detached
+        // session cannot carry the admission at all.
+        const binding = ctx.sessions.binding(sessionId)
+        if (binding === undefined) throw new Error(`xl-build: session ${sessionId} has no live binding`)
+        const result = await binding.session.command(line)
+        if (!result.ok) throw new Error(result.error.message)
+        if (!result.value.matched) throw new Error(`xl-build: command did not match a host handler: ${line}`)
       },
     }) satisfies XlBuildInjected,
   }, WorkflowPanel))

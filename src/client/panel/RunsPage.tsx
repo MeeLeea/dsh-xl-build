@@ -2,7 +2,7 @@
  * Runs page: the run history table as a dropdown window — a header toggle
  * (title, run count, chevron) over a hairline rule, pinned above a sliding
  * window that scrolls inside itself with the column head pinned, one row per
- * run with a copy icon beside its id, a two-step session delete, and
+ * run with a copy icon beside its id, independent stop and record-delete actions, and
  * click-to-select through a full-row overlay button — the cell grid rides
  * above it, so no button nests inside another. The workflow and
  * status column heads double as filter dropdowns — their column-name option
@@ -24,7 +24,6 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
-import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { layoutWorkflow, type LayoutEdgeInput, type LayoutNodeInput } from '../graph/layout.ts'
 import { WorkflowGraph, type GraphEdgeState, type GraphNodeStatus } from '../graph/render.tsx'
 import { STATUS_KEYS } from '../status.ts'
@@ -35,6 +34,7 @@ import { EmptyState } from './EmptyState.tsx'
 import { NodeDetail } from './NodeDetail.tsx'
 import { RunBoard } from './RunBoard.tsx'
 import { RunDeleteControl } from './RunDeleteControl.tsx'
+import { RunStopControl } from './RunStopControl.tsx'
 import { RunStatus, askWaitingOf } from './RunStatus.tsx'
 import { RunTimeline } from './RunTimeline.tsx'
 import { GRAPH_WINDOW_DEFAULT_HEIGHT, GRAPH_WINDOW_MAX_HEIGHT, GRAPH_WINDOW_MIN_HEIGHT } from './graphWindow.ts'
@@ -78,9 +78,9 @@ export type RunsPageProps =
     readonly onGraphZoomChange: (zoom: number) => void
     /** Opens a `dsh-resource://file` artifact address in the right Sidebar. */
     readonly openArtifact: (address: string) => void
-    /** Run id to run-root session id, when the wire resolved owners. */
-    readonly runOwners: ReadonlyMap<string, SessionId> | undefined
-    /** Archives one run's separate run-root session; rejects on host refusal. */
+    /** Stops one active run without deleting its records. */
+    readonly onStopRun: (runId: string) => Promise<void>
+    /** Permanently deletes one settled run's private records. */
     readonly onDeleteRun: (runId: string) => Promise<void>
   }
 
@@ -151,22 +151,6 @@ function artifactCountOf(run: XlBuildRunView): number {
     for (const artifact of node.artifacts) seen.add(artifact.id)
   }
   return seen.size
-}
-
-/**
- * The session a run's delete control archives. Deletion is archiving, and
- * the wire's owner map names the session that owns the run's journal: a
- * legacy run's separate run-root session, or the initiating conversation
- * itself for a run rooted in it — the conversation IS that run's session,
- * so its row deletes by archiving that conversation, stopping any run still
- * in flight. A run the wire cannot attribute keeps no control rather than
- * deleting the wrong session.
- * @param runId - the run whose owner session the control archives.
- * @param owners - run id to owner session id, from the wire.
- * @returns the session the delete control may archive.
- */
-function deletableOwnerOf(runId: string, owners: ReadonlyMap<string, SessionId> | undefined): SessionId | undefined {
-  return owners?.get(runId)
 }
 
 /**
@@ -337,12 +321,9 @@ export function RunsPage(props: RunsPageProps): ReactNode {
                   <span className={`${css.runCell} ${css.runCellNum}`}>{t('artifactsCount', { count: artifactCountOf(candidate) })}</span>
                 </div>
                 <div className={css.sessionAction}>
-                  <RunDeleteControl
-                    runId={candidate.runId}
-                    ownerSessionId={deletableOwnerOf(candidate.runId, props.runOwners)}
-                    onArchive={props.onDeleteRun}
-                    t={t}
-                  />
+                  {candidate.status === 'running'
+                    ? <RunStopControl runId={candidate.runId} onStop={props.onStopRun} t={t} />
+                    : <RunDeleteControl runId={candidate.runId} onDelete={props.onDeleteRun} t={t} />}
                 </div>
               </li>
             ))}

@@ -158,7 +158,21 @@ const LIST_WITH_STALE_MIRROR = {
     'session-run-root': { values: { xlBuild: SETTLED_RUN_ROOT_VIEW }, state: 'idle', error: null },
   },
 }
-type ListState = typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN | typeof LIST_WITH_TAGGED_MIRROR | typeof LIST_WITH_STALE_MIRROR
+const TOMBSTONED_VIEW = {
+  catalog: { agents: [], workflows: [] },
+  runs: [],
+  deletedRunIds: ['run-done'],
+}
+const LIST_WITH_DELETED_MIRROR = {
+  ids: ['session-stale', 'session-tombstone'],
+  byId: { 'session-stale': { updatedAt: 4, blank: false }, 'session-tombstone': { updatedAt: 3, blank: false } },
+  phase: 'ready',
+  projectionsBySession: {
+    'session-stale': { values: { xlBuild: CACHED_RUN }, state: 'idle', error: null },
+    'session-tombstone': { values: { xlBuild: TOMBSTONED_VIEW }, state: 'idle', error: null },
+  },
+}
+type ListState = typeof LIST_STATE | typeof LIST_WITH_CACHED_RUN | typeof LIST_WITH_TAGGED_MIRROR | typeof LIST_WITH_STALE_MIRROR | typeof LIST_WITH_DELETED_MIRROR
 
 /** Minimal session wire face: one retained session whose `xlBuild` projection is published. */
 class FakeSessions extends Service {
@@ -210,6 +224,7 @@ class FakeSessions extends Service {
       },
     }
   }
+
 
   /** Retain calls the face saw, recorded so specs can assert sources and releases. */
   readonly retainCalls: { target: string, source: string, facets: Record<string, boolean> | undefined, released: boolean }[] = []
@@ -506,6 +521,11 @@ it('registers the main panel and the sidebar row, and withdraws both on disposal
     expect(sessions.retainCalls.at(-1)).toMatchObject({ target: 'session-1', source: 'xlBuildArtifact', facets: undefined })
     retained.release()
     expect(sessions.retainCalls.at(-1)?.released).toBe(true)
+    await face.runCommand('session-1', '/workflow stop run-1')
+    expect(sessions.commandCalls).toContain('/workflow stop run-1')
+    sessions.commandMatched = false
+    await expect(face.runCommand('session-1', '/workflow delete run-1')).rejects.toThrow('did not match a host handler')
+    sessions.commandMatched = true
     // The chat column's retention goes straight through the sessions face,
     // tagged with the xl-build conversation source and holding the conversation
     // facet (without it the client never folds the session's history into the
@@ -624,9 +644,10 @@ it('attributes legacy runs to their unique carrier session and drops them once a
     expect(face.wire.getSnapshot().view?.runs).toEqual([])
     expect([...(face.wire.getSnapshot().runOwners ?? [])]).toEqual([['run-done', 'session-run']])
 
-    // The panel face forwards the archive command with stopActivity.
-    await face.archiveRunSession('session-run')
-    expect(workspaces.archiveCalls).toEqual([{ sessionId: 'session-run', options: { stopActivity: true } }])
+    // Permanent deletion is a workflow command; it does not archive a session.
+    await face.runCommand('session-1', '/workflow delete run-done')
+    expect(sessions.commandCalls).toContain('/workflow delete run-done')
+    expect(workspaces.archiveCalls).toEqual([])
   } finally {
     await fiber.dispose()
   }
@@ -734,6 +755,31 @@ it('maps tagged runs by their recorded session id and drops them once that sessi
     // Archiving the tagged owner hides the run even though both carriers stay live.
     workspaces.publishArchived(['session-run-root'])
     expect(face.wire.getSnapshot().view?.runs).toEqual([])
+  } finally {
+    await fiber.dispose()
+  }
+  await ctx.fiber.dispose()
+})
+
+it('unions deletion tombstones before filtering stale mirrors from other sessions', async () => {
+  const ctx = new Context()
+  new FakeLocale(ctx)
+  const sessions = new FakeSessions(ctx)
+  new FakeWorkspaces(ctx)
+  const slots = new FakeSlots(ctx)
+  new FakeInputTriggers(ctx)
+  new FakeUiConversation(ctx)
+  new FakeSidebarRight(ctx)
+  new FakeRemote(ctx)
+  new FakeResources(ctx)
+  const fiber = ctx.plugin({ inject: [...inject], apply: (pluginCtx) => mountClient(pluginCtx) })
+  await fiber
+  try {
+    const panel = slots.entries('main').find((entry) => entry.component === WorkflowPanel)
+    const face = panel?.inject?.() as XlBuildInjected
+    sessions.publishList(LIST_WITH_DELETED_MIRROR)
+    expect(face.wire.getSnapshot().view?.runs).toEqual([])
+    expect(face.wire.getSnapshot().view?.deletedRunIds).toEqual(['run-done'])
   } finally {
     await fiber.dispose()
   }

@@ -168,6 +168,8 @@ const EMPTY_CATALOG: XlBuildView['catalog'] = { agents: [], workflows: [] }
 export const XlBuildViewSchema = z.object({
   catalog: CatalogSchema,
   runs: z.array(RunViewSchema),
+  /** Optional while an older host bundle is still serving the panel. */
+  deletedRunIds: z.array(z.string()).optional(),
 })
 
 /**
@@ -189,7 +191,14 @@ export function parseXlBuildView(value: unknown): XlBuildView | undefined {
       if (result.success) runs.push(result.data)
     }
   }
-  return { catalog: catalogResult.success ? catalogResult.data : EMPTY_CATALOG, runs }
+  const deletedRunIds = Array.isArray(value.deletedRunIds)
+    ? value.deletedRunIds.filter((runId): runId is string => typeof runId === 'string')
+    : undefined
+  return {
+    catalog: catalogResult.success ? catalogResult.data : EMPTY_CATALOG,
+    runs,
+    ...deletedRunIds !== undefined ? { deletedRunIds } : {},
+  }
 }
 
 /**

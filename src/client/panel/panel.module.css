@@ -1390,6 +1390,7 @@
   justify-content: flex-end;
   flex: none;
   min-width: 112px;
+  gap: 4px;
 }
 
 /* Two-step delete: an inline action cell that grows a confirmation pair. */
