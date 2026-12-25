@@ -1,6 +1,6 @@
 # 智能体定义目录
 
-一个 `*.yml` / `*.yaml` / `*.json` 文件定义一个子智能体。插件启动时同步扫描一次，运行期间监视目录并以 150 ms 防抖热重载，保存即生效。
+一个 `*.yml` / `*.yaml` / `*.json` 文件定义一个子智能体。插件启动时同步扫描一次，运行期间监视用户目录与包内内置目录并以 150 ms 防抖热重载，保存即生效。
 
 本目录随包分发，装的是**内置定义**：`memory-curator.yml`（workflow 长期记忆整理）、`manager.yml`（拆解目标并派发给 worker/reviewer）、`worker.yml`（单任务实现）、`reviewer.yml`（只读评审）、`scripting-engineer.yml`（自动化脚本）、`architect.yml`（架构规格输出 `doc/arch_spec.md`，关键决策点经 ask 向用户提问）、`rtl-designer.yml`（RTL 编码 `src/*.v` + `scripts/syn_filelist.f`）、`rtl-verification.yml`（Vivado Xsim 验证 `test/` + `scripts/*.tcl`）、`cmodel-orchestrator.yml`（CModel 流程编排与 ask 中转）、`cmodel-designer.yml`（CModel 设计）、`cmodel-implementer.yml`（CModel 代码落地任务指定的工程目录 + 设计文档归档 `doc/`）、`cmodel-builder.yml`（构建运行 `<工程目录>/build/`，报告与仿真输出归档 `doc/`）、`cmodel-reviewer.yml`（QA 终局核验，评审结论归档 `doc/`）、`cmodel-packer.yml`（打包 `pack/`，清单归档 `doc/`）。自定义 agent 请写到**用户目录**：`<dsh 启动目录>/agents`，不要直接改包内目录。
 
@@ -59,9 +59,9 @@ timeoutMs: 900000
 - **重复 id**：同一目录里后读到的文件被判 `invalid`（错误信息指明先在哪个文件定义）。
 - **占位符至多一次**：`prompt` 里出现两个及以上 `{{agent.convention}}` 判 `invalid`（`prompt may contain {{agent.convention}} at most once`）。
 - **用户覆盖内置**：用户目录中与内置定义同 `id` 的项会覆盖内置项；其余内置项保留。
-- **内置文件更严格**：包内 `agents/` 的文件若损坏会让插件加载直接失败，因为那是打包错误而不是用户数据。
-- **内置目录不热重载**：包内定义只在插件加载时读取一次（用户目录才被监视），改完需重启 `dsh` 才生效。
-- **热重载粒度**：已开始的运行保留它启动时捕获的 `AgentSpec`，改文件只影响之后启动的激活。
+- **内置文件更严格**：包内 `agents/` 的文件若在插件加载时损坏会让加载直接失败，因为那是打包错误而不是用户数据；加载后损坏的内置编辑保留上一份内置快照并通过日志上报，修复保存后下次重载恢复。
+- **两个目录都热重载**：用户目录与包内 `agents/` 均被监视，内置快照整份替换，坏编辑不会只摘掉单个定义。
+- **热重载粒度**：编辑在下一次节点执行或激活解析时生效；已在执行的节点保留它启动时解析到的 `AgentSpec`。
 
 ## 定义之后如何被使用
 

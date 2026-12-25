@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildCatalog, catalogFingerprint, createCatalogPublisher, createCatalogSeeder } from '../src/host/catalog.ts'
+import { buildCatalog, catalogFingerprint, catalogSourceFingerprint, createCatalogPublisher, createCatalogSeeder } from '../src/host/catalog.ts'
+import { createBuiltInWorkflowCatalog } from '../src/host/workflow/builtins.ts'
 import { toMermaid } from '../src/host/workflow/mermaid.ts'
 import type { AgentRegistryEntry } from '../src/host/agents/registry.ts'
 import type { CatalogPayload } from '../src/host/events.ts'
@@ -37,6 +38,19 @@ const RELEASE_YAML = [
   'schemaVersion: 1',
   'id: release',
   'name: Release',
+  'entry: start',
+  'nodes:',
+  '  - kind: note',
+  '    id: start',
+  '    text: x',
+  'edges: []',
+].join('\n')
+
+/** One valid built-in workflow document written by the live-source tests. */
+const SHIPPED_WORKFLOW_YAML = [
+  'schemaVersion: 1',
+  'id: shipped',
+  'name: Shipped',
   'entry: start',
   'nodes:',
   '  - kind: note',
@@ -234,6 +248,54 @@ describe('catalog publisher', () => {
     publisher.ensure({}, append)
     publisher.ensure({}, append)
     expect(written).toHaveLength(2)
+  })
+
+  it('moves the source fingerprint when a built-in workflow directory changes', () => {
+    const builtInDir = workflowsDir()
+    writeFileSync(join(builtInDir, 'shipped.yml'), SHIPPED_WORKFLOW_YAML)
+    const deps = { registry: registryOf([VALID]), workflowsDir: workflowsDir(), builtInWorkflowsDir: builtInDir }
+    const first = catalogSourceFingerprint(deps)
+    writeFileSync(join(builtInDir, 'shipped.yml'), SHIPPED_WORKFLOW_YAML.replace('Shipped', 'Shipped v2'))
+    expect(catalogSourceFingerprint(deps)).not.toBe(first)
+  })
+
+  it('refreshes a live built-in workflow source and republishes only on content change', () => {
+    const builtInDir = workflowsDir()
+    writeFileSync(join(builtInDir, 'shipped.yml'), SHIPPED_WORKFLOW_YAML)
+    const errors: string[] = []
+    const builtInWorkflows = createBuiltInWorkflowCatalog(builtInDir, {
+      watch: false,
+      onError: (message) => { errors.push(message) },
+    })
+    try {
+      const publisher = createCatalogPublisher({
+        registry: registryOf([VALID]),
+        workflowsDir: workflowsDir(),
+        builtInWorkflows,
+      })
+      const session = {}
+      const written: CatalogPayload[] = []
+      const append = (catalog: CatalogPayload): void => { written.push(catalog) }
+      const names = () => written.at(-1)?.workflows.map((workflow) => workflow.name)
+
+      publisher.ensure(session, append)
+      expect(written).toHaveLength(1)
+      expect(names()).toEqual(['Shipped'])
+
+      writeFileSync(join(builtInDir, 'shipped.yml'), SHIPPED_WORKFLOW_YAML.replace('Shipped', 'Shipped v2'))
+      publisher.ensure(session, append)
+      expect(written).toHaveLength(2)
+      expect(names()).toEqual(['Shipped v2'])
+
+      writeFileSync(join(builtInDir, 'shipped.yml'), 'schemaVersion: 1\nid: broken\nname: Broken\n')
+      publisher.ensure(session, append)
+      expect(errors).toHaveLength(1)
+      expect(written).toHaveLength(2)
+      expect(names()).toEqual(['Shipped v2'])
+    } finally {
+      builtInWorkflows.dispose()
+      rmSync(builtInDir, { recursive: true, force: true })
+    }
   })
 })
 

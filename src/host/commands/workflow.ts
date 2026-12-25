@@ -11,6 +11,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandDefinition, CommandResult } from '@deepseek-ai/dsh-commands'
 import type { WorkflowDocument } from '../workflow/domain.ts'
 import { loadMergedWorkflowCatalog } from '../workflow/builtins.ts'
+import type { BuiltInWorkflowCatalog, MergedWorkflowCatalog } from '../workflow/builtins.ts'
 import { resolveRunInputs } from '../workflow/execute.ts'
 import { loadWorkflowFile } from '../workflow/loaders.ts'
 import { toMermaid } from '../workflow/mermaid.ts'
@@ -257,6 +258,8 @@ export interface WorkflowCommandOptions {
   readonly workflowsDir: string
   /** Shipped workflow directory merged under `workflowsDir`; absent when the package ships none. */
   readonly builtInWorkflowsDir?: string
+  /** Live shipped workflow catalog merged under `workflowsDir`; refreshed at each command. */
+  readonly builtInWorkflows?: BuiltInWorkflowCatalog
   /** Base for a relative `validate` path; defaults to the process directory. */
   readonly cwd?: string
   /**
@@ -287,12 +290,22 @@ function withWarnings(text: string, warnings: readonly ValidationIssue[]): strin
   return `${text}\nWarnings:\n${warnings.map((issue) => `${issue.rule}: ${issue.message}`).join('\n')}`
 }
 
+/** Merge the user workflow directory with the shipped catalog, live or directory-backed. */
+function mergedWorkflowCatalog(options: WorkflowCommandOptions): MergedWorkflowCatalog {
+  return loadMergedWorkflowCatalog(options.workflowsDir, options.builtInWorkflows ?? options.builtInWorkflowsDir)
+}
+
+/** Whether a shipped catalog is configured, for the miss message. */
+function hasBuiltInCatalog(options: WorkflowCommandOptions): boolean {
+  return options.builtInWorkflows !== undefined || options.builtInWorkflowsDir !== undefined
+}
+
 /**
  * The saved, valid document with one id, or `undefined` when no valid file
  * defines it — the user directory is scanned first, then the shipped one.
  */
 function findSavedWorkflow(options: WorkflowCommandOptions, id: string): WorkflowDocument | undefined {
-  const { entries } = loadMergedWorkflowCatalog(options.workflowsDir, options.builtInWorkflowsDir)
+  const { entries } = mergedWorkflowCatalog(options)
   const entry = entries.find((candidate) => candidate.status === 'valid' && candidate.document.id === id)
   return entry?.status === 'valid' ? entry.document : undefined
 }
@@ -305,7 +318,7 @@ function findSavedWorkflow(options: WorkflowCommandOptions, id: string): Workflo
  * @returns each runnable workflow id exactly once.
  */
 function savedWorkflowIds(options: WorkflowCommandOptions): readonly string[] {
-  const { entries } = loadMergedWorkflowCatalog(options.workflowsDir, options.builtInWorkflowsDir)
+  const { entries } = mergedWorkflowCatalog(options)
   const seen = new Set<string>()
   const ids: string[] = []
   for (const entry of entries) {
@@ -345,11 +358,12 @@ export async function runWorkflowCommand(
   initiator?: Agent,
 ): Promise<CommandResult> {
   const command = parseCommand(rawInput)
+  options.builtInWorkflows?.refresh()
   switch (command.kind) {
     case 'usage':
       return { kind: 'error', text: command.text }
     case 'list': {
-      const { entries, builtInIds } = loadMergedWorkflowCatalog(options.workflowsDir, options.builtInWorkflowsDir)
+      const { entries, builtInIds } = mergedWorkflowCatalog(options)
       if (entries.length === 0) return { kind: 'success', text: 'No workflows are saved.' }
       const lines = entries.map((entry) => {
         if (entry.status !== 'valid') return `- ${entry.file}: invalid — ${entry.error}`
@@ -392,7 +406,7 @@ export async function runWorkflowCommand(
       }
       const document = findSavedWorkflow(options, command.id)
       if (document === undefined) {
-        return { kind: 'error', text: `workflow "${command.id}" is not saved in ${options.workflowsDir}${options.builtInWorkflowsDir !== undefined ? ' or shipped with the plugin' : ''}` }
+        return { kind: 'error', text: `workflow "${command.id}" is not saved in ${options.workflowsDir}${hasBuiltInCatalog(options) ? ' or shipped with the plugin' : ''}` }
       }
       const issues = validateWorkflow(document, validationOptions(options))
       const errors = issues.filter((issue) => issue.severity === 'error')
@@ -492,7 +506,7 @@ export async function runWorkflowCommand(
     case 'export': {
       const document = findSavedWorkflow(options, command.id)
       if (document === undefined) {
-        return { kind: 'error', text: `workflow "${command.id}" is not saved in ${options.workflowsDir}${options.builtInWorkflowsDir !== undefined ? ' or shipped with the plugin' : ''}` }
+        return { kind: 'error', text: `workflow "${command.id}" is not saved in ${options.workflowsDir}${hasBuiltInCatalog(options) ? ' or shipped with the plugin' : ''}` }
       }
       return { kind: 'success', text: toMermaid(document) }
     }

@@ -2,9 +2,11 @@
  * Agent definition directory: synchronous scan, hot reload, and the single
  * resolution entry point shared by tools, commands, and `@` mentions.
  *
- * A broken file only marks its own entry `invalid` and keeps a readable error;
- * it never blocks the other definitions. Reload replaces the registry snapshot,
- * so a run that already started keeps the `AgentSpec` object it captured.
+ * Both the user and the shipped built-in directory are watched; edits reach
+ * the next node execution (or delegation) without a restart. A broken user
+ * file only marks its own entry `invalid` and keeps a readable error; a broken
+ * built-in edit keeps the previous built-in snapshot and reports through
+ * `onError`. A node keeps the `AgentSpec` it resolved when it started.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, watch } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
@@ -190,21 +192,53 @@ export function createAgentRegistry(
   onError?: (message: string) => void,
 ): AgentRegistry {
   const dir = resolve(process.cwd(), config.agentsDir)
+  const builtInDir = builtIn?.dir
   mkdirSync(dir, { recursive: true })
 
-  const builtInEntries = builtIn === undefined ? [] : (() => {
-    const loaded = loadAgentDirectory(builtIn.dir, 'builtIn')
+  let builtInEntries: AgentRegistryEntry[] = builtInDir === undefined ? [] : (() => {
+    const loaded = loadAgentDirectory(builtInDir, 'builtIn')
     const broken = loaded.find((entry) => entry.status === 'invalid')
     if (broken !== undefined) throw new Error(`built-in agent definition is invalid: ${broken.error}`)
     return loaded
   })()
+  // A broken built-in edit keeps the whole previous built-in snapshot: the
+  // shipped directory is a coherent set, not a per-file user catalog. Repeats
+  // of the same diagnosis are reported once.
+  let lastBuiltInError: string | undefined
+  const reloadBuiltIn = (): AgentRegistryEntry[] => {
+    if (builtInDir === undefined) return builtInEntries
+    try {
+      const loaded = loadAgentDirectory(builtInDir, 'builtIn')
+      const broken = loaded.find((entry) => entry.status === 'invalid')
+      if (broken !== undefined) {
+        const message = `built-in agent directory keeps its previous snapshot: ${broken.error}`
+        if (lastBuiltInError !== message) {
+          lastBuiltInError = message
+          onError?.(message)
+        }
+        return builtInEntries
+      }
+      lastBuiltInError = undefined
+      return loaded
+    } catch (error) {
+      const message = `built-in agent directory reload failed: ${describe(error)}`
+      if (lastBuiltInError !== message) {
+        lastBuiltInError = message
+        onError?.(message)
+      }
+      return builtInEntries
+    }
+  }
   let entries = mergeBuiltIn(loadAgentDirectory(dir, 'user'), builtInEntries)
   const listeners = new Set<() => void>()
   let timer: ReturnType<typeof setTimeout> | undefined
   const reload = (): void => {
     let next: AgentRegistryEntry[]
     try {
-    next = mergeBuiltIn(loadAgentDirectory(dir, 'user'), builtInEntries)
+    const userEntries = loadAgentDirectory(dir, 'user')
+    const nextBuiltIn = reloadBuiltIn()
+    if (nextBuiltIn !== builtInEntries) builtInEntries = nextBuiltIn
+    next = mergeBuiltIn(userEntries, nextBuiltIn)
     } catch (error) {
       // Reload runs from a debounce timer and a watcher error handler, so a
       // rethrow here would escape as an uncaught exception. Keep the previous
@@ -224,17 +258,27 @@ export function createAgentRegistry(
   }
 
   scope.effect(() => {
-    const watcher = watch(dir, { persistent: false }, schedule)
-    watcher.on('error', (error) => {
-      onError?.(`agent directory watcher failed: ${describe(error)}`)
-      reload()
-    })
+    const watchers: ReturnType<typeof watch>[] = []
+    const watchDirectory = (target: string, label: string): void => {
+      try {
+        const watcher = watch(target, { persistent: false }, schedule)
+        watcher.on('error', (error) => {
+          onError?.(`${label} directory watcher failed: ${describe(error)}`)
+          reload()
+        })
+        watchers.push(watcher)
+      } catch (error) {
+        onError?.(`${label} directory watcher failed: ${describe(error)}`)
+      }
+    }
+    watchDirectory(dir, 'agent')
+    if (builtInDir !== undefined && builtInDir !== dir) watchDirectory(builtInDir, 'built-in agent')
     return () => {
       if (timer !== undefined) {
         clearTimeout(timer)
         timer = undefined
       }
-      watcher.close()
+      for (const watcher of watchers) watcher.close()
     }
   })
 

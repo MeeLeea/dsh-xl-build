@@ -37,7 +37,7 @@ import { titleRunRootSession, type SessionTitleFace } from './run-root-title.ts'
 import { createRunArtifactStore } from './workflow/artifact-store.ts'
 import type { AgentAskAnswer } from './workflow/ask-protocol.ts'
 import { missingAskAnswerIds, parseAskAnswers, parseAskReplyText } from './workflow/ask-protocol.ts'
-import { loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, readBuiltInWorkflowCatalog } from './workflow/builtins.ts'
+import { createBuiltInWorkflowCatalog, loadMergedWorkflowCatalog, resolveBuiltInWorkflowsDir, type BuiltInWorkflowCatalog } from './workflow/builtins.ts'
 import type { WorkflowDocument } from './workflow/domain.ts'
 import type { AskRoundRequest, RunArtifactStore, WorkflowAnswerResult, WorkflowRecordSink, WorkflowRunHandle, WorkflowRunLimits, WorkflowRetryResult, WorkflowResumeSeed, WorkflowRunRuntime, WorkflowRunServices, WorkflowStopResult } from './workflow/contracts.ts'
 import { NodeExecutionError } from './workflow/contracts.ts'
@@ -161,7 +161,7 @@ interface WorkflowRunRuntimeInputs {
   readonly registry: AgentRegistry
   readonly runner: AgentRunner<Agent>
   readonly workflowsDir: string
-  readonly builtInWorkflowsDir?: string
+  readonly builtInWorkflows?: BuiltInWorkflowCatalog
   readonly runsDir: string
   readonly memoryDir: string
   readonly curator: MemoryCurator<Agent>
@@ -176,7 +176,7 @@ interface WorkflowRunRuntimeInputs {
  * @returns the runtime the workflow command hands run requests to.
  */
 function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRunRuntime {
-  const { ctx, config, registry, runner, workflowsDir, builtInWorkflowsDir, runsDir, memoryDir, curator, catalog } = inputs
+  const { ctx, config, registry, runner, workflowsDir, builtInWorkflows, runsDir, memoryDir, curator, catalog } = inputs
   const limits: WorkflowRunLimits = {
     maxConcurrentNodes: config.maxConcurrentNodes,
     maxSteps: config.maxSteps,
@@ -426,6 +426,15 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
           ctx.logger.warn(`xl-build run ${runId}: initiating session record failed: ${describe(error)}`)
         }
       }
+      // Freeze the merged workflow catalog for this run: nested workflow
+      // documents resolve from this snapshot, so an edit made while the run
+      // executes cannot swap a subworkflow under already-started work.
+      builtInWorkflows?.refresh()
+      const frozenWorkflows = new Map<string, WorkflowDocument>(
+        loadMergedWorkflowCatalog(workflowsDir, builtInWorkflows).entries.flatMap(
+          (entry) => entry.status === 'valid' ? [[entry.document.id, entry.document] as const] : [],
+        ),
+      )
       const services: WorkflowRunServices<Agent> = {
         runner: engineRunner,
         // The initiating session is both the run root and the initiator:
@@ -454,12 +463,9 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
         artifactsFor,
         recordFor,
         loadSubworkflow: (id) => {
-          const { entries } = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflowsDir)
-          const found = entries.find(
-            (candidate) => candidate.status === 'valid' && candidate.document.id === id,
-          )
-          if (found?.status !== 'valid') throw new Error(`workflow "${id}" is not saved in ${workflowsDir}`)
-          return found.document
+          const document = frozenWorkflows.get(id)
+          if (document === undefined) throw new Error(`workflow "${id}" is not saved in ${workflowsDir}`)
+          return document
         },
         runScript: createShellScriptExecutor(ctx.shell, runRootCwd, scriptSandboxPolicy),
         // Tool nodes dispatch through the full registry pipeline, so the
@@ -723,7 +729,10 @@ function createWorkflowRunRuntime(inputs: WorkflowRunRuntimeInputs): WorkflowRun
       const plan = loaded.plan
       // The saved catalog must still hold the workflow the run executed, byte
       // for byte: a changed definition cannot merge with restored state.
-      const { entries } = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflowsDir)
+      // Refresh the shipped snapshot first so a recently edited built-in
+      // definition is compared in its current form.
+      builtInWorkflows?.refresh()
+      const { entries } = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflows)
       const found = entries.find(
         (candidate) => candidate.status === 'valid' && candidate.document.id === plan.workflowId,
       )
@@ -839,12 +848,20 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   )
   const workflowsDir = resolve(process.cwd(), config.workflowsDir)
   // The shipped workflow directory is a packaging surface: one broken file
-  // fails the load here instead of silently vanishing from the catalog.
+  // fails the initial load here instead of silently vanishing from the
+  // catalog. Later edits are watched and keep the previous snapshot on error.
   const builtInWorkflowsDir = resolveBuiltInWorkflowsDir()
-  if (builtInWorkflowsDir !== undefined) readBuiltInWorkflowCatalog(builtInWorkflowsDir)
+  const builtInWorkflows = builtInWorkflowsDir === undefined
+    ? undefined
+    : createBuiltInWorkflowCatalog(builtInWorkflowsDir, {
+      onError: (message) => { ctx.logger.warn(message) },
+    })
+  if (builtInWorkflows !== undefined) {
+    ctx.effect(() => () => { builtInWorkflows.dispose() })
+  }
   const runsDir = resolve(process.cwd(), config.runsDir)
   const memoryDir = resolve(process.cwd(), config.memoryDir)
-  const catalog = createCatalogPublisher({ registry, workflowsDir, ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}) })
+  const catalog = createCatalogPublisher({ registry, workflowsDir, ...(builtInWorkflows !== undefined ? { builtInWorkflows } : {}) })
   const curator = createMemoryCurator<Agent>({
     runner,
     curatorId: config.memoryCurator,
@@ -854,7 +871,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   const runtime = createWorkflowRunRuntime({
     ctx, config, registry, runner, workflowsDir, runsDir, memoryDir, curator, catalog,
-    ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}),
+    ...(builtInWorkflows !== undefined ? { builtInWorkflows } : {}),
   })
   // A previous host process may have died mid-run: those journals carry a
   // run-start but no run-end, and no engine exists to write one, so the
@@ -932,7 +949,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   })
   ctx.effect(() => ctx.commands.register(createWorkflowCommand({
     workflowsDir, runtime, allowedTools: config.allowedTools, artifactHandoff: config.artifactHandoff,
-    ...(builtInWorkflowsDir !== undefined ? { builtInWorkflowsDir } : {}),
+    ...(builtInWorkflows !== undefined ? { builtInWorkflows } : {}),
   })))
   ctx.effect(() => ctx.on('agent/pre-step', createMentionStepHandler<Agent>({
     mentionAgents: () => registry.listAgents().flatMap((entry) => entry.status === 'valid'

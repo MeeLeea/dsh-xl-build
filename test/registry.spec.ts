@@ -159,4 +159,49 @@ describe('agent registry', () => {
     expect(planner?.absolutePath).toBe(join(builtInDir, 'planner.yml'))
     expect(registry.locateAgent('missing')).toBeUndefined()
   })
+
+  it('reloads an edited built-in definition without a restart', async () => {
+    const dir = createAgentsDir()
+    const builtInDir = createAgentsDir()
+    writeFileSync(join(builtInDir, 'planner.yml'), `id: planner\nname: Planner\ndescription: Plans.\nprompt: You plan.\n`)
+    const { scope, dispose } = createScope()
+    try {
+      const registry = createAgentRegistry(scope, { agentsDir: dir }, { dir: builtInDir })
+      expect(registry.resolveAgent('planner')?.name).toBe('Planner')
+
+      writeFileSync(join(builtInDir, 'planner.yml'), `id: planner\nname: Planner v2\ndescription: Plans.\nprompt: You plan.\n`)
+      await waitFor(() => registry.resolveAgent('planner')?.name === 'Planner v2')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('keeps the previous built-in snapshot on a broken edit and recovers', async () => {
+    const dir = createAgentsDir()
+    const builtInDir = createAgentsDir()
+    writeFileSync(join(builtInDir, 'planner.yml'), `id: planner\nname: Planner\ndescription: Plans.\nprompt: You plan.\n`)
+    const { scope, dispose } = createScope()
+    const errors: string[] = []
+    try {
+      const registry = createAgentRegistry(scope, { agentsDir: dir }, { dir: builtInDir }, (message) => { errors.push(message) })
+      writeFileSync(join(builtInDir, 'planner.yml'), `id: Bad_Name\nname: Broken\ndescription: Bad.\nprompt: Nope.\n`)
+      await waitFor(() => errors.length > 0)
+      expect(errors[0]).toContain('built-in agent')
+      expect(registry.resolveAgent('planner')?.name).toBe('Planner')
+
+      writeFileSync(join(builtInDir, 'planner.yml'), `id: planner\nname: Planner v2\ndescription: Plans.\nprompt: You plan.\n`)
+      await waitFor(() => registry.resolveAgent('planner')?.name === 'Planner v2')
+    } finally {
+      dispose()
+    }
+  })
+
+  it('fails loud when the initial built-in directory is broken', () => {
+    const dir = createAgentsDir()
+    const builtInDir = createAgentsDir()
+    writeFileSync(join(builtInDir, 'planner.yml'), `id: Bad_Name\nname: Broken\ndescription: Bad.\nprompt: Nope.\n`)
+    const { scope } = createScope()
+    expect(() => createAgentRegistry(scope, { agentsDir: dir }, { dir: builtInDir }))
+      .toThrow('built-in agent definition is invalid')
+  })
 })

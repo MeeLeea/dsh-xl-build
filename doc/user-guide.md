@@ -50,7 +50,7 @@ dsh plugin --profile web add <path-to-dsh-xl-build>
 
 ## 工作流定义
 
-定义放在 `workflowsDir`（默认 `workflows/`，相对 dsh 进程工作目录），支持 `.json`、`.yml`、`.yaml`；`run <id>`/`export <id>` 按文档里的 `id` 字段匹配，与文件名无关。包内 `workflow/` 目录随包作为**内置目录**参与解析：用户目录优先（同 id 的有效文档覆盖内置文档），内置条目在 `list` 输出里带 `(builtin)` 标记；内置文件损坏视为打包错误，插件加载直接失败。schemaVersion 门（[plan.md](plan.md) §6.7）：缺失版本直接拒绝并提示补 `"schemaVersion": 1`；高于本插件支持的版本拒绝并说明原因；低于时逐版本 `migrate()` 升级。
+定义放在 `workflowsDir`（默认 `workflows/`，相对 dsh 进程工作目录），支持 `.json`、`.yml`、`.yaml`；`run <id>`/`export <id>` 按文档里的 `id` 字段匹配，与文件名无关。包内 `workflow/` 目录随包作为**内置目录**参与解析：用户目录优先（同 id 的有效文档覆盖内置文档），内置条目在 `list` 输出里带 `(builtin)` 标记；加载时内置文件损坏视为打包错误，插件加载直接失败，加载后损坏的编辑保留上一份内置快照并上报警告。两个目录都被监视（150 ms 防抖），并在每条 `/workflow` 命令与每次 Run 启动时刷新：编辑保存后在下一次命令或 Run 生效，已启动的 Run 固定启动时的文档与子工作流快照；`/workflow retry` 按当前文档与启动时记录的 `workflowHash` 比对，不匹配则拒绝。schemaVersion 门（[plan.md](plan.md) §6.7）：缺失版本直接拒绝并提示补 `"schemaVersion": 1`；高于本插件支持的版本拒绝并说明原因；低于时逐版本 `migrate()` 升级。
 
 完整示例（与 [test/fixtures/release-demo.json](../test/fixtures/release-demo.json) 逐字一致，该文件被测试套件实际加载与校验）：
 
@@ -123,8 +123,8 @@ workflow.edge("start", "research")
 
 | 字段 | 默认 | 含义 |
 | --- | --- | --- |
-| `agentsDir` | `agents` | 子智能体定义文件目录（`*.yml`/`*.yaml`/`*.json`，热重载） |
-| `workflowsDir` | `workflows` | 工作流定义目录 |
+| `agentsDir` | `agents` | 子智能体定义文件目录（`*.yml`/`*.yaml`/`*.json`；与内置目录一起热重载，编辑在下次节点执行或调用时生效） |
+| `workflowsDir` | `workflows` | 工作流定义目录（与内置目录一起热重载，命令或 Run 启动时刷新） |
 | `runsDir` | `.dsh/xl-build/runs` | Run 产物目录（`persistRuns` 开启时） |
 | `maxConcurrentNodes` | `4` | 单个 Run 内同时执行的节点数 |
 | `maxConcurrentAgentTools` | `4` | `xl_agent_run` 路径同时未结算的激活数 |

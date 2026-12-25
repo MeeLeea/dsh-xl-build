@@ -10,6 +10,7 @@ import { parseWorkflowText } from '../src/host/workflow/loaders.ts'
 import { validateWorkflow } from '../src/host/workflow/validate.ts'
 import {
   BUILT_IN_WORKFLOW_MARKER,
+  createBuiltInWorkflowCatalog,
   loadMergedWorkflowCatalog,
   readBuiltInWorkflowCatalog,
   resolveBuiltInWorkflowsDir,
@@ -18,6 +19,16 @@ import {
 /** A fresh directory for one test's workflow files. */
 function workflowsDir(): string {
   return mkdtempSync(join(tmpdir(), 'dsh-xl-build-workflows-'))
+}
+
+/** Poll until `predicate` holds so watcher timing does not need fixed sleeps. */
+async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('waitFor timed out')
 }
 
 /** Write one workflow document file and return its directory. */
@@ -47,6 +58,8 @@ const SHIPPED_YAML = [
   '    to: done',
   '    kind: flow',
 ].join('\n')
+
+const SHIPPED_V2_YAML = SHIPPED_YAML.replace('name: Shipped', 'name: Shipped v2')
 
 const USER_SHADOW_YAML = SHIPPED_YAML
   .replace('id: shipped', 'id: shipped')
@@ -102,6 +115,66 @@ describe('readBuiltInWorkflowCatalog', () => {
   it('throws when a shipped file fails to parse', () => {
     const dir = writeWorkflow('broken.yml', ['schemaVersion: 1', 'id: broken'])
     expect(() => readBuiltInWorkflowCatalog(dir)).toThrow('broken built-in workflow definitions')
+  })
+})
+
+describe('createBuiltInWorkflowCatalog', () => {
+  it('replaces the snapshot when a refresh sees an edited document', () => {
+    const dir = writeWorkflow('shipped.yml', SHIPPED_YAML.split('\n'))
+    const source = createBuiltInWorkflowCatalog(dir, { watch: false })
+    try {
+      const before = source.signature()
+      const names = () => source.current().flatMap((entry) => entry.status === 'valid' ? [entry.document.name] : [])
+      expect(names()).toEqual(['Shipped'])
+
+      writeFileSync(join(dir, 'shipped.yml'), SHIPPED_V2_YAML)
+      expect(source.refresh()).toBe(true)
+      expect(source.signature()).not.toBe(before)
+      expect(names()).toEqual(['Shipped v2'])
+      expect(source.refresh()).toBe(false)
+    } finally {
+      source.dispose()
+    }
+  })
+
+  it('keeps the previous snapshot on a broken edit, reports once, and recovers', () => {
+    const dir = writeWorkflow('shipped.yml', SHIPPED_YAML.split('\n'))
+    const errors: string[] = []
+    const source = createBuiltInWorkflowCatalog(dir, {
+      watch: false,
+      onError: (message) => { errors.push(message) },
+    })
+    try {
+      const names = () => source.current().flatMap((entry) => entry.status === 'valid' ? [entry.document.name] : [])
+      writeFileSync(join(dir, 'shipped.yml'), 'schemaVersion: 1\nid: broken\nname: Broken\n')
+      expect(source.refresh()).toBe(false)
+      expect(source.refresh()).toBe(false)
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toContain('kept the previous snapshot')
+      expect(names()).toEqual(['Shipped'])
+
+      writeFileSync(join(dir, 'shipped.yml'), SHIPPED_V2_YAML)
+      expect(source.refresh()).toBe(true)
+      expect(names()).toEqual(['Shipped v2'])
+    } finally {
+      source.dispose()
+    }
+  })
+
+  it('fails the initial load when a shipped file is broken', () => {
+    const dir = writeWorkflow('broken.yml', ['schemaVersion: 1', 'id: broken'])
+    expect(() => createBuiltInWorkflowCatalog(dir, { watch: false })).toThrow('broken built-in workflow definitions')
+  })
+
+  it('watches the directory and refreshes after an edit', async () => {
+    const dir = writeWorkflow('shipped.yml', SHIPPED_YAML.split('\n'))
+    const source = createBuiltInWorkflowCatalog(dir, { debounceMs: 20 })
+    try {
+      writeFileSync(join(dir, 'shipped.yml'), SHIPPED_V2_YAML)
+      await waitFor(() => source.current().some((entry) => entry.status === 'valid' && entry.document.name === 'Shipped v2'))
+    } finally {
+      source.dispose()
+    }
   })
 })
 
@@ -192,6 +265,23 @@ describe('workflow command with a built-in catalog', () => {
     })
     expect(shadowed.text).toContain('- shipped: User override (2 nodes, 1 edges)')
     expect(shadowed.text).not.toContain('(builtin)')
+  })
+
+  it('refreshes a live shipped catalog when the command runs', async () => {
+    const { runtime, calls } = recordingRuntime()
+    const builtInDir = writeWorkflow('shipped.yml', SHIPPED_YAML.split('\n'))
+    const source = createBuiltInWorkflowCatalog(builtInDir, { watch: false })
+    try {
+      const options = { workflowsDir: workflowsDir(), builtInWorkflows: source, runtime }
+      const first = await runWorkflowCommand('run shipped --input version=2', options, INITIATOR)
+      expect(first.kind).toBe('success')
+      writeFileSync(join(builtInDir, 'shipped.yml'), SHIPPED_V2_YAML)
+      const second = await runWorkflowCommand('run shipped --input version=2', options, INITIATOR)
+      expect(second.kind).toBe('success')
+      expect(calls.map((call) => call.name)).toEqual(['Shipped', 'Shipped v2'])
+    } finally {
+      source.dispose()
+    }
   })
 
   it('exports a shipped workflow and names the shipped catalog on a miss', async () => {

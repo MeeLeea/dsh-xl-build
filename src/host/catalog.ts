@@ -15,29 +15,31 @@
  * {@link createCatalogSeeder}), so a brand-new conversation lists its agents
  * before the first model step.
 */
-import { readdirSync, statSync } from 'node:fs'
-import { extname, join } from 'node:path'
 import type { CatalogPayload, CatalogWorkflow } from './events.ts'
 import type { AgentRegistry } from './agents/registry.ts'
-import { loadMergedWorkflowCatalog } from './workflow/builtins.ts'
-import { WORKFLOW_FILE_EXTENSIONS } from './workflow/loaders.ts'
+import { loadMergedWorkflowCatalog, workflowDirectorySignature } from './workflow/builtins.ts'
+import type { BuiltInWorkflowCatalog } from './workflow/builtins.ts'
 import { toMermaid } from './workflow/mermaid.ts'
 
-/** The live registry and the watched workflow directory a catalog is derived from. */
+/** The live registry and the watched workflow directories a catalog is derived from. */
 export interface CatalogSourceDeps {
   /** Live agent registry supplying the agent entries. */
   readonly registry: Pick<AgentRegistry, 'listAgents'>
   /** Absolute directory holding the user's workflow files. */
   readonly workflowsDir: string
+  /** Live shipped workflow catalog, when the package ships one. */
+  readonly builtInWorkflows?: Pick<BuiltInWorkflowCatalog, 'current' | 'signature' | 'refresh'>
+  /** Shipped workflow directory without a live source; used by tests and bare hosts. */
+  readonly builtInWorkflowsDir?: string
 }
 
 /** Build the catalog from the live registry and the merged workflow directories. */
 export function buildCatalog(
   registry: Pick<AgentRegistry, 'listAgents'>,
   workflowsDir: string,
-  builtInWorkflowsDir?: string,
+  builtInWorkflows?: string | Pick<BuiltInWorkflowCatalog, 'current'>,
 ): CatalogPayload {
-  const workflows: CatalogWorkflow[] = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflowsDir)
+  const workflows: CatalogWorkflow[] = loadMergedWorkflowCatalog(workflowsDir, builtInWorkflows)
     .entries
     .flatMap((entry) => entry.status === 'valid'
       ? [{
@@ -85,12 +87,12 @@ export function catalogFingerprint(catalog: CatalogPayload): string {
 }
 
 /**
- * Cheap source signature of the agent registry and the watched workflow
- * directory. It is computed before any file is read, parsed, validated, or
- * rendered, so the per-step guard costs one directory scan. The shipped
- * `builtInWorkflowsDir` is deliberately absent: it is static packaging content
- * that cannot change while the process runs.
- * @param deps - the live agent registry and the watched workflow directory.
+ * Cheap source signature of the agent registry, the watched user workflow
+ * directory, and the shipped workflow snapshot. It is computed before any file
+ * is read, parsed, validated, or rendered, so the per-step guard costs one
+ * directory scan. The shipped side uses the source's snapshot signature so a
+ * rejected rescan leaves the fingerprint unchanged.
+ * @param deps - the live agent registry and the watched workflow directories.
  * @returns a stable string that changes when the sources change.
  */
 export function catalogSourceFingerprint(deps: CatalogSourceDeps): string {
@@ -98,25 +100,15 @@ export function catalogSourceFingerprint(deps: CatalogSourceDeps): string {
     ? [entry.status, entry.file, entry.spec.id, entry.spec.name, entry.spec.description, entry.spec.prompt]
     : [entry.status, entry.file, entry.error])
   const workflows = workflowDirectorySignature(deps.workflowsDir)
-  return JSON.stringify({ agents, workflows })
-}
-
-/** Name, mtime, and size of every accepted workflow file; a missing directory is empty. */
-function workflowDirectorySignature(workflowsDir: string): (string | number)[][] {
-  let names: string[]
-  try {
-    names = readdirSync(workflowsDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && WORKFLOW_FILE_EXTENSIONS.has(extname(entry.name)))
-      .map((entry) => entry.name)
-      .sort()
-  } catch (error) {
-    // A removed directory is an empty source; anything else is a real failure.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
-    throw error
-  }
-  return names.map((name) => {
-    const stat = statSync(join(workflowsDir, name))
-    return [name, stat.mtimeMs, stat.size]
+  const builtInWorkflows = deps.builtInWorkflows !== undefined
+    ? deps.builtInWorkflows.signature()
+    : deps.builtInWorkflowsDir !== undefined
+      ? workflowDirectorySignature(deps.builtInWorkflowsDir)
+      : undefined
+  return JSON.stringify({
+    agents,
+    workflows,
+    ...(builtInWorkflows !== undefined ? { builtInWorkflows } : {}),
   })
 }
 
@@ -134,19 +126,24 @@ export interface CatalogPublisher {
 /**
  * Create the per-Session catalog publisher.
  * @param deps - the live agent registry, the watched workflow directory, and
- *   the optional shipped workflow directory appended under it.
+ *   the optional shipped workflow catalog appended under it.
  * @returns the publisher used at step start.
  */
-export function createCatalogPublisher(deps: CatalogSourceDeps & {
-  builtInWorkflowsDir?: string
-}): CatalogPublisher {
+export function createCatalogPublisher(deps: CatalogSourceDeps): CatalogPublisher {
   const published = new WeakMap<object, { source: string, content: string }>()
   return {
     ensure: (sessionKey, append) => {
+      // Refresh the shipped snapshot before fingerprinting so a valid edit is
+      // published on this ensure and a rejected rescan keeps the old content.
+      deps.builtInWorkflows?.refresh()
       const source = catalogSourceFingerprint(deps)
       const previous = published.get(sessionKey)
       if (previous !== undefined && previous.source === source) return
-      const catalog = buildCatalog(deps.registry, deps.workflowsDir, deps.builtInWorkflowsDir)
+      const catalog = buildCatalog(
+        deps.registry,
+        deps.workflowsDir,
+        deps.builtInWorkflows !== undefined ? deps.builtInWorkflows : deps.builtInWorkflowsDir,
+      )
       const content = catalogFingerprint(catalog)
       published.set(sessionKey, { source, content })
       // An unchanged content fingerprint (e.g. a touch) still refreshes the
